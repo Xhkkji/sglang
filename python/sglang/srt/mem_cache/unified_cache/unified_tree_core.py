@@ -914,7 +914,11 @@ class UnifiedTreeCore(UnifiedTreeCoreInterface):
 
         if self.enable_external_cache_linker:
             return (
-                not node.external_cache_stored
+                (
+                    not node.external_cache_stored
+                    or getattr(self, "revalidate_external_offloads", False)
+                )
+                and node.write_through_pending_id is None
                 and node.hit_count >= self.write_through_threshold
             )
 

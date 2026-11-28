@@ -185,6 +185,11 @@ def _create_unified_radix_cache(
             ComponentType.MAMBA: MlxAuxiliaryStateComponent,
         }
     cache = UnifiedRadixCache(params)
+    if getattr(get_memory(), "cache_io_backend", "native") == "granulekv":
+        from sglang.srt.mem_cache.storage.granulekv.factory import attach
+
+        attach(ctx, cache)
+        return cache
     if (
         ctx.enable_hierarchical_cache
         or get_disagg().disaggregation_decode_retraction_backup == "host_pool"
@@ -199,7 +204,14 @@ def _create_unified_radix_cache(
 def create_tree_cache(ctx: TreeCacheBuildContext) -> BasePrefixCache:
     """Route to the matching factory to construct Radix Cache."""
     name = get_memory().radix_cache_backend
-    if name:
+    if getattr(get_memory(), "cache_io_backend", "native") == "granulekv":
+        if name is not None:
+            raise ValueError(
+                "GranuleKV selects UnifiedRadixCache; omit radix-cache-backend"
+            )
+        cache = _create_unified_radix_cache(ctx, ctx.server_args, ctx.params)
+        source = "granulekv"
+    elif name:
         factory = get_radix_cache_factory(name)
         if factory is None:
             raise ValueError(

@@ -3172,7 +3172,14 @@ class TokenizerManager(TokenizerControlMixin, TokenizerManagerScoreMixin):
         # ShutdownReq), then wait for them before hard-killing the rest.
         self._dispatch_to_scheduler(ShutdownReq())
         deadline = time.monotonic() + 15
-        while time.monotonic() < deadline and collect_scheduler_processes():
+        while collect_scheduler_processes():
+            if time.monotonic() >= deadline:
+                if self.server_args.cache_io_backend != "granulekv":
+                    break
+                logger.error(
+                    "Waiting for GranuleKV DMA teardown; retaining scheduler and CUDA allocations"
+                )
+                deadline = time.monotonic() + 60
             time.sleep(0.1)
         kill_process_tree(os.getpid(), include_parent=False, wait_timeout=60)
         sys.exit(0)

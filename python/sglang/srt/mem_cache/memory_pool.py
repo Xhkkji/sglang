@@ -71,7 +71,7 @@ from sglang.srt.mem_cache.utils import (
     set_mla_kv_scale_buffer_triton,
 )
 from sglang.srt.platforms import current_platform
-from sglang.srt.runtime_context import get_parallel
+from sglang.srt.runtime_context import get_context, get_memory, get_parallel
 from sglang.srt.utils import (
     cpu_has_amx_support,
     is_cpu,
@@ -2152,12 +2152,22 @@ class MHATokenToKVPool(KVCache):
                     ]
                 else:
                     k_shape, v_shape = self._kv_buffer_shapes()
+                    allocate = torch.zeros
+                    if (
+                        get_context().is_config_namespace_published("memory")
+                        and get_memory().cache_io_backend == "granulekv"
+                    ):
+                        from sglang.srt.mem_cache.storage.granulekv.allocation import (
+                            aligned_zeros,
+                        )
+
+                        allocate = aligned_zeros
                     self.k_buffer = [
-                        torch.zeros(k_shape, dtype=self.store_dtype, device=self.device)
+                        allocate(k_shape, dtype=self.store_dtype, device=self.device)
                         for _ in range(self.layer_num)
                     ]
                     self.v_buffer = [
-                        torch.zeros(v_shape, dtype=self.store_dtype, device=self.device)
+                        allocate(v_shape, dtype=self.store_dtype, device=self.device)
                         for _ in range(self.layer_num)
                     ]
 

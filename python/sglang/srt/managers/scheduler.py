@@ -591,6 +591,9 @@ class Scheduler(
         self.token_to_kv_pool_allocator = result.token_to_kv_pool_allocator
         self.disable_radix_cache = result.disable_radix_cache
         self.tree_cache = result.tree_cache
+        self.enable_external_cache_linker = (
+            getattr(self.tree_cache, "linker", None) is not None
+        )
         if self.enable_hierarchical_cache:
             cache_controller = self.tree_cache.cache_controller
             if cache_controller is not None:
@@ -3539,7 +3542,11 @@ class Scheduler(
             for req in ready_grammar_requests:
                 self._add_request_to_queue(req)
 
-        if self.enable_hierarchical_cache or get_memory().enable_flexkv:
+        if (
+            self.enable_hierarchical_cache
+            or get_memory().enable_flexkv
+            or self.enable_external_cache_linker
+        ):
             self.tree_cache.check_hicache_events()
             if self.enable_hicache_storage:
                 self._retry_missed_storage_prefetches()
@@ -3777,7 +3784,7 @@ class Scheduler(
             self.chunked_req is None or len(can_run_list) != 1
         )
 
-        if self.enable_hierarchical_cache:
+        if self.enable_hierarchical_cache or self.enable_external_cache_linker:
             # todo (zhiqiang): disable cuda graph execution if hicache loading triggered
             new_batch.hicache_consumer_index = (
                 self.tree_cache.ready_to_load_host_cache()
@@ -4482,6 +4489,9 @@ class Scheduler(
 
     def on_idle(self):
         """Idle housekeeping: guard, check, metrics, reset, sleep."""
+        if self.enable_external_cache_linker:
+            self.tree_cache.check_hicache_events()
+
         # Flush any health-check signal deferred while the engine was busy.
         self.maybe_send_health_check_signal()
 
@@ -5393,6 +5403,17 @@ class Scheduler(
         self.ipc_channels.send_to_detokenizer.send_output(recv_req, recv_req)
         return None
 
+    def close_granulekv_backend(self):
+        """Engine RPC: acknowledge DMA quiescence before parent kills children."""
+        if self.server_args.cache_io_backend != "granulekv":
+            raise ValueError("GranuleKV backend is not enabled")
+        if not self.is_fully_idle():
+            raise RuntimeError("GranuleKV shutdown requires idle serving")
+        self.tree_cache.release_host_resources()
+        # The current event-loop iteration may still poll cache events after RPC.
+        self.enable_external_cache_linker = False
+        self.gracefully_exit = True
+
     def handle_shutdown(self, recv_req: ShutdownReq):
         # Break the event loop; the finally in run_scheduler_process releases resources.
         self.gracefully_exit = True
@@ -5602,6 +5623,19 @@ def run_scheduler_process(
     except Exception:
         traceback = get_exception_traceback()
         logger.error(f"Scheduler hit an exception: {traceback}")
+        # Direct SSD DMA must quiesce before the parent tears down CUDA owners.
+        # Keep the native exception path unchanged.
+        if server_args.cache_io_backend == "granulekv":
+            try:
+                from sglang.srt.mem_cache.storage.granulekv.linker import (
+                    close_active_linkers,
+                )
+
+                close_active_linkers()
+            except Exception:
+                logger.exception(
+                    "GranuleKV teardown failed; do not restore the SSD driver"
+                )
         parent_process.send_signal(signal.SIGQUIT)
         # Opt-in: SIGKILL the pgroup so sibling ranks don't spew thousands
         # of NCCL/TCPStore tracebacks before they finally die.

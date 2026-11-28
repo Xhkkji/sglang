@@ -838,6 +838,9 @@ class UnifiedRadixCache(BasePrefixCache):
     def cache_finished_req(
         self, req: Req, is_insert: bool = True, *, kv_len_to_handle: int, **kwargs
     ) -> None:
+        if self.linker is not None:
+            self.linker.cache_linker.release_lookup(req.rid)
+            self.linker.hit_markers.pop(req.rid, None)
         if self.session.try_cache_finished_req(req, is_insert=is_insert, **kwargs):
             return
 

@@ -52,6 +52,10 @@ class UnifiedCacheLinker(ABC):
     """External KV store reached directly from the device pools."""
 
     layer_done_counter: object
+    revalidate_offloads = False
+
+    def release_lookup(self, rid: str) -> None:
+        """Release an unused lookup lease, without canceling an admitted load."""
 
     @abstractmethod
     def lookup(self, rid: str, transfers: list[PoolTransfer]) -> list[int]:
@@ -149,6 +153,7 @@ class UnifiedCacheLinkerWrapper:
         self.pending_offloads: list[_PendingOffload] = []
 
         cache.tree_core.enable_external_cache_linker = True
+        cache.tree_core.revalidate_external_offloads = cache_linker.revalidate_offloads
         cache.write_through_threshold = 1
 
     @property
@@ -162,6 +167,8 @@ class UnifiedCacheLinkerWrapper:
 
     def match(self, key: RadixKey, req: Req, result: MatchResult) -> MatchResult:
         cache = self.cache
+        self.hit_markers.pop(req.rid, None)
+        self.cache_linker.release_lookup(req.rid)
         page = cache.page_size
         device_hit_len = int(result.device_indices.numel())
         if device_hit_len >= len(key):
@@ -461,7 +468,10 @@ class UnifiedCacheLinkerWrapper:
     def offload_nodes(self, node_ids: Sequence[NodeId]) -> None:
         """Persist a write-through chain, skipping nodes already in the store."""
         for node_id in node_ids:
-            if not self.cache.resolve_node_handle(node_id).external_cache_stored:
+            node = self.cache.resolve_node_handle(node_id)
+            if (
+                not node.external_cache_stored or self.cache_linker.revalidate_offloads
+            ) and node.write_through_pending_id is None:
                 self._offload_node(node_id)
 
     def _offload_node(self, node_id: NodeId) -> None:

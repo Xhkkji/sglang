@@ -1256,6 +1256,29 @@ class Engine(EngineScoreMixin, EngineBase):
         """Shutdown the engine; block until the scheduler subprocess releases
         its GPU context so the caller can immediately reallocate on the same
         device."""
+        if (
+            getattr(self.server_args, "cache_io_backend", "native") == "granulekv"
+            and getattr(self, "send_to_rpc", None) is not None
+            and not getattr(self, "_granulekv_closed", False)
+        ):
+            watchdog = getattr(self.tokenizer_manager, "_subprocess_watchdog", None)
+            if watchdog is not None:
+                watchdog.stop()
+            # The ordinary engine shutdown kills child processes. Direct SSD DMA
+            # must acknowledge quiescence before any GPU allocation is released.
+            deadline = time.monotonic() + 30
+            while True:
+                try:
+                    self.collective_rpc("close_granulekv_backend")
+                    self._granulekv_closed = True
+                    break
+                except AssertionError as exc:
+                    if (
+                        "GranuleKV shutdown requires idle serving" not in str(exc)
+                        or time.monotonic() >= deadline
+                    ):
+                        raise
+                    time.sleep(0.05)
         try:
             if (
                 self.tokenizer_manager is not None

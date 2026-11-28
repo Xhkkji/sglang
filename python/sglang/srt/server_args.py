@@ -1703,6 +1703,14 @@ class ServerArgs:
         ),
         NS("exec.kernel"),
     ] = None
+    cache_io_backend: A[
+        str,
+        Arg(
+            help="KV transfer path; native preserves existing cache behavior.",
+            choices=["native", "granulekv"],
+        ),
+        NS("memory"),
+    ] = "native"
     radix_cache_backend: A[
         Optional[str],
         "Name of a radix-cache backend previously registered via register_radix_cache_backend. Omit this flag to use the built-in default cache selection chain.",
