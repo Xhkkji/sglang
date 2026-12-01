@@ -21,6 +21,21 @@ cd /home/xhk/llm-inference/sglang
 
 ## 当前验证边界
 
+2026-12-01 第 2 步真实硬件门禁通过。已核验旧 SPDK 可再生权重范围
+`[4096,2147487744)`（2GiB），配置文件为
+`experiments/ssd49_range_audit_20261201/granulekv-local.reviewed.json`。
+CPU 工具全量读取该区间的 SHA 与原生成器重建结果一致；用户随后授权继续原计划。
+该区间现在已开始用于实验，不再保持旧 SPDK 权重原样，不能直接恢复旧 IMPORT=0 实验。
+
+运行 `test/manual/granulekv/run_hardware_gate.py <新结果目录>` 前，source 原 A40 env.sh，
+并设置 `SGLANG_GRANULEKV_CONFIG` 指向上述已核验文件。脚本固定 GPU0、检查空闲及两个仓库分支，
+只使用自己创建的 MPS，不切驱动。两轮各 128KiB CPU WRITE 后，同批 GPU/CPU READ 逐字节一致；
+范围外 READ 提交被拒绝、相邻范围内页未变，descriptor 全部回收。
+另成功注册并解除 8,000,634,880-byte CPU host allocation。没有创建模型快照。
+结果：`experiments/granulekv_stage2_20261201_attempt1/result.json`，状态 PASS，
+`dma-closed.json` 已生成、自有 MPS 已停止，49 继续保持 BaM。
+本门禁只验证小规模混合 I/O 与大 CPU allocation 注册，不代表模型闭环已经通过。
+
 2026-12-01 第 1 步：新增独立 `storage/granulekv/policy.py`，默认 `mix` 保留既有路径。
 `dense` 保留 GPU 命中、屏蔽 CPU 历史命中；缺失历史全部层 SSD→GPU，随后 D2H
 补全 HiCache 副本。没有有效 SSD 副本或没有可用目标空间时重算，不回退历史 H2D。
