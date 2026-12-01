@@ -140,9 +140,14 @@ def test_single_switch_preserves_baseline_command():
     granule = module.build_command("granulekv")
     assert "--enable-hierarchical-cache" in native
     assert "--cache-io-backend" not in native
-    assert "--enable-hierarchical-cache" not in granule
-    assert granule[-2:] == ["--cache-io-backend", "granulekv"]
-    assert native[: native.index("--enable-hierarchical-cache")] == granule[:-2]
+    assert "--enable-hierarchical-cache" in granule
+    assert granule[granule.index("--cache-io-backend") + 1] == "granulekv"
+    assert (
+        native[: native.index("--enable-hierarchical-cache")]
+        == granule[: granule.index("--cache-io-backend")]
+    )
+    assert native[-2:] == ["--hicache-mem-layout", "page_first"]
+    assert granule[-2:] == ["--hicache-mem-layout", "layer_first"]
 
 
 def test_missing_writable_range_fails_before_hardware(monkeypatch, tmp_path):

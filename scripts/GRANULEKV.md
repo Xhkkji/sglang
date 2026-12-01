@@ -1,6 +1,9 @@
 # g202：SGLang / GranuleKV 双链路
 
-两个仓库都在 `xhk/GranuleKV-sglang-cache-linker` 分支；本次没有 commit 或 push。
+两个仓库都在 `xhk/GranuleKV-sglang-cache-linker` 分支。
+按用户要求，改动前已提交并推送检查点：SGLang `c7d12666e`、GranuleKV `03f118f3d`。
+2026-12-01 按用户授权提交并推送层级混合实现检查点；GranuleKV 核心无新增修改。
+该检查点的真实模型 + 模拟 SSD 验证已通过，真实 SSD 写回仍未验收。
 启动入口只有一个模式参数，默认 `native`：
 
 ```bash
@@ -16,18 +19,29 @@ cd /home/xhk/llm-inference/sglang
 
 ## 当前验证边界
 
-- native：真实模型重新计算、GPU 命中、CPU HiCache 恢复通过；KV 恢复逐位相等，输出 token 相等，logits 满足预设容差。
-- GranuleKV adapter：真实模型 + **内存 I/O 替身**完成回写、GPU 驱逐/NaN 污染、回读；同样检查 KV、logits 和输出。
-- 真实 SSD：Qwen 形状的 SGLang KV pool 共 56 个 GPU allocation 注册成功；两次各 32KiB 的 READ 与先前只读备份一致；drain/close 通过。
-- **尚未做真实 SSD WRITE 或模型 SSD 回写闭环；不能据此宣称端到端 SSD 复现或性能收益。**
-- NVMe 错误状态解析、地址边界和 CPU 注入失败路径已有测试；真实控制器故障/断电/进程 SIGKILL 未验证。
+- 本轮 GPU0 / xhk `sglang-strata-a40` 环境 / 真实 Qwen2.5-7B-Instruct：
+  内存模拟 SSD 的 1K、4K、8K CPU 写回及固定层混合恢复通过。
+  GPU 和 CPU 驱逐后填 NaN，恢复 KV 逐位相等；输出 token 相同；
+  logits 按实际输出 token 位置对齐，使用预先固定的 `atol=0.03, rtol=0.01`。
+- 4K/8K 额外通过恢复后的再次 CPU 命中、共享前缀双请求、reset 和正常关闭。
+- native 的 8K 重算/GPU 命中/CPU 恢复/共享前缀双请求回归通过，仍用 page_first。
+- 1K 最终验证还通过 GPU 496-token 前缀 + SSD 512-token 后缀拼接，以及每阶段的树结构检查。
+- 50 项 CPU 单测通过，覆盖 CPU-only WRITE、混合路由、发布门槛、分配失败、取消、部分 I/O 失败
+  与 DMA 关闭失败的所有权保留，以及原 Linker 接口回归。
+- **本轮没有真实 SSD WRITE，也没有验证 8GB HiCache host pool 的真实 DMA 注册；
+  内存模拟测试不能替代实际 SSD 写回闭环或性能实验。**
+- 检查点中的历史真实 SSD 证据：56 个 GPU allocation 注册成功，2×32KiB READ
+  与只读备份一致，drain/close 通过。这是先前 GPU-only 路径的证据。
+- 控制器故障、断电、SIGKILL 不在已验证范围内。
 
-详细结果：`/home/xhk/llm-inference/experiments/sglang_granulekv_20261129_041608/`。
+本轮结果入口：`/home/xhk/llm-inference/experiments/granulekv_layer_mixed_20261129/validation.json`。
+8K 首次测试因把中间 prefill 的 logits 当作最终输出而失败；修正测试对齐后重跑通过，
+旧失败目录保留，未放宽容差。
 
 ## native 基线与新链路
 
 native 使用原来的 HiCache：FP16、context=16384、max-total-tokens=20000、page=16、
-max-running-requests=2、mem-fraction=0.80、seed=42；CPU HiCache 8GiB、write_through、
+max-running-requests=2、mem-fraction=0.80、seed=42；CPU HiCache `hicache_size=8`（8×10⁹ bytes）、write_through、
 kernel、page_first。native 不导入 GranuleKV 扩展，不启动 MPS，不更换 SSD 驱动。
 
 ```text
@@ -36,38 +50,62 @@ Scheduler → UnifiedRadixCache → 原 CacheController / HiCache
           → GPU ↔ CPU host pool（原 SGLang 链路）
 
 granulekv:
-Scheduler → UnifiedRadixCache → UnifiedCacheLinkerWrapper
-          → GranuleKVLinker → BlockStore + Layout
-          → 单个 I/O 工作线程 → granulekv.io.GranuleKVIO
-          → granulekv_native.so → BaM libnvm → 指定 SSD
+Scheduler → UnifiedRadixCache → 原 CacheController / HiCache（GPU ↔ CPU）
+                            → GranuleKVCoordinator（引擎内的所有权协调）
+                            → GranuleKVStorage / GranuleKVRuntime
+                            → BlockStore + GPU Layout / HostLayout
+                            → granulekv.io.GranuleKVIO → granulekv_native.so
+                            → BaM libnvm → 0000:49:00.0
 ```
 
-adapter 直接对 SGLang GPU KV pool 做 I/O，不复制出第二套 GPU KV pool，也不串接 CPU HiCache。
-SGLang 负责前缀匹配、GPU 分配/淘汰、请求和树节点锁；adapter 负责会话内 SSD 页目录、
-slot/LRU、查询占用、地址转换、完成发布；GranuleKV 只接受地址/长度/操作并管理 NVMe I/O。
+GranuleKV 模式仍启用 HiCache，host layout 固定为 `layer_first`，其余使用
+`cache/write_through/kernel`。复用原 CPU pool，不创建第二套 CPU KV pool。
+GPU/CPU 页分配、树锁、请求、SSD slot/lease、代际和完成发布均在 SGLang 内；
+GranuleKV 只执行地址/长度/读写 descriptor。生产入口不再附着旧 GPU-only Linker，
+避免其提前返回分支跳过正常 HiCache 事件。旧 `linker.py` 仅保留兼容参考和既有测试。
 
-## 生命周期
+`GranuleKVStorage` 提供 host-index v1/v2 API，与混合恢复共享同一 runtime 和目录。
+它由协调器使用，不再作为第二个 stock L3 backend 启动 prefetch 线程。
+旧的任意 tensor get/set API 明确拒绝；仅支持注册的完整 MHA KV host pool。
 
-1. **写回**：树节点持锁 → 预留 SSD slot（pending 不可命中）→ CUDA event 等待 KV 生产完成 →
-   分层提交 K/V descriptor → 所有层完成后目录才发布有效页 → FIFO offload ack 释放树锁。
-2. **回读**：前缀哈希查目录并占用 slot → SGLang 分配 GPU 页、插入树并持锁 →
-   `start_layer_wise_loading()` → 分层 READ → 对应层确认完成后允许 forward 使用 →
-   全部完成释放 SSD 查询占用，再由 scheduler 消费 ack 释放树锁。
-3. **CUDA Graph**：捕获的图绕过 Python KV getter；回放前等待本批全部层完成。
-   普通 eager forward 使用逐层等待。目前不能将图回放路径描述为实现了 I/O/计算逐层重叠。
-4. **取消/正常结束**：未采用的 lookup 占用会释放；已插入树的回读不提前释放 GPU 页，继续 drain 到完成。
-5. **淘汰**：SSD 仅淘汰无占用的有效页；树上的历史 external 标记不作为命中真值。
-   后续触摸会重新检查回写，避免 SSD 淘汰后永远无法再次缓存。
-6. **flush/reset**：等待 I/O 队列完成，清目录和计数器，wrapper 释放未消费的树锁。
-   不擦盘；旧字节因为会话目录丢弃而不可寻址。没有跨进程重启恢复目录。
-7. **错误**：失败页不发布成功；读取错误传递到 forward，拒绝使用旧 KV。
-   关闭先 drain；失败时 native 尝试禁用这一块控制器并确认 RDY=0 后才解除 DMA 映射。
-   若不能确认安全，保留资源引用并报错，不把失败伪装成 cache miss。
-8. **退出**：HTTP graceful shutdown 等待 scheduler 收尾；Engine.shutdown 先请求 I/O 关闭确认。
-   launcher 只有收到本次 `dma-closed.json` 才停止自有 MPS；49 盘保持 BaM 绑定，不在每次结束时恢复 nvme。
-   缺失确认时保留现场并报错。强杀进程/系统崩溃无法靠 Python 保证 DMA 生命周期，需人工诊断。
+## 生命周期与固定层划分
 
-adapter 对同一部署设备持有独占文件锁；该锁只协调使用本 adapter 的进程，不约束绕过它的其他 BaM 程序。
+1. **写回**：正常 HiCache GPU→CPU → 等待 D2H ack → CPU 节点持锁 →
+   预留 SSD slot（pending 不可命中）→ CPU 地址提交所有层 K/V WRITE →
+   全部成功才将目录置为 valid → scheduler 消费 Future 并释放 host lock。
+   GPU 地址 WRITE 在 submit **之前**拒绝。树分裂由原 host lock 机制维护。
+2. **查询**：GPU/CPU 命中优先；两者不足时按完整 token 前缀计算链式页哈希，
+   从 GPU 命中位置向后查 SSD。匹配时先取得 SSD lease 和 CPU 空闲页预留，
+   资源不足就回到重算。此保守版本不会在匹配过程中驱逐 CPU 前缀以腾空间。
+3. **混合回读**：分配 GPU 页并等待先前 producer/forward fence；Qwen 的 28 层中，
+   层 0–3 的 SSD READ 指向 GPU，层 4–27 指向 CPU；同一提交批次交错两类 descriptor。
+   I/O 完成后层 4–27 使用 HiCache 的每层 H2D；层 0–3 显式 D2H 补全 CPU 副本。
+   D2H 当前使用临时 CPU tensor 后写入原 pool，尚未优化此额外拷贝。
+4. **发布**：只有所有层的 GPU-valid 和 CPU-valid 均成立、CUDA stream 完成，
+   才将 GPU 与 CPU 页挂到前缀树并释放 SSD lease。重复/共享前缀由树的 insert
+   处理重复 GPU 槽位，已有 CPU 页保留、新分配的重复 CPU 页释放。
+   本轮 scheduler 阻塞等待整次恢复，**没有 I/O/forward 重叠，也没有性能收益结论**。
+5. **取消/淘汰**：尚未 load 的请求释放 CPU 预留和 SSD lease；已开始的同步恢复
+   必须完成或进入失败关闭。SSD 只淘汰无 pin 的有效页；CPU 页再次触摸会重新检查
+   SSD 目录并尝试补写。带 cache_salt/extra_key/bigram 的请求只使用原 GPU/CPU 路径，
+   不把隔离命名空间混入 token-only SSD 哈希。
+6. **flush/reset**：等待 I/O、原 D2H/H2D 和 ack，释放未消费的 lease/锁，再清树、
+   host pool 和目录并递增 generation。不擦盘；没有跨重启目录恢复。
+7. **错误**：部分写入不发布，部分恢复不插树；错误终止推理，不伪装成 cache miss。
+   在 I/O 失败时保留 host lock、GPU/CPU 页与 SSD lease；只有 close 确认 DMA 静止
+   后才释放。必须先关闭 CQ runtime，再做设备级同步，避免被 persistent kernel 卡住。
+8. **退出**：Engine.shutdown 请求 scheduler 关闭确认；HTTP graceful shutdown 同样等待。
+   launcher 只有收到 `dma-closed.json` 才停止自有 MPS；49 盘继续保持 BaM。
+   退出不恢复 nvme，缺失安全关闭确认则保留现场。进程强杀不在 Python 保证范围内。
+
+同一部署设备仍持有独占文件锁，只协调本 adapter，不约束绕过它的其他程序。
+
+## 前缀粒度
+
+Radix tree 按 token 序列匹配，复用边界向下对齐 `page_size=16`；节点可跨多个 page。
+请求通常保留末尾一个 token 参与计算，因此重复的 1024-token 输入命中 1008 tokens。
+SSD 目录一项对应完整的 16-token 全层 K/V page；NVMe 的 4KiB 对齐是物理 I/O 约束，
+不是 token 前缀匹配粒度。8GB host cache 和 SSD 容量不是同一个概念。
 
 ## 磁盘范围与 MPS
 
@@ -108,7 +146,7 @@ Linux nvme 块设备时恢复。当前 native 基线只使用 GPU/CPU HiCache，
 - GranuleKV 专用 KV allocation 的 backing 向上补齐到 64KiB；Tensor shape、token 容量和 NHD 排列不变。
   native 仍用原 `torch.zeros` 路径。
 
-本次 GranuleKV C++/CUDA 扩展已重编译；仅更换 nvme/BaM 绑定本身不要求每次重编译。
+修改前检查点中的 GranuleKV C++/CUDA 扩展已重编译；本轮仅改 SGLang Python，无需重新编译 BaM 或 native 扩展。仅更换 nvme/BaM 绑定本身不要求每次重编译。
 改动 `direct_kv_io.cu`、控制器头文件或 Python ABI/CUDA toolkit 时需要重新构建 native 扩展。
 内核 module 本轮没有重新替换；仍用已审阅的 root-owned 模块快照。
 不要把 gcc13 的 SGLang JIT 配置误当作 BaM 模块构建配置；本机 native 构建使用 gcc12 和 conda CUDA13，
@@ -121,7 +159,8 @@ CPU 合约和失败注入测试（不打开 SSD、不初始化 CUDA）：
 ```bash
 /home/xhk/miniconda3/envs/sglang-strata-a40/bin/python -m pytest -q \
   test/registered/unit/mem_cache/test_granulekv_adapter.py \
-  test/registered/unit/mem_cache/test_unified_cache_linker.py
+  test/registered/unit/mem_cache/test_unified_cache_linker.py \
+  test/registered/unit/mem_cache/test_granulekv_mixed.py
 ```
 
 真实模型 + 内存 I/O 替身（仅在 GPU0 空闲时执行）：
@@ -133,8 +172,10 @@ source /home/xhk/llm-inference/experiments/strata_a40_20261128_071856/env.sh
 ```
 
 该手动测试默认复用阶段 A 的 1K 输入，自动创建新结果目录；可用 `GRANULEKV_TEST_INPUTS`
-指定同格式输入文件、`GRANULEKV_TEST_RUN` 指定全新目录。测试替身只在测试进程注入，生产启动不提供替身或静默回退。
+指定同格式输入文件、`GRANULEKV_TEST_RUN` 指定全新目录。
+`GRANULEKV_TEST_TOKENS=4096|8192` 用于较长前缀，`GRANULEKV_TEST_NATIVE=1` 运行原生对照。
+这些变量仅属于手动测试工具，不是生产启动开关。测试替身只在测试进程注入，生产启动不提供替身或静默回退。
 
 首版只支持单 GPU、TP=PP=CP=1、普通完整注意力 MHA、稳定 NHD KV allocation、Python TreeCore。
-不支持 MLA/DSA、SWA/Mamba、量化 KV、session、speculation、CPU HiCache 并用、PD 分离或多 GPU。
+不支持 MLA/DSA、SWA/Mamba、量化 KV、session、speculation、PD 分离或多 GPU。
 后续 2P2D/TP=2 需要单独设计跨 rank 目录一致性、完成归约、GPU 注册和通信路径。

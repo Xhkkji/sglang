@@ -5627,7 +5627,7 @@ def run_scheduler_process(
         # Keep the native exception path unchanged.
         if server_args.cache_io_backend == "granulekv":
             try:
-                from sglang.srt.mem_cache.storage.granulekv.linker import (
+                from sglang.srt.mem_cache.storage.granulekv.runtime import (
                     close_active_linkers,
                 )
 

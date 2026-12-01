@@ -244,6 +244,7 @@ class UnifiedRadixCache(BasePrefixCache):
         # Owns the storage backend lifecycle; built by init_hicache.
         self._storage_attachment: Optional[StorageAttachment] = None
         self.linker: Optional[UnifiedCacheLinkerWrapper] = None
+        self.granulekv = None
         self.prefetch_stop_policy = "best_effort"
         self.prefetch_threshold = 256
         self.prefetch_timeout_base = 1.0
@@ -353,6 +354,8 @@ class UnifiedRadixCache(BasePrefixCache):
         self.linker = UnifiedCacheLinkerWrapper(self, cache_linker)
 
     def reset(self) -> None:
+        if self.granulekv is not None:
+            self.granulekv.reset()
         if self.linker is not None:
             self.linker.reset()
         self._reset_full()
@@ -511,6 +514,8 @@ class UnifiedRadixCache(BasePrefixCache):
         self.sidecar_pool_specs.append(spec)
 
     def release_host_resources(self) -> None:
+        if self.granulekv is not None:
+            self.granulekv.close()
         if self.linker is not None:
             self.linker.close()
         if self.host_pool_group is not None:
@@ -534,6 +539,8 @@ class UnifiedRadixCache(BasePrefixCache):
             result = component.finalize_match_result_in_cache(params, result)
         # Finalizers must not emit actions; the walk's were applied above.
         assert not result.cache_actions
+        if self.granulekv is not None and params.req is not None:
+            result = self.granulekv.match(params.key, params.req, result)
         if self.linker is not None and params.req is not None:
             result = self.linker.match(params.key, params.req, result)
         return result
@@ -841,6 +848,8 @@ class UnifiedRadixCache(BasePrefixCache):
         if self.linker is not None:
             self.linker.cache_linker.release_lookup(req.rid)
             self.linker.hit_markers.pop(req.rid, None)
+        if self.granulekv is not None:
+            self.granulekv.release_request(req.rid)
         if self.session.try_cache_finished_req(req, is_insert=is_insert, **kwargs):
             return
 
@@ -1429,6 +1438,8 @@ class UnifiedRadixCache(BasePrefixCache):
             ack_id
         )
         self.tree_core.finish_write_through(publish_node_ids, ack_id)
+        if self.granulekv is not None:
+            self.granulekv.backup(publish_node_ids)
         if lock_params is not None:
             self.dec_lock_ref(lock_node_id, lock_params)
         if self.enable_storage:
@@ -2105,6 +2116,8 @@ class UnifiedRadixCache(BasePrefixCache):
 
     @rank_consensus(same_params=True)
     def release_aborted_request(self, rid: str) -> None:
+        if self.granulekv is not None:
+            self.granulekv.release_request(rid)
         if self.linker is not None:
             self.linker.release_request(rid)
         self.prefetch_loaded_tokens_by_reqid.pop(rid, None)
@@ -2747,6 +2760,8 @@ class UnifiedRadixCache(BasePrefixCache):
         mem_quota = params.mem_quota
         req = params.req
         assert req is not None
+        if self.granulekv is not None and self.granulekv.has_hit(req.rid):
+            return self.granulekv.load_back(req)
         if self.linker is not None and self.linker.has_hit(req.rid):
             return self.linker.load_back(req)
         last_best_match_device_node_id = req.last_node
@@ -2783,6 +2798,10 @@ class UnifiedRadixCache(BasePrefixCache):
 
     def check_hicache_events(self) -> None:
         """Called per scheduler step to poll async HiCache events."""
+        if self.granulekv is not None:
+            if self.granulekv.runtime.closed:
+                return
+            self.granulekv.poll()
         if self.linker is not None:
             finish_counts = torch.tensor(
                 [

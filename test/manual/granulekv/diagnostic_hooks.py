@@ -49,6 +49,9 @@ def install():
                 cache.linker.cache_linker.tasks.join()
             cache.writing_check()
             cache.loading_check()
+            if cache.granulekv is not None:
+                cache.granulekv.runtime.drain()
+                cache.granulekv.poll()
         assert (
             self.is_fully_idle()
         ), "Control requires fully idle serving; retry after scheduler drains"
@@ -84,8 +87,8 @@ def install():
             LABEL = None
         elif action == "reset":
             assert self.flush_cache(), "Idle full reset failed"
-        elif action == "evict_gpu":
-            assert cache.linker is not None
+        elif action in ("evict_gpu", "evict_ssd", "evict_tail"):
+            assert cache.cache_controller is not None
             prefixes = input_ids if isinstance(input_ids[0], list) else [input_ids]
             befores = [
                 cache.match_prefix(MatchPrefixParams(key=RadixKey(array("q", prefix))))
@@ -95,7 +98,30 @@ def install():
                 len(m.device_indices) == len(p) for m, p in zip(befores, prefixes)
             )
             freed = torch.cat([m.device_indices for m in befores]).unique()
-            eviction = cache.evict(EvictParams(num_tokens=cache.evictable_size()))
+            keep = 0
+            if action == "evict_tail":
+                assert len(prefixes) == 1
+                keep = len(prefixes[0]) // 32 * 16
+                cache.match_prefix(
+                    MatchPrefixParams(key=RadixKey(array("q", prefixes[0][:keep])))
+                )
+                freed = befores[0].device_indices[keep:]
+            eviction = cache.evict(
+                EvictParams(
+                    num_tokens=(
+                        len(prefixes[0]) - keep if keep else cache.evictable_size()
+                    )
+                )
+            )
+            if action == "evict_tail":
+                cache.evict_host(eviction.num_tokens_evicted)
+            elif action == "evict_ssd":
+                host = cache.host_pool_group.anchor_entry.host_pool
+                cache.evict_host(host.size)
+                # All prefixes have been demoted; poison the freed CPU storage
+                # too. Live host ownership must be zero before this operation.
+                assert host.available_size() == host.size
+                host.kv_buffer.fill_(float("nan"))
             from types import SimpleNamespace
 
             afters = [
@@ -107,9 +133,10 @@ def install():
                 )
                 for prefix in prefixes
             ]
-            cache.linker.release_request("probe")
+            if cache.granulekv is not None:
+                cache.granulekv.release_request("probe")
             assert all(
-                len(m.device_indices) == 0 and m.host_hit_length >= len(p)
+                len(m.device_indices) == keep and m.host_hit_length >= len(p) - keep
                 for m, p in zip(afters, prefixes)
             ), "Not a proven CPU-only prefix"
             # Poison the now-freed GPU slots, so surviving stale bytes cannot pass a restore check.
@@ -132,6 +159,14 @@ def install():
                 MatchPrefixParams(key=RadixKey(array("q", input_ids)))
             )
             record = {
+                "granulekv_stats": (
+                    dict(cache.granulekv.runtime.stats) if cache.granulekv else None
+                ),
+                "restore_complete": (
+                    cache.granulekv.last_restore.complete
+                    if cache.granulekv and cache.granulekv.last_restore
+                    else None
+                ),
                 "cache_class": type(cache).__name__,
                 "device_tokens": len(match.device_indices),
                 "host_hit_tokens": match.host_hit_length,
@@ -173,6 +208,7 @@ def install():
         else:
             raise ValueError(action)
         torch.cuda.synchronize()
+        cache.sanity_check()
 
     Scheduler.strata_control = control
     original_run = Scheduler.run_batch
@@ -200,6 +236,11 @@ def install():
 
     def forward(self, batch, *args, **kwargs):
         global FORWARD
+        positions = (
+            batch.seq_lens[: batch.batch_size].detach().cpu().tolist()
+            if LABEL and not PERFORMANCE
+            else None
+        )
         result = original_forward(self, batch, *args, **kwargs)
         if LABEL and not PERFORMANCE:
             logits = getattr(result.logits_output, "next_token_logits", None)
@@ -207,6 +248,9 @@ def install():
                 torch.save(
                     logits[: batch.batch_size].detach().cpu(),
                     RUN / f"logits_{LABEL}_{FORWARD:03d}.pt",
+                )
+                (RUN / f"positions_{LABEL}_{FORWARD:03d}.json").write_text(
+                    json.dumps(positions) + "\n"
                 )
                 FORWARD += 1
         return result

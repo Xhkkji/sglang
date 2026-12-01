@@ -8,7 +8,7 @@ def attach(ctx, cache):
     args = ctx.server_args
     memory = get_memory()
     if (
-        ctx.enable_hierarchical_cache
+        not ctx.enable_hierarchical_cache
         or ctx.disable_radix_cache
         or ctx.is_hybrid_swa
         or ctx.is_hybrid_ssm
@@ -18,7 +18,7 @@ def attach(ctx, cache):
         or ctx.params.attn_cp_size != 1
     ):
         raise ValueError(
-            "GranuleKV v1 requires single-GPU full attention without CPU HiCache"
+            "GranuleKV v1 requires single-GPU full attention with CPU HiCache"
         )
     if get_disagg().disaggregation_mode != "null":
         raise ValueError("GranuleKV v1 does not support PD disaggregation")
@@ -34,13 +34,19 @@ def attach(ctx, cache):
         raise ValueError(
             "GranuleKV v1 cannot combine external cache, sessions or speculation"
         )
-    from .linker import GranuleKVLinker
+    if (
+        memory.hicache_mem_layout != "layer_first"
+        or memory.hicache_io_backend != "kernel"
+        or memory.hicache_host_memory_mode != "cache"
+        or memory.hicache_write_policy != "write_through"
+    ):
+        raise ValueError(
+            "GranuleKV requires layer_first/kernel/cache/write_through HiCache"
+        )
+    from .coordinator import GranuleKVCoordinator
 
-    linker = GranuleKVLinker(args, ctx.params)
-    try:
-        cache.init_cache_linker(linker)
-        ctx.tp_worker.register_hicache_layer_transfer_counter(linker.layer_done_counter)
-        ctx.tp_worker.model_runner.granulekv_layer_counter = linker.layer_done_counter
-    except BaseException:
-        linker.close()
-        raise
+    cache.init_hicache(args, ctx.params)
+    ctx.tp_worker.register_hicache_layer_transfer_counter(
+        cache.cache_controller.layer_done_counter
+    )
+    cache.granulekv = GranuleKVCoordinator(cache)

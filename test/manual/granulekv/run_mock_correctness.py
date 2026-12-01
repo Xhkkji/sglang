@@ -1,4 +1,4 @@
-"""1K recompute/GPU hit/CPU restore gate, with tolerance fixed before any run."""
+"""Model correctness gate with fixed tolerances and explicit token positions."""
 
 import json
 import os
@@ -26,10 +26,13 @@ RUN = Path(
 os.environ["STRATA_CASE_DIR"] = str(RUN)
 os.environ["SGLANG_GRANULEKV_CLOSED_RECEIPT"] = str(RUN / "dma-closed.json")
 
-from mock_io import install_mock
+NATIVE = os.environ.get("GRANULEKV_TEST_NATIVE") == "1"
+TOKENS = int(os.environ.get("GRANULEKV_TEST_TOKENS", "1024"))
+from mock_io import install_mock  # noqa: E402 - configure experiment before hooks
 
-install_mock()
-from diagnostic_hooks import install
+if not NATIVE:
+    install_mock()
+from diagnostic_hooks import install  # noqa: E402 - install mock before SGLang
 
 install()  # also runs in multiprocessing spawn children
 
@@ -50,7 +53,10 @@ if __name__ == "__main__":
         ),
         RUN / "inputs.jsonl",
     )
-    print(f"Test-only mock I/O; no SSD access. Results: {RUN}", flush=True)
+    print(
+        f"{'Native HiCache' if NATIVE else 'Test-only mock I/O'}; no SSD access. Results: {RUN}",
+        flush=True,
+    )
     tolerance = {
         "recompute_kv_atol": 0.03,
         "recompute_kv_rtol": 0.01,
@@ -58,8 +64,8 @@ if __name__ == "__main__":
         "logits_rtol": 0.01,
         "restored_prefix_kv": "bitwise equal",
         "generated_token_ids": "exactly equal",
-        "input_tokens": 1024,
-        "snapshot_prefix_tokens": 1008,
+        "input_tokens": TOKENS,
+        "snapshot_prefix_tokens": TOKENS - 16,
         "output_tokens": 4,
         "note": "Diagnostic synchronization and dumps; no performance numbers from this run",
     }
@@ -69,12 +75,8 @@ if __name__ == "__main__":
     else:
         tolerance_path.write_text(json.dumps(tolerance, indent=2) + "\n")
     rows = [json.loads(x) for x in (RUN / "inputs.jsonl").read_text().splitlines()]
-    ids = next(
-        r["input_ids"]
-        for r in rows
-        if r.get("name") == "LEval_natural_question_11_body_1024"
-    )
-    prefix = ids[:1008]
+    ids = next(r["input_ids"] for r in rows if len(r["input_ids"]) >= TOKENS)[:TOKENS]
+    prefix = ids[: TOKENS - 16]
     result = {
         "status": "starting",
         "tolerance": tolerance,
@@ -93,7 +95,13 @@ if __name__ == "__main__":
             mem_fraction_static=0.80,
             random_seed=42,
             attention_backend="flashinfer",
-            cache_io_backend="granulekv",
+            cache_io_backend="native" if NATIVE else "granulekv",
+            enable_hierarchical_cache=True,
+            hicache_size=8,
+            hicache_host_memory_mode="cache",
+            hicache_write_policy="write_through",
+            hicache_io_backend="kernel",
+            hicache_mem_layout="page_first" if NATIVE else "layer_first",
         )
 
         def control(action, **kwargs):
@@ -115,12 +123,20 @@ if __name__ == "__main__":
             raise TimeoutError("Correctness sample exceeded preset 180 seconds")
 
         signal.signal(signal.SIGALRM, timeout_handler)
-        for phase in ["recompute_a", "recompute_b", "gpu_hit", "ssd_mock_restore"]:
+        phases = ["recompute_a", "recompute_b", "gpu_hit", "cpu_restore"]
+        if not NATIVE:
+            phases += ["ssd_mock_restore", "cpu_after_ssd", "ssd_tail_restore"]
+        for phase in phases:
             control("label", label=None)
             if phase.startswith("recompute"):
                 control("reset")
-            elif phase == "ssd_mock_restore":
-                control("evict_gpu", input_ids=prefix)
+            elif phase == "ssd_tail_restore":
+                control("evict_tail", input_ids=prefix)
+            elif phase in ("cpu_restore", "ssd_mock_restore", "cpu_after_ssd"):
+                control(
+                    "evict_ssd" if phase == "ssd_mock_restore" else "evict_gpu",
+                    input_ids=prefix,
+                )
             control("label", label=phase)
             started = time.monotonic()
             signal.alarm(180)
@@ -143,19 +159,41 @@ if __name__ == "__main__":
             print(phase, out, flush=True)
         control("label", label=None)
         base_kv = torch.load(RUN / "kv_recompute_a.pt", weights_only=True)
-        for phase in ["recompute_b", "gpu_hit", "ssd_mock_restore"]:
+        for phase in phases[1:]:
             kv = torch.load(RUN / f"kv_{phase}.pt", weights_only=True)
             ok = torch.allclose(base_kv, kv, atol=0.03, rtol=0.01)
             restored_equal = (
                 torch.equal(torch.load(RUN / "kv_gpu_hit.pt", weights_only=True), kv)
-                if phase == "ssd_mock_restore"
+                if phase
+                in (
+                    "cpu_restore",
+                    "ssd_mock_restore",
+                    "cpu_after_ssd",
+                    "ssd_tail_restore",
+                )
                 else None
             )
-            a_files = sorted(RUN.glob("logits_recompute_a_*.pt"))
-            b_files = sorted(RUN.glob(f"logits_{phase}_*.pt"))
-            # Overlap scheduling can launch one trailing forward whose token is
-            # discarded after length termination. Compare the four emitted tokens.
-            logits_ok = len(a_files) >= 4 and len(b_files) >= 4
+
+            def emitted_logits(label):
+                by_position = {}
+                for path in RUN.glob(f"logits_{label}_*.pt"):
+                    positions = json.loads(
+                        path.with_name(path.name.replace("logits_", "positions_"))
+                        .with_suffix(".json")
+                        .read_text()
+                    )
+                    assert len(positions) == 1
+                    if TOKENS <= positions[0] < TOKENS + 4:
+                        assert positions[0] not in by_position
+                        by_position[positions[0]] = path
+                assert set(by_position) == set(range(TOKENS, TOKENS + 4))
+                return [by_position[p] for p in range(TOKENS, TOKENS + 4)]
+
+            # Compare the same emitted-token positions. Intermediate chunked
+            # prefills and trailing overlap forwards do not produce these tokens.
+            a_files = emitted_logits("recompute_a")
+            b_files = emitted_logits(phase)
+            logits_ok = True
             max_diff = 0.0
             for af, bf in zip(a_files[:4], b_files[:4]):
                 a, b = torch.load(af, weights_only=True), torch.load(
@@ -186,17 +224,42 @@ if __name__ == "__main__":
         assert any(
             e["event"] == "controlled_gpu_eviction"
             and e["after_device_tokens"] == 0
-            and e["after_host_tokens"] >= 1008
+            and e["after_host_tokens"] >= len(prefix)
             for e in events
         )
-        assert any(
+        assert NATIVE or any(
             e["event"] == "ssd_mock_completed"
             and e["label"] == "ssd_mock_restore"
             and e["bytes"] > 0
             for e in events
         )
+        if not NATIVE:
+            state = json.loads((RUN / "state_ssd_mock_restore.json").read_text())
+            stats = state["granulekv_stats"]
+            assert state["restore_complete"]
+            assert stats["mixed_restores"] == 1
+            assert stats["gpu_read_bytes"] == len(prefix) * 57344 * 4 // 28
+            assert stats["cpu_read_bytes"] == stats["gpu_read_bytes"] * 6
+            assert stats["cpu_write_bytes"] > 0
+        # Two distinct requests with the same aligned prefix exercise shared
+        # nodes, duplicate restoration, splits and host/SSD lease retirement.
+        control("label", label=None)
+        control("reset")
+        pair = [ids, ids[:-1] + [ids[-2]]]
+        sampling = {"temperature": 0, "max_new_tokens": 4, "ignore_eos": True}
+        baseline = engine.generate(input_ids=pair, sampling_params=sampling)
+        control("evict_gpu" if NATIVE else "evict_ssd", input_ids=prefix)
+        restored = engine.generate(input_ids=pair, sampling_params=sampling)
+        assert [x["output_ids"] for x in baseline] == [
+            x["output_ids"] for x in restored
+        ]
+        result["shared_prefix_pair"] = {
+            "output_ids_equal": True,
+            "cached_tokens": [x["meta_info"]["cached_tokens"] for x in restored],
+        }
+        control("reset")
         result["status"] = "PASS"
-        print("1K correctness gate PASS", flush=True)
+        print(f"{TOKENS}-token correctness gate PASS", flush=True)
     except BaseException as exc:
         result.update(status="FAIL", error=repr(exc))
         raise
@@ -205,8 +268,8 @@ if __name__ == "__main__":
             if engine is not None:
                 engine.shutdown()
                 assert (
-                    RUN / "dma-closed.json"
-                ).exists(), "Worker did not acknowledge I/O close"
+                    NATIVE or (RUN / "dma-closed.json").exists()
+                ), "Worker did not acknowledge I/O close"
                 result["clean_shutdown"] = True
         except BaseException as exc:
             result.update(status="FAIL", shutdown_error=repr(exc))

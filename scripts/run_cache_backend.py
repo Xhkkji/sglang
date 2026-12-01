@@ -60,7 +60,21 @@ def build_command(mode):
             "page_first",
         ]
     elif mode == "granulekv":
-        command += ["--cache-io-backend", "granulekv"]
+        command += [
+            "--cache-io-backend",
+            "granulekv",
+            "--enable-hierarchical-cache",
+            "--hicache-size",
+            "8",
+            "--hicache-host-memory-mode",
+            "cache",
+            "--hicache-write-policy",
+            "write_through",
+            "--hicache-io-backend",
+            "kernel",
+            "--hicache-mem-layout",
+            "layer_first",
+        ]
     else:
         raise ValueError(mode)
     return command

@@ -7,7 +7,7 @@ import torch
 
 
 def install_mock():
-    import sglang.srt.mem_cache.storage.granulekv.linker as module
+    import sglang.srt.mem_cache.storage.granulekv.runtime as module
 
     if getattr(module, "_mock_installed", False):
         return
@@ -28,6 +28,15 @@ def install_mock():
             super().__init__(pool, page_size, io)
 
     module.Layout = TestLayout
+    original_host = module.HostLayout
+
+    class TestHostLayout(original_host):
+        def __init__(self, pool, gpu, io):
+            storage = pool.kv_buffer.untyped_storage()
+            io.storages[storage.data_ptr()] = storage
+            super().__init__(pool, gpu, io)
+
+    module.HostLayout = TestHostLayout
 
     class MockIO:
         def __init__(self, **kwargs):
@@ -43,11 +52,13 @@ def install_mock():
             storage = self.storages[ptr]
             assert size == storage.nbytes()
             self.regions.append(
-                torch.empty(0, dtype=torch.uint8, device="cuda").set_(
+                torch.empty(0, dtype=torch.uint8, device=storage.device).set_(
                     storage, 0, (size,), (1,)
                 )
             )
             return len(self.regions) - 1
+
+        register_host_region = register_cuda_region
 
         def submit(
             self,
@@ -67,6 +78,7 @@ def install_mock():
                     view = self.regions[region][offset : offset + size]
                     assert view.numel() == size
                     if op == 1:
+                        assert view.device.type == "cpu", "Write must originate in CPU"
                         self.disk[ssd, size] = view.cpu().clone()
                     else:
                         view.copy_(self.disk[ssd, size])
