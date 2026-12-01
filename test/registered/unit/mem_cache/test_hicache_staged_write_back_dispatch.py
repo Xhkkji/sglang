@@ -197,9 +197,49 @@ class TestHiCacheStagedWriteBackDispatch(CustomTestCase):
 
     @staticmethod
     def _start_writing(controller):
+        controller.write_fence_stream = None
         with mock.patch.object(transfer_module, "device_module", _FakeDeviceModule):
             controller.l2_transfer_engine = L2TransferEngine("kernel")
             controller.start_writing()
+
+    def test_write_copy_waits_for_queued_forwards(self):
+        # Upstream #42701: write-through must not copy a half-written last token.
+        events = []
+
+        class RecordingStream:
+            def wait_stream(self, other):
+                events.append(("wait", other))
+
+        class HostPool:
+            size_per_token = 2
+
+            def alloc(self, count):
+                return _indices(0, count)
+
+            def backup_from_device_all_layer(self, pool, host, device, backend):
+                events.append(("copy", device.tolist()))
+
+        controller = HiCacheController.__new__(HiCacheController)
+        controller.write_queue = []
+        controller.ack_write_queue = []
+        controller.mem_pool_host = HostPool()
+        controller.mem_pool_device = None
+        controller.write_fence_stream = object()
+        controller._move_write_operation = lambda op: (
+            op.host_indices,
+            op.device_indices,
+            op.pool_transfers,
+        )
+        with mock.patch.object(transfer_module, "device_module", _FakeDeviceModule):
+            controller.l2_transfer_engine = L2TransferEngine("kernel")
+            controller.l2_transfer_engine.device_to_host_stream = RecordingStream()
+            controller.write(_indices(4, 8), node_id=1)
+
+        self.assertEqual(
+            events,
+            [("wait", controller.write_fence_stream), ("copy", [4, 5, 6, 7])],
+        )
+        self.assertEqual(controller.ack_write_queue[0].node_ids, [1])
 
     def test_hybrid_load_forwards_merged_pool_transfers(self):
         transfer = PoolTransfer(
