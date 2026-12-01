@@ -28,6 +28,7 @@ os.environ["SGLANG_GRANULEKV_CLOSED_RECEIPT"] = str(RUN / "dma-closed.json")
 
 NATIVE = os.environ.get("GRANULEKV_TEST_NATIVE") == "1"
 TOKENS = int(os.environ.get("GRANULEKV_TEST_TOKENS", "1024"))
+DENSE = not NATIVE and os.environ.get("SGLANG_GRANULEKV_POLICY", "mix") == "dense"
 from mock_io import install_mock  # noqa: E402 - configure experiment before hooks
 
 if not NATIVE:
@@ -82,6 +83,7 @@ if __name__ == "__main__":
         "tolerance": tolerance,
         "requests": {},
         "comparisons": {},
+        "policy": "native" if NATIVE else "dense" if DENSE else "mix",
     }
     engine = None
     try:
@@ -237,9 +239,23 @@ if __name__ == "__main__":
             state = json.loads((RUN / "state_ssd_mock_restore.json").read_text())
             stats = state["granulekv_stats"]
             assert state["restore_complete"]
-            assert stats["mixed_restores"] == 1
-            assert stats["gpu_read_bytes"] == len(prefix) * 57344 * 4 // 28
-            assert stats["cpu_read_bytes"] == stats["gpu_read_bytes"] * 6
+            if DENSE:
+                # cpu_restore is CPU-hot and ssd_mock_restore is CPU-cold.
+                hot = json.loads((RUN / "state_cpu_restore.json").read_text())
+                hot_stats = hot["granulekv_stats"]
+                assert hot_stats["dense_restores"] == 1
+                assert stats["dense_restores"] == 2
+                assert (
+                    stats["gpu_read_bytes"] - hot_stats["gpu_read_bytes"]
+                    == len(prefix) * 57344
+                )
+                assert hot_stats["gpu_read_bytes"] == len(prefix) * 57344
+                assert stats["cpu_read_bytes"] == stats["history_h2d_bytes"] == 0
+                assert not any(e["event"] == "h2d_completed" for e in events)
+            else:
+                assert stats["mixed_restores"] == 1
+                assert stats["gpu_read_bytes"] == len(prefix) * 57344 * 4 // 28
+                assert stats["cpu_read_bytes"] == stats["gpu_read_bytes"] * 6
             assert stats["cpu_write_bytes"] > 0
         # Two distinct requests with the same aligned prefix exercise shared
         # nodes, duplicate restoration, splits and host/SSD lease retirement.

@@ -4,13 +4,15 @@
 按用户要求，改动前已提交并推送检查点：SGLang `c7d12666e`、GranuleKV `03f118f3d`。
 2026-12-01 按用户授权提交并推送层级混合实现检查点；GranuleKV 核心无新增修改。
 该检查点的真实模型 + 模拟 SSD 验证已通过，真实 SSD 写回仍未验收。
-启动入口只有一个模式参数，默认 `native`：
+启动入口为 backend 总开关和仅作用于 GranuleKV 的 policy，默认 `native`：
 
 ```bash
 cd /home/xhk/llm-inference/sglang
 ./scripts/run_cache_backend.sh native
 # 完成下述可写区域配置后才能启动：
 ./scripts/run_cache_backend.sh granulekv
+./scripts/run_cache_backend.sh granulekv --policy dense
+./scripts/run_cache_backend.sh granulekv --policy mix
 ```
 
 脚本固定使用 xhk 的 `sglang-strata-a40` conda Python、GPU0、Qwen2.5-7B-Instruct；
@@ -18,6 +20,24 @@ cd /home/xhk/llm-inference/sglang
 `/home/xhk/llm-inference/experiments/cache_<mode>_<时间>/`。时间采用 Asia/Shanghai。
 
 ## 当前验证边界
+
+2026-12-01 第 1 步：新增独立 `storage/granulekv/policy.py`，默认 `mix` 保留既有路径。
+`dense` 保留 GPU 命中、屏蔽 CPU 历史命中；缺失历史全部层 SSD→GPU，随后 D2H
+补全 HiCache 副本。没有有效 SSD 副本或没有可用目标空间时重算，不回退历史 H2D。
+两策略共用 coordinator、runtime、CPU 写回、所有权与完成发布，不修改 GranuleKV 核心。
+launcher 将策略传入子进程并记录在 deployment.json；`native --policy ...` 明确拒绝。
+直接启动 Engine 时可用 `SGLANG_GRANULEKV_POLICY=dense`；它只在 GranuleKV backend 中读取。
+
+这一阶段只验收读取策略及已有生命周期回归：**尚未补齐请求结束新增完整页的主动写回与排空**。
+因此测试侧 drain、已完成 CPU 备份的 SSD 写入，不能当作第 3 步完整闭环的证据。
+第 2 步因未确认 49 盘可覆盖区间暂停，用户要求先完成第 1 步。
+本轮记录：`experiments/granulekv_dense_stage1_20261201/`；模型门禁使用内存模拟 SSD，
+GPU0 / Qwen2.5-7B-Instruct FP16 / 1K 输入 / 4-token 输出，仅验证正确性。
+71 项单测通过；Dense、mix 和 native 的 1K 模型门禁均通过，包括输出、KV、固定 logits
+容差、双请求及关闭检查；Dense/mix 另含部分 GPU 前缀与 SSD 后缀拼接。Dense 热/冷各恢复 57,802,752 字节到 GPU，
+CPU READ 和历史 H2D 均为 0。模型结果位于同级 `granulekv_{dense,mix,native}_stage1_20261201_1k/`。
+新增统计 `dense_restores`、`history_h2d_bytes`；后者是 adapter 内的历史 H2D，
+测试另外拦截普通 HiCache H2D，防止绕过 adapter 的流量漏计。
 
 - 本轮 GPU0 / xhk `sglang-strata-a40` 环境 / 真实 Qwen2.5-7B-Instruct：
   内存模拟 SSD 的 1K、4K、8K CPU 写回及固定层混合恢复通过。
@@ -74,21 +94,23 @@ GranuleKV 只执行地址/长度/读写 descriptor。生产入口不再附着旧
    预留 SSD slot（pending 不可命中）→ CPU 地址提交所有层 K/V WRITE →
    全部成功才将目录置为 valid → scheduler 消费 Future 并释放 host lock。
    GPU 地址 WRITE 在 submit **之前**拒绝。树分裂由原 host lock 机制维护。
-2. **查询**：GPU/CPU 命中优先；两者不足时按完整 token 前缀计算链式页哈希，
+2. **查询**：mix 保留 GPU/CPU 命中优先；dense 仅保留 GPU 命中，屏蔽 CPU 命中及其 load-back 锚点。
+   需要 SSD 时按完整 token 前缀计算链式页哈希，
    从 GPU 命中位置向后查 SSD。匹配时先取得 SSD lease 和 CPU 空闲页预留，
    资源不足就回到重算。此保守版本不会在匹配过程中驱逐 CPU 前缀以腾空间。
-3. **混合回读**：分配 GPU 页并等待先前 producer/forward fence；Qwen 的 28 层中，
+3. **回读**：分配 GPU 页并等待先前 producer/forward fence；mix 在 Qwen 的 28 层中，
    层 0–3 的 SSD READ 指向 GPU，层 4–27 指向 CPU；同一提交批次交错两类 descriptor。
    I/O 完成后层 4–27 使用 HiCache 的每层 H2D；层 0–3 显式 D2H 补全 CPU 副本。
    D2H 当前使用临时 CPU tensor 后写入原 pool，尚未优化此额外拷贝。
+   dense 的全部 28 层直接从 SSD 读入 GPU，然后 D2H 补全 CPU 副本，历史 H2D 为零。
 4. **发布**：只有所有层的 GPU-valid 和 CPU-valid 均成立、CUDA stream 完成，
    才将 GPU 与 CPU 页挂到前缀树并释放 SSD lease。重复/共享前缀由树的 insert
    处理重复 GPU 槽位，已有 CPU 页保留、新分配的重复 CPU 页释放。
    本轮 scheduler 阻塞等待整次恢复，**没有 I/O/forward 重叠，也没有性能收益结论**。
 5. **取消/淘汰**：尚未 load 的请求释放 CPU 预留和 SSD lease；已开始的同步恢复
    必须完成或进入失败关闭。SSD 只淘汰无 pin 的有效页；CPU 页再次触摸会重新检查
-   SSD 目录并尝试补写。带 cache_salt/extra_key/bigram 的请求只使用原 GPU/CPU 路径，
-   不把隔离命名空间混入 token-only SSD 哈希。
+   SSD 目录并尝试补写。带 cache_salt/extra_key/bigram 的请求不进入 token-only SSD 哈希；
+   mix 使用原 GPU/CPU 路径，dense 保留 GPU 命中并重算缺失部分，不经 CPU 恢复。
 6. **flush/reset**：等待 I/O、原 D2H/H2D 和 ack，释放未消费的 lease/锁，再清树、
    host pool 和目录并递增 generation。不擦盘；没有跨重启目录恢复。
 7. **错误**：部分写入不发布，部分恢复不插树；错误终止推理，不伪装成 cache miss。

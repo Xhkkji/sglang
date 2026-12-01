@@ -1,4 +1,4 @@
-"""One public selector: native (default) or granulekv. Host facts live in JSON."""
+"""Select native (default) or granulekv, with a dense/mix GranuleKV policy."""
 
 import argparse
 import json
@@ -80,12 +80,22 @@ def build_command(mode):
     return command
 
 
-def main():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "mode", choices=["native", "granulekv"], nargs="?", default="native"
     )
-    args = parser.parse_args()
+    parser.add_argument("--policy", choices=["dense", "mix"])
+    args = parser.parse_args(argv)
+    if args.mode == "native" and args.policy is not None:
+        parser.error("--policy requires granulekv mode")
+    if args.mode == "granulekv" and args.policy is None:
+        args.policy = "mix"
+    return args
+
+
+def main():
+    args = parse_args()
     repos = (REPO, ROOT / "GranuleKV") if args.mode == "granulekv" else (REPO,)
     for repo in repos:
         branch = subprocess.check_output(
@@ -119,6 +129,10 @@ def main():
     )
     run.mkdir(parents=True)
     env = os.environ.copy()
+    if args.mode == "granulekv":
+        env["SGLANG_GRANULEKV_POLICY"] = args.policy
+    else:
+        env.pop("SGLANG_GRANULEKV_POLICY", None)
     toolkit = PYTHON.parent.parent / "lib/python3.11/site-packages/nvidia/cu13"
     env.update(
         CUDA_VISIBLE_DEVICES=GPU,
@@ -147,7 +161,14 @@ def main():
         )
     (run / "deployment.json").write_text(
         json.dumps(
-            dict(mode=args.mode, gpu=GPU, python=str(PYTHON), storage=cfg), indent=2
+            dict(
+                mode=args.mode,
+                policy=args.policy,
+                gpu=GPU,
+                python=str(PYTHON),
+                storage=cfg,
+            ),
+            indent=2,
         )
         + "\n"
     )

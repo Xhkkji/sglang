@@ -1,7 +1,7 @@
 """Scheduler-owned HiCache/SSD lifecycle for ordinary single-GPU MHA.
 
 Normal HiCache still owns D2H/H2D and the tree. Only completed host backups
-are written to SSD. Mixed restores are deliberately synchronous: neither tree
+are written to SSD. Restores are deliberately synchronous: neither tree
 nor inference sees a page until both copies are complete.
 """
 
@@ -34,6 +34,7 @@ class GranuleKVCoordinator:
             cache.page_size,
         )
         self.storage = GranuleKVStorage(self.runtime)
+        self.policy = self.runtime.policy
         self.hits = {}
         self.writes = []
         self.failed_loads = []
@@ -106,6 +107,7 @@ class GranuleKVCoordinator:
                     nodes.append(node.id)
                 node = node.parent
             self.backup(reversed(nodes))
+        result = self.policy.match_result(result)
         if result.host_hit_length or not self.supported(key):
             return result
         start = result.device_indices.numel()

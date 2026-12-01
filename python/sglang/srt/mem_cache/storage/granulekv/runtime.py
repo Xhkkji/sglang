@@ -1,4 +1,4 @@
-"""Engine-owned CPU writeback and fixed layer-mixed restoration.
+"""Engine-owned CPU writeback and policy-directed restoration.
 
 Only this worker invokes GranuleKVIO. Callers own allocation/lease lifetimes;
 Future completion is the boundary after which those owners may be released.
@@ -19,6 +19,7 @@ import torch
 from .config import load_config, verify_bound_device
 from .layout import HostLayout, Layout, mixed_descriptors
 from .ownership import claim_device
+from .policy import GranuleKVPolicy
 from .store import BlockStore
 
 _ACTIVE = []
@@ -47,6 +48,7 @@ class RestoreState:
 
 class GranuleKVRuntime:
     def __init__(self, pool, host_pool, page_size):
+        self.policy = GranuleKVPolicy.from_env()
         self.config = load_config()
         verify_bound_device(self.config)
         self.pool, self.host_pool, self.page_size = pool, host_pool, page_size
@@ -61,6 +63,8 @@ class GranuleKVRuntime:
             cpu_read_bytes=0,
             gpu_read_bytes=0,
             mixed_restores=0,
+            dense_restores=0,
+            history_h2d_bytes=0,
             host_restores=0,
         )
         self.claim = claim_device()
@@ -218,7 +222,7 @@ class GranuleKVRuntime:
         if fence is not None:
             fence.synchronize()
         state = RestoreState(self.generation, self.gpu.layers)
-        direct = min(4, self.gpu.layers)
+        direct = self.policy.direct_layers(self.gpu.layers)
         self._execute(
             mixed_descriptors(
                 self.gpu,
@@ -248,10 +252,15 @@ class GranuleKVRuntime:
                     0, host_indices, self.pool.v_buffer[layer][gpu_indices].to("cpu")
                 )
         self.stream.synchronize()
+        self.stats["history_h2d_bytes"] += len(slots) * sum(
+            self.gpu.layer_bytes[direct:]
+        )
         state.gpu_valid.update(range(direct, self.gpu.layers))
         state.host_valid.update(range(direct))
         state.publish()
-        self.stats["mixed_restores"] += 1
+        self.stats[
+            "dense_restores" if self.policy.name == "dense" else "mixed_restores"
+        ] += 1
         return state
 
     def read_host(self, keys, host_indices):

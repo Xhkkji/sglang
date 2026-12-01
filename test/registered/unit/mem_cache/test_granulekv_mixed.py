@@ -12,6 +12,7 @@ from sglang.srt.mem_cache.storage.granulekv.layout import (
     Region,
     mixed_descriptors,
 )
+from sglang.srt.mem_cache.storage.granulekv.policy import GranuleKVPolicy
 from sglang.srt.mem_cache.storage.granulekv.runtime import (
     GranuleKVRuntime,
     RestoreState,
@@ -107,6 +108,7 @@ def coordinator():
         dec_host_lock_ref=lambda *x: unlocked.append(x),
     )
     obj.runtime = SimpleNamespace(store=BlockStore(2), check=lambda: None)
+    obj.policy = GranuleKVPolicy()
     obj.hits, obj.writes = {}, []
     return obj, freed, unlocked
 
