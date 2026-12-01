@@ -1,5 +1,26 @@
 # g202：SGLang / GranuleKV 双链路
 
+2026-12-01 **Dense 本轮正确性和正常生命周期验收完成**：
+
+- 已回移上游写回流同步修复 `1a51b65c1e`，native 1K 模型 KV／输出／logits 回归通过。
+- 模拟 SSD 补齐 8K 输入／512 输出／共享前缀双请求，首次写回、冷/热恢复均通过。
+- 真实 49 盘的 1K／32输出／B1 冒烟和 8K／512输出／B2 同样通过，正常 DMA close、MPS stop。
+- 8K真实用例 CPU WRITE 499122176 bytes，冷/热各 SSD→GPU 468844544 bytes，历史 H2D 为0。
+- 实际写入源、SSD读回和forward前GPU恢复页按逐页字节摘要严格校验；相同缓存状态下
+  native 与 Dense 输出精确相同，top8 logits通过固定atol=.03/rtol=.01。
+- 完整重算与缓存复用之间的原生FP16分歧已独立归因，用户同意采用相同状态native对照；
+  不放宽I/O完整性，不把不同输出历史的logits当作相同输入比较。
+- 真实覆盖范围仍只有49盘 `[4096,2147487744)`；49保持BaM，其他盘未操作。
+- B2为相同输入的共享前缀场景；未宣称独立前缀并发I/O、性能收益、Sparse或PD已验收。
+
+本机证据：`../experiments/dense_acceptance_20261201/{README.md,summary.json}`。
+复现入口：`test/manual/granulekv/run_dense_loop.py` 生成native或mock结果，
+`run_dense_real.py <新目录>` 管理固定设备与自有MPS。
+测试参数 `GRANULEKV_TEST_NATIVE=1` 生成native参考；Dense用
+`GRANULEKV_TEST_REFERENCE=<native目录>` 比较相同缓存状态。两者需相同
+`GRANULEKV_TEST_TOKENS`、`GRANULEKV_TEST_OUTPUT`、`GRANULEKV_TEST_BATCH`。
+所有测试先source既有A40 env.sh；生产开关没有增加，GranuleKV核心不变。
+
 两个仓库都在 `xhk/GranuleKV-sglang-cache-linker` 分支。
 按用户要求，改动前已提交并推送检查点：SGLang `c7d12666e`、GranuleKV `03f118f3d`。
 2026-12-01 按用户授权提交并推送层级混合实现检查点；GranuleKV 核心无新增修改。
@@ -35,6 +56,21 @@ CPU 工具全量读取该区间的 SHA 与原生成器重建结果一致；用�
 结果：`experiments/granulekv_stage2_20261201_attempt1/result.json`，状态 PASS，
 `dma-closed.json` 已生成、自有 MPS 已停止，49 继续保持 BaM。
 本门禁只验证小规模混合 I/O 与大 CPU allocation 注册，不代表模型闭环已经通过。
+
+第 3 步结束写回实现（**已通过上述模型与真实SSD验收**）：正常请求插入已计算的完整页后，
+在释放尾页和请求锁之前调用协调器完成 D2H、CPU→SSD 及排空；已有 CPU 页丢失 SSD
+副本时补写，未完成/中止请求不执行主动结束保存。额外 GPU/host 锁在全部成功后释放，
+失败保留到 DMA-safe close。正常 close 先消费未提交 SSD 写入的 D2H ack，再关闭 runtime。
+当前相关 CPU 回归 73 项通过；模型与真实 SSD 证据见本文开头。
+
+历史门禁顺序（现已完成本文开头列明的代表性用例）：先运行既有 `run_mock_correctness.py` 对 Dense/mix/native 回归 KV、logits
+及输出；再使用 `run_dense_loop.py` 从 1K/32-token/B1 冒烟推进到 1K/8K、512-token、B1/B2。
+该测试默认模拟 SSD；真实模式需要 `GRANULEKV_TEST_REAL=1`、已通过的
+`GRANULEKV_HARDWARE_GATE=<第二步result.json>`、已核验范围配置和自有 MPS 环境。
+`GRANULEKV_TEST_TOKENS`、`GRANULEKV_TEST_OUTPUT`、`GRANULEKV_TEST_BATCH` 仅为测试参数。
+每个请求结束后，诊断钩子读回所有已完成完整页，逐页核对实际写入源；新版本另核对 GPU KV，
+不生成大 KV 快照。测试记录输出及含诊断读回的总时间，不能作为性能收益数据。
+生产入口仍只有 native/granulekv 和 dense/mix 两级选择。
 
 2026-12-01 第 1 步：新增独立 `storage/granulekv/policy.py`，默认 `mix` 保留既有路径。
 `dense` 保留 GPU 命中、屏蔽 CPU 历史命中；缺失历史全部层 SSD→GPU，随后 D2H

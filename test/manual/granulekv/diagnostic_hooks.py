@@ -39,6 +39,105 @@ def install():
         return
     Scheduler._strata_probes_installed = True
 
+    if os.environ.get("GRANULEKV_TEST_VERIFY_FINISH") == "1":
+        from sglang.srt.mem_cache.storage.granulekv.coordinator import (
+            GranuleKVCoordinator,
+        )
+        from sglang.srt.mem_cache.storage.granulekv.runtime import GranuleKVRuntime
+
+        from write_audit import WriteAudit, page_digests
+
+        original_write = GranuleKVRuntime._write
+
+        def audit_write(self, keys, host_indices, reservation):
+            if not hasattr(self, "_write_audit"):
+                self._write_audit = WriteAudit()
+            selected = [i for i, key in enumerate(keys) if key in reservation]
+            written_keys = [keys[i] for i in selected]
+            slots = [reservation[key] for key in written_keys]
+            indices = host_indices.reshape(-1, self.page_size)[selected].flatten()
+            # The coordinator has already acknowledged D2H. Capture its source
+            # before I/O, and publish the oracle only after a successful write.
+            digests = page_digests(self.host_pool, indices, self.page_size)
+            result = original_write(self, keys, host_indices, reservation)
+            assert result is True
+            self._write_audit.publish(self.generation, written_keys, slots, digests)
+            return result
+
+        GranuleKVRuntime._write = audit_write
+
+        original_restore = GranuleKVRuntime.restore
+
+        def audit_restore(self, rid, keys, gpu_indices, host_indices, ready, fence=None):
+            result = original_restore(
+                self, rid, keys, gpu_indices, host_indices, ready, fence
+            )
+            slots = self.store.locations(rid, keys)
+            expected = [
+                self._write_audit.sources[(self.generation, key, slot)]
+                for key, slot in zip(keys, slots)
+            ]
+            assert page_digests(self.pool, gpu_indices, self.page_size) == expected, (
+                "Restored GPU differs from original write source"
+            )
+            assert page_digests(self.host_pool, host_indices, self.page_size) == expected
+            emit("restore_source_verified", pages=len(keys), gpu_equal=True)
+            return result
+
+        GranuleKVRuntime.restore = audit_restore
+
+        original_finish = GranuleKVCoordinator.finish_request
+
+        def finish_and_verify(self, req, node_id):
+            original_finish(self, req, node_id)
+            record = self.last_finished
+            if record is None or record["request_id"] != req.rid:
+                return
+            cache = self.cache
+            count = record["computed_full_tokens"]
+            host = cache.host_pool_group.alloc(count)
+            if host is None:
+                raise RuntimeError("Diagnostic SSD readback lacks scratch host pages")
+            # Do not free a possible DMA destination if readback fails.
+            flags = self.runtime.read_host(record["keys"], host)
+            assert all(flags), "Finished request has missing SSD pages"
+            device = cache.tree_core.collect_full_device_indices(
+                node_id, cache.root_node_handle()
+            )
+            assert device.numel() == count
+            try:
+                pool = cache.token_to_kv_pool_allocator.get_kvcache()
+                host_pool = cache.host_pool_group.anchor_entry.host_pool
+                # Stabilize the reference only AFTER writeback. This cannot
+                # repair stale bytes captured by a prematurely started D2H.
+                producer = cache.cache_controller.write_fence_stream
+                if producer is not None:
+                    torch.cuda.current_stream().wait_stream(producer)
+                with self.runtime.store.lock:
+                    slots = [
+                        self.runtime.store.entries[key].slot for key in record["keys"]
+                    ]
+                new_pages = self.runtime._write_audit.verify(
+                    self.runtime.generation,
+                    record["keys"],
+                    slots,
+                    page_digests(host_pool, host, cache.page_size),
+                    page_digests(pool, device, cache.page_size),
+                )
+            finally:
+                cache.host_pool_group.free(host)
+            emit(
+                "finished_ssd_verified",
+                **record,
+                readback_bytes=count * host_pool.size_per_token,
+                source_verified_pages=len(record["keys"]),
+                newly_gpu_verified_pages=new_pages,
+                reused_version_pages=len(record["keys"]) - new_pages,
+                history_h2d_bytes=self.runtime.stats["history_h2d_bytes"],
+            )
+
+        GranuleKVCoordinator.finish_request = finish_and_verify
+
     def control(self, action, label=None, input_ids=None):
         global LABEL, FORWARD
         torch.cuda.synchronize()
@@ -61,8 +160,12 @@ def install():
             OBSERVATIONS.clear()
             TRANSFERS.clear()
             LABEL = label
+            if cache.granulekv is not None:
+                emit("granulekv_stats_begin", stats=dict(cache.granulekv.runtime.stats))
             torch.cuda.reset_peak_memory_stats()
         elif action == "end_measure":
+            if cache.granulekv is not None:
+                emit("granulekv_stats_end", stats=dict(cache.granulekv.runtime.stats))
             for name, ack in TRANSFERS:
                 emit(
                     "transfer_timing",
@@ -235,13 +338,26 @@ def install():
     original_forward = ModelRunner.forward
 
     def forward(self, batch, *args, **kwargs):
+        top8 = os.environ.get("GRANULEKV_TEST_TOP8") == "1"
         global FORWARD
         positions = (
             batch.seq_lens[: batch.batch_size].detach().cpu().tolist()
-            if LABEL and not PERFORMANCE
+            if LABEL and (not PERFORMANCE or top8)
             else None
         )
         result = original_forward(self, batch, *args, **kwargs)
+        if LABEL and top8:
+            logits = getattr(result.logits_output, "next_token_logits", None)
+            if logits is not None:
+                values, ids = logits[: batch.batch_size].float().topk(8, dim=-1)
+                with (RUN / f"top8_{LABEL}.jsonl").open("a") as out:
+                    for position, tokens, scores in zip(
+                        positions, ids.cpu().tolist(), values.cpu().tolist()
+                    ):
+                        out.write(
+                            json.dumps(dict(position=position, ids=tokens, values=scores))
+                            + "\n"
+                        )
         if LABEL and not PERFORMANCE:
             logits = getattr(result.logits_output, "next_token_logits", None)
             if logits is not None:

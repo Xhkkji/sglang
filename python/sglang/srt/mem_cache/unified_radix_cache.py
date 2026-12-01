@@ -907,6 +907,9 @@ class UnifiedRadixCache(BasePrefixCache):
             insert_params.value = values
             result = self.insert(insert_params)
 
+            if self.granulekv is not None and result.last_device_node is not None:
+                self.granulekv.finish_request(req, result.last_device_node)
+
             # Free unaligned tail (+ deferred truncation tail)
             ranges = [(page_aligned_len, len(kv_indices))]
             if tail_free_start is not None:

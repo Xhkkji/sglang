@@ -5,11 +5,13 @@ are written to SSD. Restores are deliberately synchronous: neither tree
 nor inference sees a page until both copies are complete.
 """
 
+import time
 from dataclasses import dataclass
 
 import torch
 
 from sglang.srt.mem_cache.base_prefix_cache import InsertParams
+from sglang.srt.mem_cache.unified_cache.cache_action import BackupKV
 from sglang.srt.mem_cache.unified_cache.components import LinkerTransferPhase
 from sglang.srt.mem_cache.utils import get_hash_str
 
@@ -39,6 +41,8 @@ class GranuleKVCoordinator:
         self.writes = []
         self.failed_loads = []
         self.last_restore = None
+        self.finish_owners = []
+        self.last_finished = None
 
     @staticmethod
     def supported(key):
@@ -93,6 +97,75 @@ class GranuleKVCoordinator:
         if hit is not None:
             self.cache.host_pool_group.free(hit.host)
         self.runtime.store.release(rid)
+
+    def drain(self):
+        """Include D2H acknowledgements that have not submitted their SSD writes yet."""
+        self.runtime.check()
+        self.cache.cache_controller.start_writing()
+        self.cache.writing_check(write_back=True)
+        self.runtime.drain()
+        self.poll()
+
+    def finish_request(self, req, node_id):
+        """Persist computed full pages before request resources can be recycled.
+
+        The caller supplies the page-aligned insertion result, derived from
+        effective_kv_committed_len, never the sampled output length.
+        """
+        from sglang.srt.managers.schedule_batch import FINISH_ABORT
+
+        if req.finished_reason is None or isinstance(req.finished_reason, FINISH_ABORT):
+            return
+        node = self.cache.resolve_node_handle(node_id)
+        if node.parent is None or not self.supported(node.key):
+            return
+        started = time.perf_counter()
+        path = []
+        while node.parent is not None:
+            path.append(node)
+            node = node.parent
+        path.reverse()
+        # Extra ownership protects the newly inserted suffix as well as the
+        # request's already locked prefix. On failure keep it through DMA close.
+        owner = (node_id, self.cache.inc_lock_ref(node_id).to_dec_params(), [])
+        self.finish_owners.append(owner)
+        for node in path:
+            if node.backuped:
+                owner[2].append(
+                    (node.id, self.cache.inc_host_lock_ref(node.id).to_dec_params())
+                )
+        self.drain()
+        for node in path:
+            if not node.backuped:
+                self.cache._execute_and_commit_kv_backup(BackupKV([node.id]))
+                if not node.backuped:
+                    raise RuntimeError("GranuleKV finish lacks CPU backup capacity")
+                owner[2].append(
+                    (node.id, self.cache.inc_host_lock_ref(node.id).to_dec_params())
+                )
+        self.drain()
+        # Previously backed CPU pages may have lost their independent SSD copy.
+        self.backup([node.id for node in path])
+        self.drain()
+        tokens = [token for node in path for token in node.key]
+        keys = get_hash_str(tokens, None, page_size=self.cache.page_size)
+        if not all(self.storage.exists(key) for key in keys):
+            raise RuntimeError("GranuleKV finish did not persist every complete page")
+        self.last_finished = dict(
+            request_id=req.rid,
+            computed_full_tokens=len(tokens),
+            keys=keys,
+            drain_complete=True,
+            elapsed_seconds=time.perf_counter() - started,
+        )
+        self._release_finish_owner(owner)
+        self.finish_owners.remove(owner)
+
+    def _release_finish_owner(self, owner):
+        node_id, lock, host_locks = owner
+        for host_node, host_lock in reversed(host_locks):
+            self.cache.dec_host_lock_ref(host_node, host_lock)
+        self.cache.dec_lock_ref(node_id, lock)
 
     def match(self, key, req, result):
         self.release_request(req.rid)
@@ -223,6 +296,12 @@ class GranuleKVCoordinator:
     def close(self):
         if self.runtime.closed:
             return
+        drain_error = None
+        if self.runtime.fatal is None:
+            try:
+                self.drain()
+            except BaseException as exc:
+                drain_error = exc
         self.runtime.close()
         # Stop the persistent CQ kernel before device-wide synchronization,
         # particularly on error, when an I/O may never report completion.
@@ -237,3 +316,8 @@ class GranuleKVCoordinator:
             self.cache.host_pool_group.free(host)
             self.runtime.store.release(rid)
         self.failed_loads.clear()
+        for owner in self.finish_owners:
+            self._release_finish_owner(owner)
+        self.finish_owners.clear()
+        if drain_error is not None:
+            raise drain_error

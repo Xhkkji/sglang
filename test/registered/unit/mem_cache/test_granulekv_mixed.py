@@ -107,7 +107,9 @@ def coordinator():
         host_pool_group=SimpleNamespace(free=freed.append),
         dec_host_lock_ref=lambda *x: unlocked.append(x),
     )
-    obj.runtime = SimpleNamespace(store=BlockStore(2), check=lambda: None)
+    obj.runtime = SimpleNamespace(store=BlockStore(2), check=lambda: None, fatal=None)
+    obj.finish_owners = []
+    obj.drain = lambda: None
     obj.policy = GranuleKVPolicy()
     obj.hits, obj.writes = {}, []
     return obj, freed, unlocked
