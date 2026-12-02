@@ -38,24 +38,34 @@ class SparseHostLease:
         return pages
 
     def borrow(self, node_id):
-        """Pin one completed native host node; never free its backing directly."""
+        """Copy one completed native host node into lease-owned pages.
+
+        A tree host lock alone is insufficient: a concurrent radix split can
+        redistribute a node's host value. Hold it only during this CPU copy,
+        then use our independently allocated backing for the request lifetime.
+        """
         self._check()
         if node_id in self.borrowed:
-            return self.borrowed[node_id][1]
-        node = self.cache.resolve_node_handle(node_id)
-        if not node.backuped or node.write_through_pending_id is not None:
-            raise RuntimeError("cannot borrow incomplete HiCache host contents")
-        spec = self.cache.tree_core.build_storage_backup_spec(node_id, False)
-        if spec is None:
-            raise RuntimeError("HiCache host node has no backing")
-        indices = spec.host_value.clone()
-        pages = self._pages(indices)
-        if self.pages.intersection(pages):
-            raise RuntimeError("host range already leased under another identity")
+            return self.borrowed[node_id]
         lock = self.cache.inc_host_lock_ref(node_id).to_dec_params()
-        self.borrowed[node_id] = (lock, indices)
-        self.pages.update(pages)
-        return indices
+        try:
+            node = self.cache.resolve_node_handle(node_id)
+            if not node.backuped or node.write_through_pending_id is not None:
+                raise RuntimeError("cannot borrow incomplete HiCache host contents")
+            spec = self.cache.tree_core.build_storage_backup_spec(node_id, False)
+            if spec is None:
+                raise RuntimeError("HiCache host node has no backing")
+            source = spec.host_value.clone()
+            pages = self._pages(source)
+            destination = self.allocate(len(source) // 16)
+            pool = self.cache.host_pool_group.anchor_entry.host_pool
+            for source_page, destination_page in zip(pages, self._pages(destination)):
+                page = pool.get_data_page(source_page * 16, flat=True).clone()
+                pool.set_from_flat_data_page(destination_page * 16, page)
+            self.borrowed[node_id] = destination
+            return destination
+        finally:
+            self.cache.dec_host_lock_ref(node_id, lock)
 
     def allocate(self, count):
         self._check()
@@ -80,10 +90,7 @@ class SparseHostLease:
         if any(page.host_slot in self.pages
                for ledger in self.ledgers for page in ledger.pages.values()):
             raise RuntimeError("host backing still referenced by a layer ledger")
-        for node_id in list(self.borrowed):
-            lock, _ = self.borrowed[node_id]
-            self.cache.dec_host_lock_ref(node_id, lock)
-            del self.borrowed[node_id]
+        self.borrowed.clear()
         while self.owned:
             self.cache.host_pool_group.free(self.owned[-1])
             self.owned.pop()

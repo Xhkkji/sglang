@@ -17,14 +17,21 @@ class HostCache:
     def __init__(self):
         self.node = SimpleNamespace(backuped=True, write_through_pending_id=None)
         self.tree_core = self
-        self.host_pool_group = self
+        self.host_pool_group = SimpleNamespace(
+            anchor_entry=SimpleNamespace(host_pool=self),
+            alloc=self.alloc,
+            free=self.free,
+        )
         self.locks = 0
         self.freed = []
+        self.data = {}
+        self.next_index = 64
 
     def resolve_node_handle(self, node_id):
         return self.node
 
     def build_storage_backup_spec(self, node_id, prefix):
+        assert self.locks == 1
         return SimpleNamespace(host_value=torch.arange(16, 48))
 
     def inc_host_lock_ref(self, node_id):
@@ -36,24 +43,39 @@ class HostCache:
         assert self.locks >= 0
 
     def alloc(self, count):
-        return torch.arange(64, 64 + count)
+        indices = torch.arange(self.next_index, self.next_index + count)
+        self.next_index += count
+        return indices
 
     def free(self, indices):
         self.freed.extend(indices.tolist())
 
+    def get_data_page(self, index, flat=True):
+        return torch.full((32,), index, dtype=torch.float32)
 
-def test_two_requests_borrow_same_prefix_without_freeing_native_host_pages():
+    def set_from_flat_data_page(self, index, page):
+        self.data[index] = page.clone()
+
+
+def test_two_requests_copy_shared_prefix_without_owning_native_host_pages():
     cache = HostCache()
     leases = [SparseHostLease(cache, [LayerResidency([1])]) for _ in range(2)]
+    copies = []
     for lease in leases:
-        assert lease.borrow(7).tolist() == list(range(16, 48))
-        lease.borrow(7)  # idempotent per lease, independent between requests
-    assert cache.locks == 2
+        copied = lease.borrow(7)
+        start = 64 + len(copies) * 32
+        assert copied.tolist() == list(range(start, start + 32))
+        assert lease.borrow(7).data_ptr() == copied.data_ptr()
+        copies.append(copied)
+    assert cache.locks == 0
+    assert copies[0].data_ptr() != copies[1].data_ptr()
+    assert cache.data[64].tolist() == [16.] * 32
+    assert cache.data[96].tolist() == [16.] * 32
     leases[0].close()
     leases[0].close()
-    assert cache.locks == 1 and not cache.freed
+    assert cache.locks == 0 and cache.freed == list(range(64, 96))
     leases[1].close()
-    assert cache.locks == 0 and not cache.freed
+    assert cache.locks == 0 and cache.freed == list(range(64, 128))
 
 
 def test_cancel_does_not_release_host_destination_used_by_another_layer():

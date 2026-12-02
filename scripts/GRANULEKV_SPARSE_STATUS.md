@@ -15,8 +15,10 @@ namespace-safe 持久化 key 和专用 `SparseAdmissionController`，CPU 回归 
 
 - 多 Query 选块、原生页租约、逐层映射、请求 step/generation、Attention 适配
   已完成基础验证；1K/8K 模型门禁的源码哈希与依赖修复验收时完全一致。
-- 新增 SparseHostLease：共享 HiCache 页只加/减 host 锁，私有页单独分配；
-  固定检查全部层的引用，取消后仍有在途目标则拒绝释放。
+- 新增 SparseHostLease：借用 HiCache host 页时，在 host 锁内将数据复制到
+  请求独占的 lease 页，复制完成即释放树节点锁；多个请求可安全复用同一
+  HiCache 前缀而不共享 lease 页。关闭时固定检查全部层的引用，取消后仍有
+  在途目标则拒绝释放。
 - CPU 134 项通过；既有 GPU 契约及 Qwen 1K/8K 模型数值验证通过。
   模型门禁仍以 native resident KV 为源，不代表 Sparse SSD serving 可用。
 - 下一步同步执行器串接选块、恢复、追加、Attention、D2H 和回收，之后再接
