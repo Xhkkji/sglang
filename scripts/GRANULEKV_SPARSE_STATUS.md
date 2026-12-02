@@ -1,6 +1,17 @@
-# GPU_CPU Sparse 接入状态（更新于 2026-12-02）
+# GPU_CPU Sparse 接入状态（更新于 2026-12-03）
 
-## 最新：同步执行器真实盘检查点通过；正在接准入契约
+## 最新：独立 Sparse backend 单层模型回放通过
+
+2026-12-03 新增未注册生产的 GranuleKV 专用 eager B1 backend 原型；复用已有
+同步执行器，隔离 metadata 初始化与逐层 forward。149 项 CPU 回归通过；
+Qwen2.5-7B 第 27 层的 8 个独立 CPU/GPU 池回放场景通过。Sparse 在本次
+原生 Attention 之前自己恢复历史与写入新 KV，原生页表和检查范围内 KV 不变。
+没有 SSD 操作，没有改变 native/Dense/固定层 mix。
+详见 [单层 backend 验收边界](GRANULEKV_SPARSE_BACKEND.md)。
+下一项是整请求多层生命周期及 Prefill 交接，之后再接 scheduler 准入；
+完整模型 Sparse serving、动态 mix 和 Strata 预取仍未验收。
+
+## 2026-12-02：同步执行器真实盘检查点通过；准入契约已建立
 
 独立同步执行器完成真实 GPU/HiCache/SSD 取块、追加、Attention、D2H 和全层
 CPU 写回闭环。137 项 CPU 回归通过；模拟与真实 49 盘各 32 个层步骤通过，
