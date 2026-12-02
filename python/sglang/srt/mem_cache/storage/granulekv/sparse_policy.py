@@ -1,6 +1,6 @@
 """GPU_CPU selection semantics, independent of allocation and I/O.
 
-Port of the single-query min/max-envelope selector in vllm-granulekv
+Port of the Decode/Extend min/max-envelope selector in vllm-granulekv
 82816c75, vllm/granulekv/sparse_policy/solidattention.py (Apache-2.0).
 Each query head selects a budget; Attention consumes the sorted union.
 This is SolidAttention-style selection, not a claim of paper equivalence.
@@ -26,11 +26,12 @@ class SparseConfig:
         if min(self.initial_pages, self.recent_pages, self.lead_windows) < 0:
             raise ValueError("fixed pages and lead must be non-negative")
 
-    def working_set_bound(self, query_heads: int) -> int:
-        if query_heads <= 0:
-            raise ValueError("query head count must be positive")
-        # One single-query partial/current page is always present.
-        return query_heads * self.budget + self.initial_pages + self.recent_pages + 1
+    def working_set_bound(self, query_heads: int, query_tokens: int = 1) -> int:
+        if min(query_heads, query_tokens) <= 0:
+            raise ValueError("query head and token counts must be positive")
+        # Include a possibly partial historical page and every current page.
+        current = (query_tokens + 2 * self.page_size - 2) // self.page_size
+        return query_heads * self.budget + self.initial_pages + self.recent_pages + current
 
 
 @dataclass(frozen=True)
@@ -40,10 +41,11 @@ class Selection:
     # History plus the page receiving this query's K/V, in logical order.
     attention: tuple[int, ...]
     history_tokens: int
+    query_tokens: int = 1
 
     def __post_init__(self):
-        if self.history_tokens < 0 or not self.attention:
-            raise ValueError("invalid single-query selection")
+        if self.history_tokens < 0 or self.query_tokens <= 0 or not self.attention:
+            raise ValueError("invalid query selection")
         for indices in (self.history, self.attention):
             if any(i < 0 for i in indices) or tuple(sorted(set(indices))) != indices:
                 raise ValueError("logical pages must be sorted, unique and non-negative")
@@ -73,23 +75,25 @@ class SparseSelector:
     def select(
         self, query: torch.Tensor, representatives: torch.Tensor, history_tokens: int
     ) -> Selection:
-        """Select for one query; the control-plane wait is the explicit .tolist().
+        """Select for Decode or one request's Extend (never across requests).
 
         Representatives must cover every complete historical page, including
         newly completed private pages. Missing metadata is an error, never a
         reason to silently revert to dense or a tail-only selector.
         """
         cfg = self.config
-        if history_tokens < 0 or query.ndim != 2 or min(query.shape) <= 0:
-            raise ValueError("expected [query_heads, head_dim] and valid history")
+        if history_tokens < 0 or query.ndim not in (2, 3) or min(query.shape) <= 0:
+            raise ValueError("expected [tokens?, query_heads, head_dim] and valid history")
+        queries = query.unsqueeze(0) if query.ndim == 2 else query
+        tokens, heads, dim = queries.shape
         complete, partial = divmod(history_tokens, cfg.page_size)
         if (
             representatives.ndim != 4
             or representatives.shape[0] != complete
             or representatives.shape[1] != 2
             or representatives.shape[2] <= 0
-            or representatives.shape[3] != query.shape[1]
-            or query.shape[0] % representatives.shape[2]
+            or representatives.shape[3] != dim
+            or heads % representatives.shape[2]
             or query.device != representatives.device
             or query.dtype != representatives.dtype
         ):
@@ -102,20 +106,32 @@ class SparseSelector:
         candidates = representatives[initial_end:recent_start]
         if candidates.shape[0]:
             kv_heads = representatives.shape[2]
-            grouped = query.reshape(kv_heads, query.shape[0] // kv_heads, -1)
-            # Keep reference operation order and dtype, including FP16 rounding.
-            scores = torch.einsum(
-                "kqd,pkd->kqp", grouped.clamp_min(0), candidates[:, 1]
-            ) + torch.einsum(
-                "kqd,pkd->kqp", grouped.clamp_max(0), candidates[:, 0]
-            )
-            scores = scores.reshape(query.shape[0], -1)
+            grouped = queries.reshape(tokens, kv_heads, heads // kv_heads, dim)
+            # Match vLLM: combine both envelope terms BEFORE max over queries,
+            # then top-k per head. Per-query top-k union changes the policy.
+            # Bound the score temporary without changing the selected set.
+            row_bytes = heads * len(candidates) * query.element_size()
+            max_queries = max(1, (256 * 1024 * 1024) // row_bytes)
+            chunk_size = tokens if tokens <= max_queries else 1 << (max_queries.bit_length() - 1)
+            scores = None
+            for start in range(0, tokens, chunk_size):
+                chunk = grouped[start : start + chunk_size]
+                chunk_scores = torch.einsum(
+                    "tkqd,pkd->tkqp", chunk.clamp_min(0), candidates[:, 1]
+                ) + torch.einsum(
+                    "tkqd,pkd->tkqp", chunk.clamp_max(0), candidates[:, 0]
+                )
+                maximum = chunk_scores.amax(dim=0)
+                scores = maximum if scores is None else torch.maximum(scores, maximum)
+            scores = scores.reshape(heads, -1)
             ranked = torch.argsort(scores, dim=-1, descending=True, stable=True)
             indices = ranked[:, : min(cfg.budget, candidates.shape[0])].reshape(-1)
             selected[indices + initial_end] = True
         complete_selection = tuple(torch.nonzero(selected).flatten().tolist())
         history = complete_selection + ((complete,) if partial else ())
-        return Selection(history, complete_selection + (complete,), history_tokens)
+        end_page = (history_tokens + tokens + cfg.page_size - 1) // cfg.page_size
+        current = tuple(range(complete, end_page))
+        return Selection(history, complete_selection + current, history_tokens, tokens)
 
     def predict(
         self, previous: Selection | None, immutable_pages: int

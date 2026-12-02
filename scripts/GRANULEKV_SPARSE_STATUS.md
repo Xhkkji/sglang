@@ -1,4 +1,73 @@
-# GPU_CPU Sparse 接入状态（2026-12-01）
+# GPU_CPU Sparse 接入状态（更新于 2026-12-02）
+
+## 当前检查点：阶段 1 基础契约完成，生产接线待推进
+
+- 多 Query 选块、原生页租约、逐层映射、请求 step/generation、Attention 适配
+  已完成基础验证；1K/8K 模型门禁的源码哈希与依赖修复验收时完全一致。
+- 新增 SparseHostLease：共享 HiCache 页只加/减 host 锁，私有页单独分配；
+  固定检查全部层的引用，取消后仍有在途目标则拒绝释放。
+- CPU 134 项通过；既有 GPU 契约及 Qwen 1K/8K 模型数值验证通过。
+  模型门禁仍以 native resident KV 为源，不代表 Sparse SSD serving 可用。
+- 下一步同步执行器串接选块、恢复、追加、Attention、D2H 和回收，之后再接
+  scheduler 的准入/分配/缓存发布。生产 mix 保持固定层混合直到完整验收。
+- Strata 接口边界：复用 L2TransferEngine 的逐层搬运与 CUDA completion；
+  不把 Sparse 部分选集发布为原生 LayerDoneCounter 的完整层或完整 radix 前缀。
+  选块与预取调度分离；请求/步骤/层的完成代次由 Sparse 生命周期持有。
+
+证据：`../../experiments/sparse_stage1_20261202/result.json`。
+以下小节保留历史诊断过程，旧的“未验证/阻塞”描述以本节当前状态为准。
+
+
+## 2026-12-02：FlashInfer 独立修复已验收
+
+已将上游 #4401 完整回移到私有依赖副本，保留原 conda 安装。
+原失败张量不缩放回放、上游 24 项回归、1K/8K 模型内数值门禁均通过；
+1K/32/B1 native 与模拟 Dense 冷/热恢复对照也通过。
+详见 [依赖验收记录](dependencies/flashinfer-4401/README.md)。
+下文的数值失败为历史记录，当前该阻塞已解除；Sparse 完整取块/回收/serving
+接线仍未完成，本轮未提交这些接线代码，生产 Mix 仍为固定层混合。
+
+## 2026-12-02：数值失败已定位，尚未应用依赖修复
+
+用户要求定位后，增加模型门禁失败时的三路输出和引用页取证。在GPU1确认
+layer27/head10、13 的 native 与 CompactAttention 输出逐元素完全一致；
+共同偏离FP32参考，最大差5.07421875。根因是本机 FlashInfer 0.6.18 FA2
+把在线softmax最大值初始化为有限的-50000，实际QK整行低于该值时输出全零。
+真实张量等价缩放回放和恒定V最小用例均确认该边界；没有放宽容差。
+上游已有完整修复 PR #4401，提交 `d7f2c64647585b641590e309c75974519dea17db`；
+本机依赖尚未修改/重编译，因此不能把原模型门禁标为通过。
+
+取证：`../../experiments/granulekv_sparse_diagnosis_20261202_gpu1/README.md`。
+仍未push本轮未验收的Sparse实现；GranuleKV核心、原生链路和SSD驱动未改。
+
+## 2026-12-02：用户确认多 Query Extend 后的进度（未提交）
+
+按用户确认，不修改原生前缀匹配/page16 分块，在 GranuleKV Sparse 模块内增加：
+
+- 多 Query chunk envelope 评分（沿 Query 维 max 后每 head top-k）、完整当前页集合；
+  不用最后 Query 代替 chunk，也不把预算扩成每 Query top-k 的并集。
+- 按本次真实追加跨度发布 valid_tokens，跨层完成票据隔离、实际工作集预留，
+  以及不同逻辑历史/物理页映射、请求步进代次和原生分配器独占租约。
+- 独立 CompactAttention 适配及 CPU/GPU/模型内测试入口；均未接入生产 factory。
+
+验收结果：
+
+1. `test_granulekv*.py`：**131 passed**（xhk 的 sglang-strata-a40 环境）。
+2. GPU1 UUID `GPU-cfa93a9f-ec9d-4e1d-7130-4733ac28a5c4`：真实原生 MHA 池、
+   原生分配器、B2、两层不同页映射、1/16/17/33 Query 和部分尾页，8 个场景通过；
+   FP32 原始逻辑位置/因果遮罩参考最大绝对误差 0.000500083，原生租约全部回收。
+3. Qwen2.5-7B FP16/1K 模型内测试 **失败**：全块模式的 Decode Attention 与
+   FP32 参考有 256/3584 个元素超出 atol=rtol=0.002，最大绝对差 5.07421875。
+   尚未完成该步的原生输出对照，不能据此归因于原生 SGLang 或 GranuleKV。
+
+按用户约定停止后续运行；没有放宽容差，没有推送本轮未验收实现。
+错误发生于测试进程使用 native resident KV 源验证新 Attention 适配时，
+未启动 GranuleKV runtime、没有 SSD I/O 或驱动操作。测试进程退出后 GPU1
+无计算客户端；GPU0 他人任务未操作。阶段 0 的已验收远端 `e6a8de96fb` 保持不变。
+
+GPU 契约结果：`../../experiments/granulekv_sparse_attention_20261202_gpu1/result.json`。
+模型失败现场：`../../experiments/granulekv_sparse_model_20261202_gpu1.log`。
+当前卡点是模型数值门禁，阶段 1 尚未整体完成；下文是历史离线检查点说明。
 
 **状态：部分实现，停在请求/物理页表接口审查；不是可运行的 Sparse Mix。**
 

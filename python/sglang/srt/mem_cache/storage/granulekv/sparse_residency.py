@@ -47,6 +47,8 @@ class Ticket:
     operation: Transfer | str
     gpu_slot: int | None
     host_slot: int
+    ledger_identity: object
+    valid_tokens: int | None = None
 
 
 @dataclass
@@ -63,6 +65,7 @@ class Page:
     pending: Ticket | None = None
     readers: set[int] = field(default_factory=set)
     last_used: int = 0
+    reservations: set[int] = field(default_factory=set)
 
 
 class CapacityError(RuntimeError):
@@ -89,6 +92,8 @@ class LayerResidency:
         self.fatal = False
         self.closed = False
         self.retired: set[Owner] = set()
+        self.identity = object()
+        self.reservations: dict[int, tuple[PageKey, ...]] = {}
 
     def _check(self):
         if self.fatal or self.closed:
@@ -134,6 +139,7 @@ class LayerResidency:
             candidates = [
                 p for p in self.pages.values()
                 if p.gpu_slot is not None and p.pending is None and not p.readers
+                and not p.reservations
                 and not p.dirty and (p.host_ready or p.ssd_ready)
             ]
             if not candidates:
@@ -143,11 +149,49 @@ class LayerResidency:
             victim.gpu_slot, victim.gpu_ready = None, False
         page.gpu_slot = self.free.pop()
 
-    def _ticket(self, key, operation):
+    def reserve_working_set(self, keys) -> int:
+        """Pin the whole actual set BEFORE restoring any of its pages.
+
+        Sequential fills without this reservation can evict an earlier selected
+        page before begin_consume(), or let speculative loads use its slot.
+        Capacity failure is atomic and does not evict any page.
+        """
+        self._check()
+        keys = tuple(keys)
+        if not keys or len(set(keys)) != len(keys):
+            raise ValueError("working set must contain unique pages")
+        if any(not self.pages[key].owners for key in keys):
+            raise RuntimeError("working set needs live page owners")
+        needed = sum(self.pages[key].gpu_slot is None for key in keys)
+        victims = [page for key, page in self.pages.items()
+                   if key not in keys and page.gpu_slot is not None
+                   and not page.pending and not page.readers and not page.reservations
+                   and not page.dirty and (page.host_ready or page.ssd_ready)]
+        if needed > len(self.free) + len(victims):
+            raise CapacityError("actual working set exceeds safely available slots")
+        self.clock += 1
+        reservation = self.clock
+        for key in keys:
+            self.pages[key].reservations.add(reservation)
+        self.reservations[reservation] = keys
+        for key in keys:
+            self._allocate_gpu(self.pages[key])
+        return reservation
+
+    def release_working_set(self, reservation: int):
+        keys = self.reservations[reservation]
+        if any(self.pages[key].pending or self.pages[key].readers for key in keys):
+            raise RuntimeError("working set still has in-flight transfer or Attention")
+        for key in keys:
+            self.pages[key].reservations.remove(reservation)
+        del self.reservations[reservation]
+
+    def _ticket(self, key, operation, valid_tokens=None):
         page = self.pages[key]
         self._touch(page)
         ticket = Ticket(
-            self.clock, key, page.epoch, operation, page.gpu_slot, page.host_slot
+            self.clock, key, page.epoch, operation, page.gpu_slot, page.host_slot,
+            self.identity, valid_tokens,
         )
         self.tickets[ticket.number] = ticket
         return ticket
@@ -192,8 +236,10 @@ class LayerResidency:
         page.pending = ticket
         return ticket
 
-    def begin_write(self, key: PageKey, owner: Owner, valid_tokens: int) -> Ticket:
-        """Reserve a private page for the next single-token K/V append."""
+    def begin_write(
+        self, key: PageKey, owner: Owner, valid_tokens: int, *, token_count: int = 1
+    ) -> Ticket:
+        """Reserve one page's append span; an Extend may span several pages."""
         self._check()
         page = self.pages[key]
         if (
@@ -201,12 +247,13 @@ class LayerResidency:
             or page.pending or page.readers
         ):
             raise RuntimeError("new K/V needs an exclusively owned private page")
-        if valid_tokens != page.valid_tokens + 1 or valid_tokens > self.page_size:
-            raise ValueError("single-query append must advance exactly one token")
+        if (token_count <= 0 or valid_tokens != page.valid_tokens + token_count
+                or valid_tokens > self.page_size):
+            raise ValueError("append must advance exactly the supplied token count")
         if page.valid_tokens and not page.gpu_ready:
             raise RuntimeError("partial historical page must be restored before append")
         self._allocate_gpu(page)
-        ticket = self._ticket(key, "append")
+        ticket = self._ticket(key, "append", valid_tokens)
         page.pending = ticket
         # Invalidate backing before dispatch; no stale copy can be published.
         page.host_ready = page.ssd_ready = page.gpu_ready = False
@@ -256,7 +303,7 @@ class LayerResidency:
                 if ticket.operation == Transfer.CPU_SSD:
                     page.ssd_ready = True
                 if ticket.operation == "append":
-                    page.valid_tokens += 1
+                    page.valid_tokens = ticket.valid_tokens
         self.tickets.pop(ticket.number)
         self.fatal |= not success
 
@@ -269,7 +316,7 @@ class LayerResidency:
     def reclaim(self, key: PageKey):
         self._check()
         page = self.pages[key]
-        if page.owners or page.pending or page.readers or page.dirty:
+        if page.owners or page.pending or page.readers or page.dirty or page.reservations:
             raise RuntimeError("page still owned, dirty or in flight")
         if page.gpu_slot is not None:
             self.free.append(page.gpu_slot)
@@ -281,7 +328,7 @@ class LayerResidency:
         page = self.pages[key]
         if key.private_owner is None or key.private_owner not in self.retired:
             raise RuntimeError("only a cancelled private page can be discarded")
-        if page.owners or page.pending or page.readers:
+        if page.owners or page.pending or page.readers or page.reservations:
             raise RuntimeError("cancelled page still owned or in flight")
         page.dirty = False
         self.reclaim(key)
@@ -290,7 +337,7 @@ class LayerResidency:
         """Caller must stop submissions and prove both DMA and compute quiescence."""
         if self.closed:
             return
-        if not dma_closed or self.tickets:
+        if not dma_closed or self.tickets or self.reservations:
             raise RuntimeError("cannot close while DMA/compute may use reserved storage")
         self.closed = True
         self.pages.clear()
