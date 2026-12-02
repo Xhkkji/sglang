@@ -1,0 +1,179 @@
+"""Synchronous Sparse execution over engine-owned real pool leases.
+
+Selection is an input, not an allocation decision. Transport completion is
+separate from publishing ledger readiness. A later Strata scheduler can order
+transfers differently while preserving the same per-layer ownership rules.
+No native radix node, request row or LayerDoneCounter is published here.
+"""
+
+from dataclasses import dataclass
+
+import torch
+
+from .sparse_attention import CompactAttention
+from .sparse_io import SparseRead
+from .sparse_request import LayerView, append_spans
+from .sparse_residency import CapacityError, Owner, Transfer
+
+
+@dataclass(frozen=True)
+class LayerExecution:
+    owner: Owner
+    step: int
+    layer: int
+    view: LayerView
+    output: torch.Tensor
+    gpu_hits: int
+    cpu_reads: int
+    ssd_reads: int
+
+
+def acknowledge(ledger, tickets, wait):
+    """A timeout/exception does not prove terminal DMA: retain every ticket."""
+    tickets = tuple(tickets)
+    if len(set(tickets)) != len(tickets):
+        raise ValueError("duplicate completion ticket")
+    wait()
+    # Preflight the entire group before acknowledging any of its pages.
+    if any(ledger.tickets.get(ticket.number) != ticket for ticket in tickets):
+        raise RuntimeError("stale completion group")
+    for ticket in tickets:
+        ledger.complete(ticket, success=True)
+
+
+class SynchronousSparseExecutor:
+    def __init__(self, pool, host_pool, lease, runtime=None):
+        from sglang.srt.mem_cache.l2_transfer import L2TransferEngine
+
+        if (host_pool.layout != 'layer_first' or host_pool.page_size != 16
+                or len(lease.ledgers) != pool.layer_num):
+            raise ValueError("sparse execution requires layer_first/page16/all layers")
+        if runtime is not None and (runtime.pool is not pool or runtime.host_pool is not host_pool):
+            raise ValueError("runtime registrations must match the leased pools")
+        self.pool, self.host, self.lease, self.runtime = pool, host_pool, lease, runtime
+        self.attention = CompactAttention(pool.k_buffer[0].device)
+        self.transport = L2TransferEngine('kernel')
+        self.failed = False
+
+    def _event(self):
+        event = torch.cuda.Event()
+        event.record(torch.cuda.current_stream(self.pool.k_buffer[0].device))
+        return event
+
+    def _restore(self, layer, ledger, keys, rid):
+        from sglang.srt.mem_cache.l2_transfer import L2Transfer
+
+        cpu, ssd, hits = [], [], 0
+        # Validate every source before mutating readiness.
+        sources = [(key, ledger.source(key)) for key in keys]
+        if any(source not in ('gpu', 'cpu', 'ssd') for _, source in sources):
+            raise RuntimeError("historical Sparse page has no completed backing")
+        if any(source == 'ssd' for _, source in sources) and self.runtime is None:
+            raise RuntimeError("SSD restore requires the registered GranuleKV runtime")
+        for key, source in sources:
+            if source == 'gpu':
+                hits += 1
+            elif source == 'cpu':
+                cpu.append(ledger.begin_transfer(key, Transfer.H2D))
+            else:
+                ssd.append(ledger.begin_transfer(key, Transfer.SSD_GPU))
+        if cpu:
+            device = self.pool.k_buffer[0].device
+            host_indices = torch.tensor([t.host_slot * 16 + i for t in cpu for i in range(16)],
+                                        dtype=torch.int64, device=device)
+            gpu_indices = torch.tensor([t.gpu_slot * 16 + i for t in cpu for i in range(16)],
+                                       dtype=torch.int64, device=device)
+            completion = self.transport.submit_host_to_device(
+                [L2Transfer(self.host, self.pool, host_indices, gpu_indices,
+                            layer_mapper=lambda _: layer)], layer_num=1)
+            acknowledge(ledger, cpu, completion.finish_event.synchronize)
+            if self.runtime is not None:
+                self.runtime.stats['history_h2d_bytes'] += len(cpu) * self.runtime.gpu.layer_bytes[layer]
+        if ssd:
+            future = self.runtime.read_sparse_async(
+                rid, [SparseRead(t.key.identity, layer, gpu_page=t.gpu_slot) for t in ssd],
+                [self._event()])
+            acknowledge(ledger, ssd, lambda: future.result(timeout=120))
+        return hits, len(cpu), len(ssd)
+
+    def run_layer(self, request, layer, selection, page_keys, query, new_k, new_v, *, scale, rid):
+        if self.failed or request.cancelled or self.lease.closed:
+            raise RuntimeError("sparse executor/request is unavailable")
+        if (request.query_tokens != selection.query_tokens
+                or request.history_tokens != selection.history_tokens
+                or layer in request.completed or not 0 <= layer < request.layers
+                or request.layers != len(self.lease.ledgers)):
+            raise ValueError("selection does not describe the active request step")
+        if (query.shape[0] != selection.query_tokens or new_k.shape != new_v.shape
+                or new_k.shape[0] != selection.query_tokens):
+            raise ValueError("new Q/K/V do not cover the active query span")
+        ledger = self.lease.ledgers[layer]
+        keys = tuple(page_keys[p] for p in selection.attention)
+        if any(request.owner not in ledger.pages[key].owners for key in keys):
+            raise RuntimeError("request does not own its selected pages")
+        reservation = ledger.reserve_working_set(keys)
+        try:
+            hits, cpu, ssd = self._restore(
+                layer, ledger, [page_keys[p] for p in selection.history], rid)
+            k_pool, v_pool = self.pool.get_kv_buffer(layer)
+            writes = []
+            for span in append_spans(request.history_tokens, request.query_tokens):
+                ticket = ledger.begin_write(page_keys[span.page], request.owner,
+                                            span.end, token_count=span.tokens)
+                writes.append(ticket)
+                start = span.page * 16 + span.start - request.history_tokens
+                target = slice(ticket.gpu_slot * 16 + span.start, ticket.gpu_slot * 16 + span.end)
+                k_pool[target].copy_(new_k[start:start + span.tokens])
+                v_pool[target].copy_(new_v[start:start + span.tokens])
+            acknowledge(ledger, writes, self._event().synchronize)
+            view = LayerView.ready(selection, ledger, page_keys)
+            consumes = ledger.begin_consume(keys)
+            result = self.attention.run(query, self.pool, layer, (view,), scale=scale)
+            acknowledge(ledger, consumes, result.completion.synchronize)
+            # Every appended page gains a CPU backing before GPU slot reuse.
+            # Only valid tokens are copied; an unfilled tail is never persisted.
+            backups = []
+            for write in writes:
+                ticket = ledger.begin_transfer(write.key, Transfer.D2H)
+                backups.append(ticket)
+                valid = ledger.pages[write.key].valid_tokens
+                src = slice(ticket.gpu_slot * 16, ticket.gpu_slot * 16 + valid)
+                dst = slice(ticket.host_slot * 16, ticket.host_slot * 16 + valid)
+                self.host.k_buffer[layer][dst].copy_(k_pool[src], non_blocking=True)
+                self.host.v_buffer[layer][dst].copy_(v_pool[src], non_blocking=True)
+            acknowledge(ledger, backups, self._event().synchronize)
+            ledger.release_working_set(reservation)
+            step = request.step
+            request.complete_layer(request.owner, step, layer)
+            return LayerExecution(request.owner, step, layer, view, result.output, hits, cpu, ssd)
+        except BaseException:
+            # Retain working sets, tickets and backing on unknown GPU/DMA state.
+            self.failed = True
+            raise
+
+    def persist(self, page_keys):
+        """Publish full pages only after every layer has a completed CPU copy."""
+        if self.failed or self.runtime is None:
+            raise RuntimeError("writeback requires a healthy GranuleKV runtime")
+        keys = tuple(page_keys)
+        if not keys or len(set(keys)) != len(keys):
+            raise ValueError("writeback requires distinct full pages")
+        host_pages = []
+        for key in keys:
+            pages = [ledger.pages[key] for ledger in self.lease.ledgers]
+            if (any(not p.host_ready or p.valid_tokens != 16 or p.pending or p.readers
+                    or not p.owners for p in pages)
+                    or len({p.host_slot for p in pages}) != 1):
+                raise RuntimeError("writeback requires the same completed host page across all layers")
+            host_pages.append(pages[0].host_slot)
+        groups = [(ledger, [ledger.begin_transfer(key, Transfer.CPU_SSD) for key in keys])
+                  for ledger in self.lease.ledgers]
+        try:
+            indices = torch.tensor([p * 16 + i for p in host_pages for i in range(16)])
+            if not self.runtime.write_async([key.identity for key in keys], indices).result(timeout=120):
+                raise CapacityError("SSD has no unleased space for Sparse writeback")
+            for ledger, tickets in groups:
+                acknowledge(ledger, tickets, lambda: None)
+        except BaseException:
+            self.failed = True
+            raise
