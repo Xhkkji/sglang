@@ -1,5 +1,12 @@
 # g202：SGLang / GranuleKV 双链路
 
+2026-12-02：已独立回移 FlashInfer 上游 #4401，修复极端负 QK 导致 Attention
+错误输出零的问题。总启动入口的 native / Dense / Mix 统一使用私有修复副本，
+保留原 conda 安装；首次使用新机器需按
+[依赖准备与验收记录](dependencies/flashinfer-4401/README.md) 创建副本。
+本轮原失败张量、上游 24 项回归、1K/8K 模型数值门禁和 1K Dense 模拟恢复对照通过；
+没有真实 SSD 操作，尚未完成 Sparse serving 接线。
+
 2026-12-01 **Dense 本轮正确性和正常生命周期验收完成**：
 
 - 已回移上游写回流同步修复 `1a51b65c1e`，native 1K 模型 KV／输出／logits 回归通过。

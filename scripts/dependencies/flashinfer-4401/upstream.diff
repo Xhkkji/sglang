@@ -1,0 +1,842 @@
+diff --git a/flashinfer/jit/attention/variants.py b/flashinfer/jit/attention/variants.py
+index 61481394781..3716134d046 100644
+--- a/flashinfer/jit/attention/variants.py
++++ b/flashinfer/jit/attention/variants.py
+@@ -38,8 +38,9 @@
+   REGISTER_M_D_UPDATE(params, kv_tile_idx, qo_head_idx, m, d, scale, {
+     float log_sink = (kv_tile_idx == 0 && qo_head_idx < params.num_qo_heads) ? params.sink[qo_head_idx] * math::log2e : -math::inf;
+     float m_new = (log_sink > m) ? log_sink : m;
+-    scale = math::ptx_exp2(m - m_new);
+-    float d_new = math::ptx_exp2(log_sink - m_new) + d * scale;
++    // max() drops the NaN from (-inf) - (-inf) on chunks whose rows are fully masked.
++    scale = math::ptx_exp2(max(m - m_new, -math::inf));
++    float d_new = math::ptx_exp2(max(log_sink - m_new, -math::inf)) + d * scale;
+     // Update m and d
+     m = m_new;
+     d = d_new;
+@@ -87,7 +88,9 @@
+ #pragma unroll
+       for (int mi = 0; mi < size(row_max); ++mi) {
+         float scores_max_cur = row_max(mi);
+-        scores_scale(mi) = exp2f((scores_max_prev(mi) - scores_max_cur) * sm_scale_log2);
++        // max() drops the NaN from (-inf) - (-inf) on fully masked rows.
++        scores_scale(mi) =
++            exp2f(max((scores_max_prev(mi) - scores_max_cur) * sm_scale_log2, -math::inf));
+         row_sum(mi) *= scores_scale(mi);
+       }
+       // perform exp2 on scores
+diff --git a/flashinfer/prefill.py b/flashinfer/prefill.py
+index caa1712e413..528f1aafc74 100755
+--- a/flashinfer/prefill.py
++++ b/flashinfer/prefill.py
+@@ -4092,9 +4092,12 @@ def run(
+             if kv_cache_sf is not None and v.dtype == torch.uint8
+             else v.shape[-1]
+         )
+-        if out is None:
+-            # when input dtype is fp8, we need to use bf16 output
++        # Effective output dtype for allocation and validation; an 8-bit cached
++        # dtype is just plan()'s q_data_type default, so fall back to bf16.
++        out_dtype = getattr(self, "_cached_o_data_type", None)
++        if out_dtype is None or out_dtype.itemsize == 1:
+             out_dtype = torch.bfloat16 if q.dtype.itemsize == 1 else q.dtype
++        if out is None:
+             out = torch.empty(
+                 q.shape[:-1] + (out_head_dim,),
+                 dtype=out_dtype,
+@@ -4104,7 +4107,7 @@ def run(
+             check_shape_dtype_device(
+                 out,
+                 q.shape[:-1] + (out_head_dim,),
+-                self._cached_o_data_type,
++                out_dtype,
+                 q.device,
+                 "out",
+             )
+diff --git a/include/flashinfer/attention/cascade.cuh b/include/flashinfer/attention/cascade.cuh
+index 09f00f68526..71ee5b7aee0 100644
+--- a/include/flashinfer/attention/cascade.cuh
++++ b/include/flashinfer/attention/cascade.cuh
+@@ -53,10 +53,13 @@ __global__ void MergeStateKernel(DTypeIn* __restrict__ v_a, float* __restrict__
+   float s_a_val = s_a[pos * num_heads + head_idx];
+   float s_b_val = s_b[pos * num_heads + head_idx];
+   float s_max = max(s_a_val, s_b_val);
+-  s_a_val = math::ptx_exp2(s_a_val - s_max);
+-  s_b_val = math::ptx_exp2(s_b_val - s_max);
+-  float a_scale = s_a_val / (s_a_val + s_b_val);
+-  float b_scale = s_b_val / (s_a_val + s_b_val);
++  // max() drops the NaN from merging two empty states ((-inf) - (-inf)); the
++  // d_sum guard keeps their merged output zero instead of 0/0 = NaN.
++  s_a_val = math::ptx_exp2(max(s_a_val - s_max, -math::inf));
++  s_b_val = math::ptx_exp2(max(s_b_val - s_max, -math::inf));
++  float d_sum = s_a_val + s_b_val;
++  float a_scale = (d_sum > 0.f) ? s_a_val / d_sum : 0.f;
++  float b_scale = (d_sum > 0.f) ? s_b_val / d_sum : 0.f;
+   vec_t<float, vec_size> v_a_vec, v_b_vec, v_merged_vec;
+   v_a_vec.cast_load(v_a + (pos * num_heads + head_idx) * head_dim + tx * vec_size);
+   v_b_vec.cast_load(v_b + (pos * num_heads + head_idx) * head_dim + tx * vec_size);
+@@ -66,7 +69,7 @@ __global__ void MergeStateKernel(DTypeIn* __restrict__ v_a, float* __restrict__
+   }
+   v_merged_vec.cast_store(v_merged + (pos * num_heads + head_idx) * head_dim + tx * vec_size);
+   if (s_merged != nullptr) {
+-    s_merged[pos * num_heads + head_idx] = math::ptx_log2(s_a_val + s_b_val) + s_max;
++    s_merged[pos * num_heads + head_idx] = math::ptx_log2(d_sum) + s_max;
+   }
+ }
+ 
+@@ -98,10 +101,13 @@ __global__ void MergeStateInPlaceKernel(DType* __restrict__ v, float* __restrict
+   float s_val = s[pos * num_heads + head_idx];
+   float s_other_val = s_other[pos * num_heads + head_idx];
+   float s_max = max(s_val, s_other_val);
+-  s_val = math::ptx_exp2(s_val - s_max);
+-  s_other_val = math::ptx_exp2(s_other_val - s_max);
+-  float scale = s_val / (s_val + s_other_val);
+-  float other_scale = s_other_val / (s_val + s_other_val);
++  // max() drops the NaN from merging two empty states ((-inf) - (-inf)); the
++  // d_sum guard keeps their merged output zero instead of 0/0 = NaN.
++  s_val = math::ptx_exp2(max(s_val - s_max, -math::inf));
++  s_other_val = math::ptx_exp2(max(s_other_val - s_max, -math::inf));
++  float d_sum = s_val + s_other_val;
++  float scale = (d_sum > 0.f) ? s_val / d_sum : 0.f;
++  float other_scale = (d_sum > 0.f) ? s_other_val / d_sum : 0.f;
+   vec_t<float, vec_size> v_vec, v_other_vec;
+   v_vec.cast_load(v + (pos * num_heads + head_idx) * head_dim + tx * vec_size);
+   v_other_vec.cast_load(v_other + (pos * num_heads + head_idx) * head_dim + tx * vec_size);
+@@ -111,7 +117,7 @@ __global__ void MergeStateInPlaceKernel(DType* __restrict__ v, float* __restrict
+   }
+   v_vec.cast_store(v + (pos * num_heads + head_idx) * head_dim + tx * vec_size);
+   if (s != nullptr) {
+-    s[pos * num_heads + head_idx] = math::ptx_log2(s_val + s_other_val) + s_max;
++    s[pos * num_heads + head_idx] = math::ptx_log2(d_sum) + s_max;
+   }
+ }
+ 
+diff --git a/include/flashinfer/attention/decode.cuh b/include/flashinfer/attention/decode.cuh
+index 0de8cd423a7..f5f10c59fa1 100644
+--- a/include/flashinfer/attention/decode.cuh
++++ b/include/flashinfer/attention/decode.cuh
+@@ -101,11 +101,13 @@ __device__ __forceinline__ void compute_qk(
+   }
+ 
+   if constexpr (variant.use_softmax) {
+-    float o_scale = math::ptx_exp2(m_prev - st.m);
++    // Per-row clamp: fully masked tiles (st.m == -inf) yield exp2(-inf) = 0, not NaN.
++    const float m_scaled = max(st.m, -cuda::std::numeric_limits<float>::max());
++    float o_scale = math::ptx_exp2(m_prev - m_scaled);
+     st.d *= o_scale;
+ #pragma unroll
+     for (uint32_t j = 0; j < tile_size; ++j) {
+-      s[j] = math::ptx_exp2(s[j] - st.m);
++      s[j] = math::ptx_exp2(s[j] - m_scaled);
+       st.d += s[j];
+     }
+ #pragma unroll
+@@ -864,11 +866,13 @@ __device__ __forceinline__ void compute_qk_and_update_local_stat_mla(
+     st.m = max(st.m, s[j]);
+   }
+ 
+-  float o_scale = math::ptx_exp2(m_prev - st.m);
++  // Per-row clamp: fully masked tiles (st.m == -inf) yield exp2(-inf) = 0, not NaN.
++  const float m_scaled = max(st.m, -cuda::std::numeric_limits<float>::max());
++  float o_scale = math::ptx_exp2(m_prev - m_scaled);
+   st.d *= o_scale;
+ #pragma unroll
+   for (uint32_t j = 0; j < tile_size; ++j) {
+-    s[j] = math::ptx_exp2(s[j] - st.m);
++    s[j] = math::ptx_exp2(s[j] - m_scaled);
+     st.d += s[j];
+   }
+ #pragma unroll
+diff --git a/include/flashinfer/attention/decode_mla_cute_sm80.cuh b/include/flashinfer/attention/decode_mla_cute_sm80.cuh
+index 28f3a543cba..de1b9afd491 100644
+--- a/include/flashinfer/attention/decode_mla_cute_sm80.cuh
++++ b/include/flashinfer/attention/decode_mla_cute_sm80.cuh
+@@ -416,13 +416,13 @@ __global__ void BatchDecodeWithPagedKVCacheKernelMlaCuteSM80(Params params) {
+         row_max = max(row_max, smem_att(tx, i));
+       }
+ 
+-      float row_o_scale = math::ptx_exp2(row_max_prev - row_max);
++      float row_o_scale = math::ptx_exp2(max(row_max_prev - row_max, -flashinfer::math::inf));
+       smem_o_scale(tx) = row_o_scale;
+ 
+       row_denom *= row_o_scale;
+ #pragma unroll
+       for (int i = 0; i < k_kv_tile_len; ++i) {
+-        smem_att(tx, i) = math::ptx_exp2(smem_att(tx, i) - row_max);
++        smem_att(tx, i) = math::ptx_exp2(max(smem_att(tx, i) - row_max, -flashinfer::math::inf));
+         row_denom += smem_att(tx, i);
+       }
+       smem_denom(tx) = row_denom;
+diff --git a/include/flashinfer/attention/hopper/attention_updater.cuh b/include/flashinfer/attention/hopper/attention_updater.cuh
+index a9327ff7dd0..4085032bdf1 100644
+--- a/include/flashinfer/attention/hopper/attention_updater.cuh
++++ b/include/flashinfer/attention/hopper/attention_updater.cuh
+@@ -113,7 +113,8 @@ __forceinline__ __device__ void apply_exp2(Tensor<Engine0, Layout0>& tensor,
+   CUTE_STATIC_ASSERT_V(size<0>(max) == size<0>(tensor));
+ #pragma unroll
+   for (int mi = 0; mi < size<0>(tensor); ++mi) {
+-    auto row_max = max(mi);
++    // Per-row clamp: fully masked rows (row_max == -inf) yield exp2(-inf) = 0, not NaN.
++    float row_max = ::fmaxf(max(mi), -cuda::std::numeric_limits<float>::max());
+ #pragma unroll
+     for (int ni = 0; ni < size<1>(tensor); ++ni) {
+       tensor(mi, ni) = exp2f(tensor(mi, ni) - row_max);
+@@ -130,11 +131,12 @@ __forceinline__ __device__ void scale_apply_exp2(Tensor<Engine0, Layout0>& tenso
+   CUTE_STATIC_ASSERT_V(size<0>(max) == size<0>(tensor));
+ #pragma unroll
+   for (int mi = 0; mi < size<0>(tensor); ++mi) {
+-    auto row_max = max(mi);
++    // Per-row clamp for fully masked rows (see apply_exp2 above).
++    float row_max_scaled = ::fmaxf(max(mi) * scale, -cuda::std::numeric_limits<float>::max());
+ #pragma unroll
+     for (int ni = 0; ni < size<1>(tensor); ++ni) {
+-      // row_max * scale is a constant for each row, so we can use fma here
+-      tensor(mi, ni) = exp2f(tensor(mi, ni) * scale - row_max * scale);
++      // row_max_scaled is a constant for each row, so we can use fma here
++      tensor(mi, ni) = exp2f(tensor(mi, ni) * scale - row_max_scaled);
+     }
+   }
+ }
+@@ -198,7 +200,8 @@ struct OnlineSoftmax {
+       // update scores_scale and scale row_sum
+ #pragma unroll
+       for (int mi = 0; mi < size(row_max); ++mi) {
+-        float scores_max_cur = row_max(mi);
++        // Per-row clamp: still-fully-masked rows rescale by 0, not NaN.
++        float scores_max_cur = ::fmaxf(row_max(mi), -cuda::std::numeric_limits<float>::max());
+         if constexpr (WITH_SCALE) {
+           scores_scale(mi) = exp2f((scores_max_prev(mi) - scores_max_cur) * sm_scale_log2);
+         } else {
+@@ -228,7 +231,8 @@ struct OnlineSoftmax {
+ #pragma unroll
+     for (int mi = 0; mi < size(row_max); ++mi) {
+       float sum = row_sum(mi);
+-      float inv_sum = pv_scale / sum;
++      // Fully masked row: sum == 0, keep output at zero (avoid 0 * inf = NaN).
++      float inv_sum = (sum > 0.f) ? pv_scale / sum : 0.f;
+       scores_scale(mi) = inv_sum;
+       if constexpr (WITH_SCALE) {
+         row_sum(mi) = row_max(mi) * sm_scale_log2 + math::ptx_log2(sum);
+diff --git a/include/flashinfer/attention/mla.cuh b/include/flashinfer/attention/mla.cuh
+index e0048c8c0c3..d40d1f6e196 100644
+--- a/include/flashinfer/attention/mla.cuh
++++ b/include/flashinfer/attention/mla.cuh
+@@ -517,7 +517,9 @@ __device__ __forceinline__ void update_mdo_states_(typename KTraits::SharedStora
+     for (uint32_t j = 0; j < 2; ++j) {
+       m[j] = max(smem_storage->m_wg[0][warp_idx_in_wg * 16 + j * 8 + lane_idx / 4],
+                  smem_storage->m_wg[1][warp_idx_in_wg * 16 + j * 8 + lane_idx / 4]);
+-      float o_scale = math::ptx_exp2(m_prev[j] * sm_scale - m[j] * sm_scale);
++      // Per-row clamp for fully masked rows (see update_mdo_states in prefill.cuh).
++      const float m_scaled = max(m[j] * sm_scale, -cuda::std::numeric_limits<float>::max());
++      float o_scale = math::ptx_exp2(m_prev[j] * sm_scale - m_scaled);
+       d[j] *= o_scale;
+ #pragma unroll
+       for (uint32_t mma_d = 0; mma_d < KTraits::NUM_MMA_D_CKV / 2; ++mma_d) {
+@@ -528,14 +530,10 @@ __device__ __forceinline__ void update_mdo_states_(typename KTraits::SharedStora
+       }
+ #pragma unroll
+       for (uint32_t mma_kv = 0; mma_kv < KTraits::NUM_MMA_KV / 2; ++mma_kv) {
+-        s_frag[mma_kv][j * 2 + 0] =
+-            math::ptx_exp2(s_frag[mma_kv][j * 2 + 0] * sm_scale - m[j] * sm_scale);
+-        s_frag[mma_kv][j * 2 + 1] =
+-            math::ptx_exp2(s_frag[mma_kv][j * 2 + 1] * sm_scale - m[j] * sm_scale);
+-        s_frag[mma_kv][j * 2 + 4] =
+-            math::ptx_exp2(s_frag[mma_kv][j * 2 + 4] * sm_scale - m[j] * sm_scale);
+-        s_frag[mma_kv][j * 2 + 5] =
+-            math::ptx_exp2(s_frag[mma_kv][j * 2 + 5] * sm_scale - m[j] * sm_scale);
++        s_frag[mma_kv][j * 2 + 0] = math::ptx_exp2(s_frag[mma_kv][j * 2 + 0] * sm_scale - m_scaled);
++        s_frag[mma_kv][j * 2 + 1] = math::ptx_exp2(s_frag[mma_kv][j * 2 + 1] * sm_scale - m_scaled);
++        s_frag[mma_kv][j * 2 + 4] = math::ptx_exp2(s_frag[mma_kv][j * 2 + 4] * sm_scale - m_scaled);
++        s_frag[mma_kv][j * 2 + 5] = math::ptx_exp2(s_frag[mma_kv][j * 2 + 5] * sm_scale - m_scaled);
+       }
+     }
+   } else {
+@@ -554,7 +552,9 @@ __device__ __forceinline__ void update_mdo_states_(typename KTraits::SharedStora
+ 
+ #pragma unroll
+     for (uint32_t j = 0; j < 2; ++j) {
+-      float o_scale = math::ptx_exp2(m_prev[j] * sm_scale - m[j] * sm_scale);
++      // Per-row clamp for fully masked rows (see update_mdo_states in prefill.cuh).
++      const float m_scaled = max(m[j] * sm_scale, -cuda::std::numeric_limits<float>::max());
++      float o_scale = math::ptx_exp2(m_prev[j] * sm_scale - m_scaled);
+       d[j] *= o_scale;
+ #pragma unroll
+       for (uint32_t mma_d = 0; mma_d < KTraits::NUM_MMA_D_CKV / 2; ++mma_d) {
+@@ -565,14 +565,10 @@ __device__ __forceinline__ void update_mdo_states_(typename KTraits::SharedStora
+       }
+ #pragma unroll
+       for (uint32_t mma_kv = 0; mma_kv < KTraits::NUM_MMA_KV; ++mma_kv) {
+-        s_frag[mma_kv][j * 2 + 0] =
+-            math::ptx_exp2(s_frag[mma_kv][j * 2 + 0] * sm_scale - m[j] * sm_scale);
+-        s_frag[mma_kv][j * 2 + 1] =
+-            math::ptx_exp2(s_frag[mma_kv][j * 2 + 1] * sm_scale - m[j] * sm_scale);
+-        s_frag[mma_kv][j * 2 + 4] =
+-            math::ptx_exp2(s_frag[mma_kv][j * 2 + 4] * sm_scale - m[j] * sm_scale);
+-        s_frag[mma_kv][j * 2 + 5] =
+-            math::ptx_exp2(s_frag[mma_kv][j * 2 + 5] * sm_scale - m[j] * sm_scale);
++        s_frag[mma_kv][j * 2 + 0] = math::ptx_exp2(s_frag[mma_kv][j * 2 + 0] * sm_scale - m_scaled);
++        s_frag[mma_kv][j * 2 + 1] = math::ptx_exp2(s_frag[mma_kv][j * 2 + 1] * sm_scale - m_scaled);
++        s_frag[mma_kv][j * 2 + 4] = math::ptx_exp2(s_frag[mma_kv][j * 2 + 4] * sm_scale - m_scaled);
++        s_frag[mma_kv][j * 2 + 5] = math::ptx_exp2(s_frag[mma_kv][j * 2 + 5] * sm_scale - m_scaled);
+       }
+     }
+   }
+diff --git a/include/flashinfer/attention/mla_hopper.cuh b/include/flashinfer/attention/mla_hopper.cuh
+index d8baa8cf3d8..300af1ccc6f 100644
+--- a/include/flashinfer/attention/mla_hopper.cuh
++++ b/include/flashinfer/attention/mla_hopper.cuh
+@@ -603,14 +603,14 @@ __device__ __forceinline__ void update_md_(typename KTraits::SharedStorage* smem
+ 
+ #pragma unroll
+   for (uint32_t j = 0; j < 2; ++j) {
+-    o_scale[j] = math::ptx_exp2(m_prev[j] * sm_scale - m[j] * sm_scale);
++    // Per-row clamp for fully masked rows (see update_mdo_states in prefill.cuh).
++    const float m_scaled = max(m[j] * sm_scale, -cuda::std::numeric_limits<float>::max());
++    o_scale[j] = math::ptx_exp2(m_prev[j] * sm_scale - m_scaled);
+     float d_local = 0.f;
+ #pragma unroll
+     for (uint32_t k = 0; k < KTraits::NUM_REGS_S_FRAG / 4; ++k) {
+-      s_frag[k * 4 + j * 2 + 0] =
+-          math::ptx_exp2(s_frag[k * 4 + j * 2 + 0] * sm_scale - m[j] * sm_scale);
+-      s_frag[k * 4 + j * 2 + 1] =
+-          math::ptx_exp2(s_frag[k * 4 + j * 2 + 1] * sm_scale - m[j] * sm_scale);
++      s_frag[k * 4 + j * 2 + 0] = math::ptx_exp2(s_frag[k * 4 + j * 2 + 0] * sm_scale - m_scaled);
++      s_frag[k * 4 + j * 2 + 1] = math::ptx_exp2(s_frag[k * 4 + j * 2 + 1] * sm_scale - m_scaled);
+ 
+       d_local += s_frag[k * 4 + j * 2 + 0] + s_frag[k * 4 + j * 2 + 1];
+     }
+diff --git a/include/flashinfer/attention/prefill.cuh b/include/flashinfer/attention/prefill.cuh
+index 8e7f554cda0..f023749ebe7 100644
+--- a/include/flashinfer/attention/prefill.cuh
++++ b/include/flashinfer/attention/prefill.cuh
+@@ -1619,7 +1619,10 @@ __device__ __forceinline__ void update_mdo_states(
+           m[mma_q][j] = max(m[mma_q][j], math::shfl_xor_sync(m[mma_q][j], 0x2));
+           m[mma_q][j] = max(m[mma_q][j], math::shfl_xor_sync(m[mma_q][j], 0x1));
+ 
+-          float o_scale = math::ptx_exp2(m_prev * sm_scale - m[mma_q][j] * sm_scale);
++          // Per-row clamp: fully masked rows (m == -inf) yield exp2(-inf) = 0, not NaN.
++          const float m_scaled =
++              max(m[mma_q][j] * sm_scale, -cuda::std::numeric_limits<float>::max());
++          float o_scale = math::ptx_exp2(m_prev * sm_scale - m_scaled);
+           d[mma_q][j] *= o_scale;
+ #pragma unroll
+           for (uint32_t mma_d = 0; mma_d < KTraits::NUM_MMA_D_VO_TILE; ++mma_d) {
+@@ -1630,14 +1633,14 @@ __device__ __forceinline__ void update_mdo_states(
+           }
+ #pragma unroll
+           for (uint32_t mma_kv = 0; mma_kv < KTraits::NUM_MMA_KV; ++mma_kv) {
+-            s_frag[mma_q][mma_kv][j * 2 + 0] = math::ptx_exp2(
+-                s_frag[mma_q][mma_kv][j * 2 + 0] * sm_scale - m[mma_q][j] * sm_scale);
+-            s_frag[mma_q][mma_kv][j * 2 + 1] = math::ptx_exp2(
+-                s_frag[mma_q][mma_kv][j * 2 + 1] * sm_scale - m[mma_q][j] * sm_scale);
+-            s_frag[mma_q][mma_kv][j * 2 + 4] = math::ptx_exp2(
+-                s_frag[mma_q][mma_kv][j * 2 + 4] * sm_scale - m[mma_q][j] * sm_scale);
+-            s_frag[mma_q][mma_kv][j * 2 + 5] = math::ptx_exp2(
+-                s_frag[mma_q][mma_kv][j * 2 + 5] * sm_scale - m[mma_q][j] * sm_scale);
++            s_frag[mma_q][mma_kv][j * 2 + 0] =
++                math::ptx_exp2(s_frag[mma_q][mma_kv][j * 2 + 0] * sm_scale - m_scaled);
++            s_frag[mma_q][mma_kv][j * 2 + 1] =
++                math::ptx_exp2(s_frag[mma_q][mma_kv][j * 2 + 1] * sm_scale - m_scaled);
++            s_frag[mma_q][mma_kv][j * 2 + 4] =
++                math::ptx_exp2(s_frag[mma_q][mma_kv][j * 2 + 4] * sm_scale - m_scaled);
++            s_frag[mma_q][mma_kv][j * 2 + 5] =
++                math::ptx_exp2(s_frag[mma_q][mma_kv][j * 2 + 5] * sm_scale - m_scaled);
+           }
+         }
+       }
+@@ -1662,7 +1665,9 @@ __device__ __forceinline__ void update_mdo_states(
+             __hmax2(*(half2*)&m[mma_q], math::shfl_xor_sync(*(half2*)&m[mma_q], 0x1));
+ #pragma unroll
+         for (uint32_t j = 0; j < 2; ++j) {
+-          float o_scale = math::ptx_exp2(float(m_prev[j] * sm_scale.x - m[mma_q][j] * sm_scale.x));
++          // Per-row clamp to the lowest finite half (see the float path above).
++          const half m_scaled_h = __hmax(__hmul(m[mma_q][j], sm_scale.x), __float2half(-65504.f));
++          float o_scale = math::ptx_exp2(float(m_prev[j] * sm_scale.x) - float(m_scaled_h));
+           d[mma_q][j] *= o_scale;
+ #pragma unroll
+           for (uint32_t mma_d = 0; mma_d < KTraits::NUM_MMA_D_VO_TILE; ++mma_d) {
+@@ -1671,13 +1676,13 @@ __device__ __forceinline__ void update_mdo_states(
+             o_frag[mma_q][mma_d][j * 2 + 4] *= o_scale;
+             o_frag[mma_q][mma_d][j * 2 + 5] *= o_scale;
+           }
+-          half2 m2 = make_half2(m[mma_q][j], m[mma_q][j]);
++          half2 m2s = make_half2(m_scaled_h, m_scaled_h);
+ #pragma unroll
+           for (uint32_t mma_kv = 0; mma_kv < KTraits::NUM_MMA_KV; ++mma_kv) {
+             *(half2*)&s_frag[mma_q][mma_kv][j * 2] =
+-                math::ptx_exp2(*(half2*)&s_frag[mma_q][mma_kv][j * 2] * sm_scale - m2 * sm_scale);
+-            *(half2*)&s_frag[mma_q][mma_kv][j * 2 + 4] = math::ptx_exp2(
+-                *(half2*)&s_frag[mma_q][mma_kv][j * 2 + 4] * sm_scale - m2 * sm_scale);
++                math::ptx_exp2(*(half2*)&s_frag[mma_q][mma_kv][j * 2] * sm_scale - m2s);
++            *(half2*)&s_frag[mma_q][mma_kv][j * 2 + 4] =
++                math::ptx_exp2(*(half2*)&s_frag[mma_q][mma_kv][j * 2 + 4] * sm_scale - m2s);
+           }
+         }
+       }
+@@ -1912,7 +1917,9 @@ __device__ __forceinline__ void threadblock_sync_mdo_states(
+                                 lane_idx / 4];
+             float m_prev = m_new, d_prev = d_new;
+             m_new = max(m_new, md.x);
+-            d_new = d_prev * math::ptx_exp2(m_prev - m_new) + md.y * math::ptx_exp2(md.x - m_new);
++            // max() drops the NaN from merging two -inf maxima (fully masked rows).
++            d_new = d_prev * math::ptx_exp2(max(m_prev - m_new, -math::inf)) +
++                    md.y * math::ptx_exp2(max(md.x - m_new, -math::inf));
+           }
+ 
+ #pragma unroll
+@@ -1925,7 +1932,7 @@ __device__ __forceinline__ void threadblock_sync_mdo_states(
+                                     8 +
+                                 lane_idx / 4];
+             float mi = md.x;
+-            o_scale[j][i] = math::ptx_exp2(float(mi - m_new));
++            o_scale[j][i] = math::ptx_exp2(max(float(mi - m_new), -math::inf));
+           }
+           m[mma_q][j] = typename KTraits::DTypeQKAccum(m_new);
+           d[mma_q][j] = d_new;
+@@ -3264,7 +3271,9 @@ __device__ __forceinline__ void vosplit_softmax_store_p(
+       }
+       float m_prev = float(m[mma_q][j]);
+       float m_new = max(m_prev, mt);
+-      o_scale[mma_q][j] = math::ptx_exp2(m_prev * sm_scale - m_new * sm_scale);
++      // Per-row clamp for fully masked rows (see update_mdo_states).
++      const float m_new_scaled = max(m_new * sm_scale, -cuda::std::numeric_limits<float>::max());
++      o_scale[mma_q][j] = math::ptx_exp2(m_prev * sm_scale - m_new_scaled);
+       d[mma_q][j] *= o_scale[mma_q][j];
+       m[mma_q][j] = typename KTraits::DTypeQKAccum(m_new);
+     }
+@@ -3277,7 +3286,9 @@ __device__ __forceinline__ void vosplit_softmax_store_p(
+   for (uint32_t mma_q = 0; mma_q < NUM_MMA_Q; ++mma_q) {
+ #pragma unroll
+     for (uint32_t j = 0; j < 2; ++j) {
+-      const float m_new = float(m[mma_q][j]) * sm_scale;
++      // Per-row clamp for fully masked rows (see update_mdo_states).
++      const float m_new =
++          max(float(m[mma_q][j]) * sm_scale, -cuda::std::numeric_limits<float>::max());
+       float dsum = 0.f;
+ #pragma unroll
+       for (uint32_t mma_kv = 0; mma_kv < NUM_MMA_KV; ++mma_kv) {
+diff --git a/include/flashinfer/attention/state.cuh b/include/flashinfer/attention/state.cuh
+index 10789810120..3c5339f55fb 100644
+--- a/include/flashinfer/attention/state.cuh
++++ b/include/flashinfer/attention/state.cuh
+@@ -54,10 +54,13 @@ struct state_t {
+                                         float other_d) {
+     float m_prev = m, d_prev = d;
+     m = max(m_prev, other_m);
+-    d = d_prev * math::ptx_exp2(m_prev - m) + other_d * math::ptx_exp2(other_m - m);
++    // max() drops the NaN from merging two empty states ((-inf) - (-inf)).
++    float f1 = math::ptx_exp2(max(m_prev - m, -math::inf));
++    float f2 = math::ptx_exp2(max(other_m - m, -math::inf));
++    d = d_prev * f1 + other_d * f2;
+ #pragma unroll
+     for (size_t i = 0; i < vec_size; ++i) {
+-      o[i] = o[i] * math::ptx_exp2(m_prev - m) + other_o[i] * math::ptx_exp2(other_m - m);
++      o[i] = o[i] * f1 + other_o[i] * f2;
+     }
+   }
+ 
+@@ -70,10 +73,12 @@ struct state_t {
+   }
+ 
+   __device__ __forceinline__ void normalize() {
+-    // only normalize by d when not normalized on the fly
++    // only normalize by d when not normalized on the fly; empty states
++    // (d == 0) keep zero output instead of 0/0 = NaN
++    float d_rcp = (d > 0.f) ? __fdividef(1.f, d) : 0.f;
+ #pragma unroll
+     for (size_t i = 0; i < vec_size; ++i) {
+-      o[i] = __fdividef(o[i], d);
++      o[i] = o[i] * d_rcp;
+     }
+   }
+ };
+diff --git a/include/flashinfer/math.cuh b/include/flashinfer/math.cuh
+index 3b47b2cc186..f06ae0feb9a 100644
+--- a/include/flashinfer/math.cuh
++++ b/include/flashinfer/math.cuh
+@@ -21,6 +21,7 @@
+ 
+ #include <cmath>
+ #include <cstdint>
++#include <cuda/std/limits>
+ 
+ namespace flashinfer {
+ namespace math {
+@@ -30,7 +31,10 @@ constexpr float log2e = 1.44269504088896340736f;
+ 
+ constexpr float loge2 = 0.693147180559945309417f;
+ 
+-constexpr float inf = 5e4;
++// Masked-logit infinity. IEEE -inf (not a finite sentinel like the historical
++// -5e4, which misclassified valid logits below it); softmax consumers clamp
++// their exponent subtrahends to keep (-inf) - (-inf) from producing NaN.
++constexpr float inf = cuda::std::numeric_limits<float>::infinity();
+ 
+ __forceinline__ __device__ half2 uint32_as_half2(uint32_t x) { return *(half2*)&x; }
+ 
+diff --git a/tests/attention/test_batch_decode_kernels.py b/tests/attention/test_batch_decode_kernels.py
+index 4ddf09dce89..6b60f92a846 100644
+--- a/tests/attention/test_batch_decode_kernels.py
++++ b/tests/attention/test_batch_decode_kernels.py
+@@ -14,6 +14,8 @@
+ limitations under the License.
+ """
+ 
++import math
++
+ import pytest
+ import torch
+ from tests.test_helpers.jit_utils import (
+@@ -1403,3 +1405,52 @@ def plan_graph(q_len):
+             kv_data_type=dtype,
+             q_len_per_req=2,
+         )
++
++
++# Regression tests for the finite mask sentinel bugs #4267/#4450/#4451/#4452:
++# masked logits are IEEE -inf, so any finite logit must win over masked positions
++# and fully masked rows must yield zero output with LSE = -inf.
++
++
++@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
++def test_paged_decode_extreme_negative_logits(dtype):
++    # Deterministic #4450 fixture: classic (non-tensor-core) decode with two
++    # valid keys whose raw scores (-524288) sit far below the historical -5e4
++    # sentinel.
++    num_qo_heads, num_kv_heads, head_dim = 32, 4, 128
++    page_size, num_pages = 1, 17
++    sm_scale = 1.0 / math.sqrt(head_dim)
++    q = torch.full((1, num_qo_heads, head_dim), 64.0, dtype=dtype, device="cuda")
++    k_cache = torch.full(
++        (num_pages, page_size, num_kv_heads, head_dim),
++        -64.0,
++        dtype=dtype,
++        device="cuda",
++    )
++    v_cache = torch.ones_like(k_cache)
++
++    workspace = torch.empty(128 * 1024 * 1024, dtype=torch.uint8, device="cuda")
++    wrapper = flashinfer.BatchDecodeWithPagedKVCacheWrapper(
++        workspace, kv_layout="NHD", use_tensor_cores=False
++    )
++    wrapper.plan(
++        indptr=torch.tensor([0, 2], dtype=torch.int32, device="cuda"),
++        indices=torch.tensor([15, 16], dtype=torch.int32, device="cuda"),
++        last_page_len=torch.tensor([1], dtype=torch.int32, device="cuda"),
++        num_qo_heads=num_qo_heads,
++        num_kv_heads=num_kv_heads,
++        head_dim=head_dim,
++        page_size=page_size,
++        pos_encoding_mode="NONE",
++        sm_scale=sm_scale,
++        q_data_type=dtype,
++        kv_data_type=dtype,
++    )
++    o, lse = wrapper.run(q, (k_cache, v_cache), return_lse=True)
++
++    k_gqa = k_cache[[15, 16], 0].repeat_interleave(num_qo_heads // num_kv_heads, dim=1)
++    logits = torch.einsum("hd,khd->hk", q[0].float(), k_gqa.float()) * sm_scale
++    ref_lse = (torch.logsumexp(logits, dim=-1) / math.log(2.0)).unsqueeze(0)
++    assert not o.isnan().any() and not lse.isnan().any()
++    torch.testing.assert_close(o, torch.ones_like(o), rtol=0, atol=0)
++    torch.testing.assert_close(lse, ref_lse, rtol=1e-5, atol=1e-3)
+diff --git a/tests/attention/test_batch_prefill_kernels.py b/tests/attention/test_batch_prefill_kernels.py
+index 8ec4e2bf9a4..3bb3ad87587 100644
+--- a/tests/attention/test_batch_prefill_kernels.py
++++ b/tests/attention/test_batch_prefill_kernels.py
+@@ -14,13 +14,15 @@
+ limitations under the License.
+ """
+ 
++import math
++
+ import numpy
+ import pytest
+ import torch
+ from tests.test_helpers.jit_utils import gen_prefill_attention_modules
+ 
+ import flashinfer
+-from tests.test_helpers.test_helpers import assert_close_chunked
++from tests.test_helpers.test_helpers import assert_close_chunked, ref_single_prefill
+ from tests.test_helpers.utils_fp4 import create_nvfp4_kv, nvfp4_to_float
+ from flashinfer.utils import get_compute_capability, has_flashinfer_jit_cache
+ 
+@@ -2313,3 +2315,145 @@ def _fake(q, k, v):
+     assert result.returncode == 0 and "PASS" in result.stdout, (
+         f"Test failed:\nstdout: {result.stdout[-500:]}\nstderr: {result.stderr[-500:]}"
+     )
++
++
++# Regression tests for the finite mask sentinel bugs #4267/#4450/#4451/#4452:
++# masked logits are IEEE -inf, so any finite logit must win over masked positions
++# and fully masked rows must yield zero output with LSE = -inf.
++
++
++@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
++def test_ragged_prefill_one_valid_key(dtype):
++    # Deterministic #4451 fixture: one valid causal key with raw score
++    # -524288 (scaled -46341). Softmax over one key is exactly 1, so the
++    # output must equal V regardless of the score magnitude.
++    num_qo_heads, num_kv_heads, head_dim = 32, 8, 128
++    sm_scale = 1.0 / math.sqrt(head_dim)
++    q = torch.full((1, num_qo_heads, head_dim), 64.0, dtype=dtype, device="cuda")
++    k = torch.full((1, num_kv_heads, head_dim), -64.0, dtype=dtype, device="cuda")
++    v = torch.ones(1, num_kv_heads, head_dim, dtype=dtype, device="cuda")
++
++    workspace = torch.empty(128 * 1024 * 1024, dtype=torch.uint8, device="cuda")
++    wrapper = flashinfer.BatchPrefillWithRaggedKVCacheWrapper(
++        workspace, kv_layout="NHD", backend="fa2"
++    )
++    wrapper.plan(
++        qo_indptr=torch.tensor([0, 1], dtype=torch.int32, device="cuda"),
++        kv_indptr=torch.tensor([0, 1], dtype=torch.int32, device="cuda"),
++        num_qo_heads=num_qo_heads,
++        num_kv_heads=num_kv_heads,
++        head_dim_qk=head_dim,
++        causal=True,
++        sm_scale=sm_scale,
++        q_data_type=dtype,
++        kv_data_type=dtype,
++    )
++    o, lse = wrapper.run(q, k, v, return_lse=True)
++
++    k_gqa = k.repeat_interleave(num_qo_heads // num_kv_heads, dim=1)
++    ref_lse = (q.float() * k_gqa.float()).sum(-1) * sm_scale / math.log(2.0)
++    assert not o.isnan().any() and not lse.isnan().any()
++    torch.testing.assert_close(
++        o, v.repeat_interleave(num_qo_heads // num_kv_heads, dim=1), rtol=0, atol=0
++    )
++    torch.testing.assert_close(lse, ref_lse, rtol=1e-5, atol=1e-3)
++
++
++@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
++def test_paged_prefill_fully_masked_rows(dtype):
++    # Deterministic #4452 fixture: bottom-right causal alignment with
++    # qo_len=34 > kv_len=1 leaves 33 rows with no attendable key. Fully
++    # masked rows must produce zero output and LSE=-inf, while the final
++    # row still attends the single key.
++    qo_len, kv_len = 34, 1
++    num_qo_heads, num_kv_heads, head_dim = 32, 8, 128
++    page_size, num_pages = 1, 2
++    q = torch.zeros(qo_len, num_qo_heads, head_dim, dtype=dtype, device="cuda")
++    k_cache = torch.zeros(
++        num_pages, page_size, num_kv_heads, head_dim, dtype=dtype, device="cuda"
++    )
++    v_cache = torch.ones_like(k_cache)
++
++    workspace = torch.empty(128 * 1024 * 1024, dtype=torch.uint8, device="cuda")
++    wrapper = flashinfer.BatchPrefillWithPagedKVCacheWrapper(
++        workspace, kv_layout="NHD", backend="fa2"
++    )
++    wrapper.plan(
++        qo_indptr=torch.tensor([0, qo_len], dtype=torch.int32, device="cuda"),
++        paged_kv_indptr=torch.tensor([0, 1], dtype=torch.int32, device="cuda"),
++        paged_kv_indices=torch.tensor([1], dtype=torch.int32, device="cuda"),
++        paged_kv_last_page_len=torch.tensor([1], dtype=torch.int32, device="cuda"),
++        num_qo_heads=num_qo_heads,
++        num_kv_heads=num_kv_heads,
++        head_dim_qk=head_dim,
++        page_size=page_size,
++        causal=True,
++        sm_scale=1.0 / math.sqrt(head_dim),
++        q_data_type=dtype,
++        kv_data_type=dtype,
++    )
++    o, lse = wrapper.run(q, (k_cache, v_cache), return_lse=True)
++
++    num_masked = qo_len - kv_len
++    assert not o.isnan().any() and not lse.isnan().any()
++    torch.testing.assert_close(
++        o[:num_masked], torch.zeros_like(o[:num_masked]), rtol=0, atol=0
++    )
++    assert torch.isneginf(lse[:num_masked]).all()
++    torch.testing.assert_close(
++        o[num_masked:], torch.ones_like(o[num_masked:]), rtol=0, atol=0
++    )
++    torch.testing.assert_close(
++        lse[num_masked:], torch.zeros_like(lse[num_masked:]), rtol=0, atol=0
++    )
++
++
++@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
++def test_paged_prefill_split_kv_empty_chunk(dtype):
++    # Multi-token causal prefill (qo_len=2, kv_len=129) with split-KV: the
++    # first token's rows have no attendable key in the last kv chunk, so the
++    # merge path must combine a finite partial state with an empty one
++    # (partial lse=-inf, d=0) without producing NaN.
++    bs, qo_len, kv_len = 1, 2, 129
++    num_qo_heads, num_kv_heads, head_dim = 8, 2, 128
++    page_size = 16
++    pages_per = (kv_len + page_size - 1) // page_size
++    q = (
++        torch.randn(bs * qo_len, num_qo_heads, head_dim, dtype=dtype, device="cuda")
++        / 10
++    )
++    kv_data = (
++        torch.randn(
++            pages_per, 2, page_size, num_kv_heads, head_dim, dtype=dtype, device="cuda"
++        )
++        / 10
++    )
++    qo_indptr = torch.tensor([0, bs * qo_len], dtype=torch.int32, device="cuda")
++
++    workspace = torch.empty(128 * 1024 * 1024, dtype=torch.uint8, device="cuda")
++    wrapper = flashinfer.BatchPrefillWithPagedKVCacheWrapper(
++        workspace, kv_layout="NHD", backend="fa2"
++    )
++    wrapper.plan(
++        qo_indptr=qo_indptr,
++        paged_kv_indptr=torch.tensor([0, pages_per], dtype=torch.int32, device="cuda"),
++        paged_kv_indices=torch.arange(pages_per, dtype=torch.int32, device="cuda"),
++        paged_kv_last_page_len=torch.tensor(
++            [(kv_len - 1) % page_size + 1], dtype=torch.int32, device="cuda"
++        ),
++        num_qo_heads=num_qo_heads,
++        num_kv_heads=num_kv_heads,
++        head_dim_qk=head_dim,
++        page_size=page_size,
++        causal=True,
++        q_data_type=dtype,
++        kv_data_type=dtype,
++    )
++    o, lse = wrapper.run(q, kv_data, return_lse=True)
++
++    k = kv_data[:, 0].reshape(-1, num_kv_heads, head_dim)
++    v = kv_data[:, 1].reshape(-1, num_kv_heads, head_dim)
++    o_ref, lse_ref = ref_single_prefill(q, k[:kv_len], v[:kv_len], causal=True)
++    assert not o.isnan().any() and not lse.isnan().any()
++    torch.testing.assert_close(o, o_ref, rtol=1e-2, atol=1e-2)
++    torch.testing.assert_close(lse, lse_ref, rtol=1e-2, atol=1e-2)
+diff --git a/tests/attention/test_cute_dsl_fmha_backend.py b/tests/attention/test_cute_dsl_fmha_backend.py
+index ea09a004bdb..27a1d557174 100644
+--- a/tests/attention/test_cute_dsl_fmha_backend.py
++++ b/tests/attention/test_cute_dsl_fmha_backend.py
+@@ -155,6 +155,12 @@ def test_batch_prefill_cute_dsl(dtype_qk, dtype_vo, causal):
+     atol = 4e-2 if min(dtype_qk.itemsize, dtype_vo.itemsize) == 1 else 6e-3
+     torch.testing.assert_close(o.float(), ref.float(), atol=atol, rtol=atol)
+ 
++    # Check whether the caller provided out and returned out match
++    out_buf = torch.empty_like(o)
++    o_explicit = w.run(q, k, v, out=out_buf)
++    assert o_explicit.dtype == o.dtype
++    torch.testing.assert_close(o_explicit, o, rtol=0, atol=0)
++
+     # LSE is now supported for standard attention.
+     o2, lse = w.run(q, k, v, return_lse=True)
+     torch.testing.assert_close(o2.float(), o.float(), atol=1e-2, rtol=1e-2)
+diff --git a/tests/attention/test_single_prefill.py b/tests/attention/test_single_prefill.py
+index 4946dafb63b..6e608678f02 100644
+--- a/tests/attention/test_single_prefill.py
++++ b/tests/attention/test_single_prefill.py
+@@ -5,6 +5,7 @@
+ 
+ import flashinfer
+ from tests.test_helpers.utils_fp4 import create_nvfp4_kv, nvfp4_to_float
++from tests.test_helpers.test_helpers import ref_single_prefill
+ 
+ 
+ def head_dim_512_supported() -> bool:
+@@ -224,3 +225,59 @@ def test_single_prefill_with_kv_cache_nvfp4_rope_large_head():
+         q_dtype=torch.float16,
+         pos_encoding_mode="ROPE_LLAMA",
+     )
++
++
++# Regression tests for the finite mask sentinel bugs #4267/#4450/#4451/#4452:
++# masked logits are IEEE -inf, so any finite logit must win over masked positions
++# and fully masked rows must yield zero output with LSE = -inf.
++
++
++def _fill_with_max_logit(target_logit, dtype, kv_len, head_dim):
++    """Q/K whose raw QK dot product is target_logit for every position.
++
++    K[0] produces a slightly larger logit so the row maximum is unique.
++    """
++    q = torch.ones(1, 1, head_dim, dtype=dtype, device="cuda")
++    k = torch.full(
++        (kv_len, 1, head_dim), target_logit / head_dim, dtype=dtype, device="cuda"
++    )
++    k[0] = (target_logit + 1024.0) / head_dim
++    return q, k
++
++
++@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
++@pytest.mark.parametrize(
++    "target_logit", [-1e4, -5e4, -5.5e4, -6e4, -1e5, -2e5, -2.45e5]
++)
++def test_single_prefill_extreme_negative_logits(dtype, target_logit):
++    torch.manual_seed(0)
++    num_heads, head_dim, kv_len = 16, 128, 64
++    q, k = _fill_with_max_logit(target_logit, dtype, kv_len, head_dim)
++    q = q.repeat(1, num_heads, 1)
++    v = torch.randn(kv_len, 1, head_dim, dtype=dtype, device="cuda")
++
++    o = flashinfer.single_prefill_with_kv_cache(q, k, v, backend="fa2")
++    o_ref, _ = ref_single_prefill(q, k, v)
++
++    # The pre-fix bug produced an all-zero output once every logit fell below
++    # the -5e4 sentinel; guard against that in addition to the value check.
++    assert o.float().norm() > 0
++    torch.testing.assert_close(o, o_ref, rtol=1e-2, atol=1e-2)
++
++
++@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
++def test_single_prefill_masked_key_never_dominates(dtype):
++    torch.manual_seed(0)
++    qo_len, num_heads, head_dim = 32, 4, 128
++    # Every valid key yields a mildly negative logit; masked (future) keys are
++    # given a much larger logit so a leaking mask would change the output.
++    q = torch.ones(qo_len, num_heads, head_dim, dtype=dtype, device="cuda") * (
++        8.0 / head_dim
++    )
++    k = torch.full((qo_len, 1, head_dim), -8.0, dtype=dtype, device="cuda")
++    k[qo_len // 2 :] = 64.0
++    v = torch.randn(qo_len, 1, head_dim, dtype=dtype, device="cuda")
++
++    o = flashinfer.single_prefill_with_kv_cache(q, k, v, causal=True, backend="fa2")
++    o_ref, _ = ref_single_prefill(q, k, v, causal=True)
++    torch.testing.assert_close(o, o_ref, rtol=1e-2, atol=1e-2)
+diff --git a/tests/test_helpers/test_helpers.py b/tests/test_helpers/test_helpers.py
+index e980e676dce..2c6e3098765 100644
+--- a/tests/test_helpers/test_helpers.py
++++ b/tests/test_helpers/test_helpers.py
+@@ -112,3 +112,39 @@ def assert_close_chunked(
+             msg=lambda m, s=start, e=end: f"rows [{s}:{e}]: {m}",
+             **kwargs,
+         )
++
++
++def ref_single_prefill(q, k, v, causal=False):
++    """FP64 reference of single-request prefill attention (NHD layout).
++
++    Returns (output, lse) where lse is the base-2 logsumexp; fully masked rows
++    get lse = -inf and zero output.
++    """
++    qo_len, num_qo_heads, head_dim = q.shape
++    kv_len, num_kv_heads, _ = k.shape
++    group_size = num_qo_heads // num_kv_heads
++    scale = head_dim**-0.5
++
++    q64 = q.float().to(torch.float64)
++    k64 = k.float().to(torch.float64).repeat_interleave(group_size, dim=1)
++    v64 = v.float().to(torch.float64).repeat_interleave(group_size, dim=1)
++
++    scores = torch.einsum("qhd,khd->hqk", q64, k64) * scale
++    if causal:
++        q_pos = torch.arange(qo_len, dtype=torch.float64, device=q.device)
++        k_pos = torch.arange(kv_len, dtype=torch.float64, device=q.device)
++        mask = k_pos[None, :] - (kv_len - qo_len) > q_pos[:, None]
++        scores = scores.masked_fill(mask[None, :, :], float("-inf"))
++
++    row_max = scores.amax(dim=-1)
++    weights = torch.softmax(scores, dim=-1)
++    # softmax yields NaN on fully masked rows (all -inf scores); their output
++    # must be the zero vector.
++    weights = torch.nan_to_num(weights, nan=0.0)
++    out = torch.einsum("hqk,khd->qhd", weights.to(torch.float64), v64)
++    sum_exp = torch.exp(scores - row_max[..., None]).sum(dim=-1)
++    lse = row_max + torch.log2(sum_exp)
++    lse = torch.where(
++        torch.isneginf(row_max), torch.full_like(row_max, float("-inf")), lse
++    )
++    return out.to(q.dtype), lse.t().to(torch.float32)

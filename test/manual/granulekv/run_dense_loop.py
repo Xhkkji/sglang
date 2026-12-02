@@ -55,9 +55,12 @@ install()
 if __name__ == "__main__":
     import sglang as sgl
 
-    gpu = "GPU-c71993c2-1a63-2462-2d0c-33c8bf79108c"
-    if os.environ.get("CUDA_VISIBLE_DEVICES") not in ("0", gpu):
-        raise RuntimeError("Dense model gate requires explicitly selected GPU0")
+    gpu = os.environ.get("GRANULEKV_TEST_GPU", "GPU-c71993c2-1a63-2462-2d0c-33c8bf79108c")
+    allowed_visible = ("0", gpu) if gpu == "GPU-c71993c2-1a63-2462-2d0c-33c8bf79108c" else (gpu,)
+    if not gpu.startswith("GPU-") or os.environ.get("CUDA_VISIBLE_DEVICES") not in allowed_visible:
+        raise RuntimeError("Dense model gate requires explicitly selected physical GPU")
+    if REAL and gpu != "GPU-c71993c2-1a63-2462-2d0c-33c8bf79108c":
+        raise RuntimeError("Real SSD gate retains its reviewed GPU0/MPS deployment")
     clients = subprocess.check_output(
         ["nvidia-smi", "--query-compute-apps=gpu_uuid,pid", "--format=csv,noheader"],
         text=True,

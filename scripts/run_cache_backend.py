@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import runpy
 import signal
 import socket
 import subprocess
@@ -96,6 +97,12 @@ def parse_args(argv=None):
 
 def main():
     args = parse_args()
+    # Both native and GranuleKV use the same validated dependency repair.
+    # Keep the original conda installation intact for historical reproduction.
+    dependency_env = os.environ.copy()
+    dependency = runpy.run_path(
+        str(REPO / 'scripts/dependencies/flashinfer-4401/runtime.py')
+    )['configure'](dependency_env)
     repos = (REPO, ROOT / "GranuleKV") if args.mode == "granulekv" else (REPO,)
     for repo in repos:
         branch = subprocess.check_output(
@@ -128,7 +135,7 @@ def main():
         )
     )
     run.mkdir(parents=True)
-    env = os.environ.copy()
+    env = dependency_env
     if args.mode == "granulekv":
         env["SGLANG_GRANULEKV_POLICY"] = args.policy
     else:
@@ -167,6 +174,7 @@ def main():
                 gpu=GPU,
                 python=str(PYTHON),
                 storage=cfg,
+                flashinfer=dependency,
             ),
             indent=2,
         )

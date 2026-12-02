@@ -1,0 +1,232 @@
+{
+  "date": "2026-12-02",
+  "upstream_fix": "d7f2c64647585b641590e309c75974519dea17db",
+  "patch_sha256": "7e104daaba07fa6cf9a26c8671c2f933e33cf7821db42744e62ef91c1e2445dc",
+  "base_sglang_commit": "e6a8de96fb",
+  "raw_ssd_io": false,
+  "serving_sparse_integration": false,
+  "original_conda_preserved": true,
+  "manifest_sha256": "f064fe67900891c35977cc749c8459e93ee947b89aeb6ff099969ca9ce5420fb",
+  "build_artifacts": [
+    {
+      "path": "workspace/.cache/flashinfer/0.6.18/86/cached_ops/batch_decode_with_kv_cache_dtype_q_bf16_dtype_kv_bf16_dtype_o_bf16_dtype_idx_i32_head_dim_qk_128_head_dim_vo_128_posenc_0_use_swa_False_use_logits_cap_False/batch_decode_with_kv_cache_dtype_q_bf16_dtype_kv_bf16_dtype_o_bf16_dtype_idx_i32_head_dim_qk_128_head_dim_vo_128_posenc_0_use_swa_False_use_logits_cap_False.so",
+      "sha256": "eff9ae1f4ff28d31079aa13d8ae8921f71911f79e747a51ba7b6db022c994b4a",
+      "bytes": 474728
+    },
+    {
+      "path": "workspace/.cache/flashinfer/0.6.18/86/cached_ops/batch_decode_with_kv_cache_dtype_q_f16_dtype_kv_f16_dtype_o_f16_dtype_idx_i32_head_dim_qk_128_head_dim_vo_128_posenc_0_use_swa_False_use_logits_cap_False/batch_decode_with_kv_cache_dtype_q_f16_dtype_kv_f16_dtype_o_f16_dtype_idx_i32_head_dim_qk_128_head_dim_vo_128_posenc_0_use_swa_False_use_logits_cap_False.so",
+      "sha256": "29e131711fa7005889d38725f80cdc06a807e9adab5649d56af3ff76993944a9",
+      "bytes": 474496
+    },
+    {
+      "path": "workspace/.cache/flashinfer/0.6.18/86/cached_ops/batch_prefill_with_kv_cache_dtype_q_bf16_dtype_kv_bf16_dtype_o_bf16_dtype_idx_i32_head_dim_qk_128_head_dim_vo_128_posenc_0_use_swa_False_use_logits_cap_False_f16qk_False/batch_prefill_with_kv_cache_dtype_q_bf16_dtype_kv_bf16_dtype_o_bf16_dtype_idx_i32_head_dim_qk_128_head_dim_vo_128_posenc_0_use_swa_False_use_logits_cap_False_f16qk_False.so",
+      "sha256": "36b792b9ea4d37166de8db33e021d870fc4bd56cf2560d5035dc5db8bb11f6eb",
+      "bytes": 2138168
+    },
+    {
+      "path": "workspace/.cache/flashinfer/0.6.18/86/cached_ops/batch_prefill_with_kv_cache_dtype_q_f16_dtype_kv_f16_dtype_o_f16_dtype_idx_i32_head_dim_qk_128_head_dim_vo_128_posenc_0_use_swa_False_use_logits_cap_False_f16qk_False/batch_prefill_with_kv_cache_dtype_q_f16_dtype_kv_f16_dtype_o_f16_dtype_idx_i32_head_dim_qk_128_head_dim_vo_128_posenc_0_use_swa_False_use_logits_cap_False_f16qk_False.so",
+      "sha256": "cb4130fac7761cf3d1dcc2cc8dac5b444dcd167997d381e692a2a619621bce8f",
+      "bytes": 2126928
+    },
+    {
+      "path": "workspace/.cache/flashinfer/0.6.18/86/cached_ops/cascade/cascade.so",
+      "sha256": "f6541d7611e1c96a649391778299cedc3fab645584f300ed7c90081418212bd7",
+      "bytes": 252848
+    },
+    {
+      "path": "workspace/.cache/flashinfer/0.6.18/86/cached_ops/single_prefill_with_kv_cache_dtype_q_bf16_dtype_kv_bf16_dtype_o_bf16_head_dim_qk_128_head_dim_vo_128_posenc_0_use_swa_False_use_logits_cap_False_f16qk_False/single_prefill_with_kv_cache_dtype_q_bf16_dtype_kv_bf16_dtype_o_bf16_head_dim_qk_128_head_dim_vo_128_posenc_0_use_swa_False_use_logits_cap_False_f16qk_False.so",
+      "sha256": "37b234709b0d23084f9d1357af1e5ff9d645c433d97fa510a84b444548b4a976",
+      "bytes": 775264
+    },
+    {
+      "path": "workspace/.cache/flashinfer/0.6.18/86/cached_ops/single_prefill_with_kv_cache_dtype_q_f16_dtype_kv_f16_dtype_o_f16_head_dim_qk_128_head_dim_vo_128_posenc_0_use_swa_False_use_logits_cap_False_f16qk_False/single_prefill_with_kv_cache_dtype_q_f16_dtype_kv_f16_dtype_o_f16_head_dim_qk_128_head_dim_vo_128_posenc_0_use_swa_False_use_logits_cap_False_f16qk_False.so",
+      "sha256": "1ada313e6796efb5dfa95ea43c2d2b460253a0cf2b45adf6e6180dbe9e8c4706",
+      "bytes": 769416
+    }
+  ],
+  "evidence": {
+    "regression.log": {
+      "path": "/home/xhk/llm-inference/experiments/flashinfer_4401_20261202/regression.log",
+      "sha256": "633cb7221cd26719a90c4ad31752d201f2bc39bf6f2304ee1bd878c3b37d3fe6",
+      "summary": "24 passed in 157.96s (0:02:37)"
+    },
+    "cpu-regression.log": {
+      "path": "/home/xhk/llm-inference/experiments/flashinfer_4401_20261202/cpu-regression.log",
+      "sha256": "131cd941d41f8ea97d621034382ac348576f2e574a9ee933551e14c4c170d83c",
+      "summary": "131 passed, 15 warnings in 9.21s"
+    },
+    "replay-fixed.json": {
+      "path": "/home/xhk/llm-inference/experiments/flashinfer_4401_20261202/replay-fixed.json",
+      "sha256": "92c0532459485c29cb5d18c3ee80d1f73867b67c632514a60213b523170deeea",
+      "summary": {
+        "status": "PASS",
+        "cases": [
+          {
+            "disable_split_kv": false,
+            "max_abs_error": 0.0027055740356445312,
+            "head10_nonzero": true,
+            "head13_nonzero": true
+          },
+          {
+            "disable_split_kv": true,
+            "max_abs_error": 0.0018267631530761719,
+            "head10_nonzero": true,
+            "head13_nonzero": true
+          }
+        ],
+        "package": "/home/xhk/llm-inference/dependencies/flashinfer-0.6.18-4401/python/flashinfer/__init__.py",
+        "jit": "/home/xhk/llm-inference/dependencies/flashinfer-0.6.18-4401/workspace/.cache/flashinfer/0.6.18/86/cached_ops",
+        "aot": "/home/xhk/llm-inference/dependencies/flashinfer-0.6.18-4401/python/flashinfer/data/aot-4401-empty",
+        "query_rescaled": false
+      }
+    },
+    "model-1k-attempt2/result.json": {
+      "path": "/home/xhk/llm-inference/experiments/flashinfer_4401_20261202/model-1k-attempt2/result.json",
+      "sha256": "7824bf60818b69a8e46f9f7a11fdf155444db13de9a03034ee736753d0d15df7",
+      "summary": {
+        "status": "PASS",
+        "gpu": "GPU-cfa93a9f-ec9d-4e1d-7130-4733ac28a5c4",
+        "input_tokens": 1024,
+        "cases": {
+          "all_blocks": {
+            "layers_checked": 252,
+            "max_abs_error": 0.006932258605957031
+          },
+          "sparse": {
+            "layers_checked": 196,
+            "max_abs_error": 0.006907463073730469
+          }
+        },
+        "raw_ssd_io": false,
+        "serving_sparse_integration": false
+      }
+    },
+    "model-8k/result.json": {
+      "path": "/home/xhk/llm-inference/experiments/flashinfer_4401_20261202/model-8k/result.json",
+      "sha256": "5c67cdcbf78e0cc80809018df14e7765fac6ad4ee4d864df67d56c2b8fb4caf2",
+      "summary": {
+        "status": "PASS",
+        "gpu": "GPU-cfa93a9f-ec9d-4e1d-7130-4733ac28a5c4",
+        "input_tokens": 8192,
+        "cases": {
+          "all_blocks": {
+            "layers_checked": 252,
+            "max_abs_error": 0.007367134094238281
+          },
+          "sparse": {
+            "layers_checked": 196,
+            "max_abs_error": 0.01090240478515625
+          }
+        },
+        "raw_ssd_io": false,
+        "serving_sparse_integration": false
+      }
+    },
+    "native-1k/result.json": {
+      "path": "/home/xhk/llm-inference/experiments/flashinfer_4401_20261202/native-1k/result.json",
+      "sha256": "fb893e3addba45c5fecfe3eef64bf7e61ffe9abfb0d07bc3bc60a978948063fd",
+      "summary": {
+        "status": "PASS",
+        "real_ssd": false,
+        "native": true,
+        "reference": null,
+        "input_tokens": 1024,
+        "output_tokens": 32,
+        "batch": 1,
+        "performance_claim": false,
+        "clean_shutdown": true,
+        "cases": {
+          "populate": {
+            "stats_delta": {}
+          },
+          "cold": {
+            "stats_delta": {}
+          },
+          "hot": {
+            "stats_delta": {}
+          }
+        },
+        "token_counts": {
+          "populate": [
+            32
+          ],
+          "cold": [
+            32
+          ],
+          "hot": [
+            32
+          ]
+        }
+      }
+    },
+    "dense-mock-1k/result.json": {
+      "path": "/home/xhk/llm-inference/experiments/flashinfer_4401_20261202/dense-mock-1k/result.json",
+      "sha256": "f57dc30cf59a1cf9f42d8c0b8d9b9fe5a0ff9ec30b475825ea3222bd7148c8bd",
+      "summary": {
+        "status": "PASS",
+        "real_ssd": false,
+        "native": false,
+        "reference": "/home/xhk/llm-inference/experiments/flashinfer_4401_20261202/native-1k",
+        "input_tokens": 1024,
+        "output_tokens": 32,
+        "batch": 1,
+        "performance_claim": false,
+        "clean_shutdown": true,
+        "cases": {
+          "populate": {
+            "stats_delta": {
+              "cpu_write_bytes": 60555264,
+              "cpu_read_bytes": 60555264,
+              "gpu_read_bytes": 0,
+              "mixed_restores": 0,
+              "dense_restores": 0,
+              "history_h2d_bytes": 0,
+              "host_restores": 1
+            }
+          },
+          "cold": {
+            "stats_delta": {
+              "cpu_write_bytes": 0,
+              "cpu_read_bytes": 60555264,
+              "gpu_read_bytes": 57802752,
+              "mixed_restores": 0,
+              "dense_restores": 1,
+              "history_h2d_bytes": 0,
+              "host_restores": 1
+            }
+          },
+          "hot": {
+            "stats_delta": {
+              "cpu_write_bytes": 0,
+              "cpu_read_bytes": 60555264,
+              "gpu_read_bytes": 57802752,
+              "mixed_restores": 0,
+              "dense_restores": 1,
+              "history_h2d_bytes": 0,
+              "host_restores": 1
+            }
+          }
+        },
+        "token_counts": {
+          "populate": [
+            32
+          ],
+          "cold": [
+            32
+          ],
+          "hot": [
+            32
+          ]
+        }
+      }
+    }
+  },
+  "uncommitted_sparse_model_gate_sources": {
+    "python/sglang/srt/mem_cache/storage/granulekv/sparse_attention.py": "4f9fcff246b05364bdda0e0c7d3faab26ca4ef5bd18c6dd55de51256c2f6b7e3",
+    "python/sglang/srt/mem_cache/storage/granulekv/sparse_policy.py": "3095dbcde8ea8dd813af0bb37eaee1e0ae70ad590b6d9cca9addfecc9945bdc7",
+    "python/sglang/srt/mem_cache/storage/granulekv/sparse_residency.py": "882e403f60606f9319b275ba936a9aafd2f6d40a2fc407031410edbf0033e740",
+    "python/sglang/srt/mem_cache/storage/granulekv/sparse_request.py": "11fe2d681cbdd74cab612c5fe831f15ae64347d03bbd9c6dc76cf5515a30391f",
+    "test/manual/granulekv/sparse_model_hooks.py": "3b7abc6ea632208e1959e5c7568c25f5477dd5b0242be4c870cb2ed1572946e4",
+    "test/manual/granulekv/run_sparse_model_gate.py": "aa240344dec3b7a1a9ab85f49d403276d1036e565f1975c97af9a0f2b575b136"
+  }
+}
