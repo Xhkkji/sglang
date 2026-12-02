@@ -1,9 +1,48 @@
 import pytest
 
 from sglang.srt.mem_cache.storage.granulekv.sparse_execution import acknowledge
+from sglang.srt.mem_cache.storage.granulekv.sparse_admission import (
+    RequestExceedsSparseCapacity, SparseAdmissionController,
+)
+from sglang.srt.mem_cache.storage.granulekv.sparse_policy import SparseConfig
 from sglang.srt.mem_cache.storage.granulekv.sparse_residency import (
     LayerResidency, Owner, PageKey, Transfer,
 )
+
+
+def test_sparse_storage_identity_includes_namespace_but_not_request_owner():
+    first = PageKey('model-a/fp16/v1', 'page-7')
+    shared = PageKey('model-a/fp16/v1', 'page-7', Owner('request-b', 9))
+    different = PageKey('model-b/fp16/v1', 'page-7')
+    assert first.storage_key == shared.storage_key
+    assert first.storage_key != different.storage_key
+
+
+def admission(host=1024, gpu=20):
+    return SparseAdmissionController(host_page_capacity=host, gpu_page_capacity=gpu,
+        config=SparseConfig(budget=2), query_heads=4, max_query_tokens=16)
+
+
+def test_admission_waits_without_changing_native_scheduler_state_and_releases_by_generation():
+    controller = admission()
+    first = controller.try_admit('a', 3, prompt_tokens=2048, max_output_tokens=32)
+    assert first == controller.try_admit('a', 3, prompt_tokens=2048, max_output_tokens=32)
+    assert not controller.allows_retraction('a', 3)
+    # Host quota fits two, GPU quota fits only one. The second request waits.
+    assert controller.try_admit('b', 1, prompt_tokens=2048, max_output_tokens=32) is None
+    assert controller.host_reserved == first.host_pages
+    controller.release('a', 3)
+    second = controller.try_admit('b', 1, prompt_tokens=2048, max_output_tokens=32)
+    assert second is not None and controller.allows_retraction('a', 3)
+    with pytest.raises(RuntimeError, match='generation'):
+        controller.release('b', 2)
+    controller.release('b', 1)
+    assert (controller.host_reserved, controller.gpu_reserved) == (0, 0)
+
+
+def test_individually_oversized_sparse_request_is_rejected_instead_of_waiting_forever():
+    with pytest.raises(RequestExceedsSparseCapacity, match='host/gpu pages'):
+        admission(host=100).try_admit('long', 1, prompt_tokens=2000, max_output_tokens=100)
 
 
 def pending():

@@ -1,12 +1,13 @@
 # GPU_CPU Sparse 接入状态（更新于 2026-12-02）
 
-## 最新：同步执行器真实盘检查点通过；撤回语义待确认
+## 最新：同步执行器真实盘检查点通过；正在接准入契约
 
 独立同步执行器完成真实 GPU/HiCache/SSD 取块、追加、Attention、D2H 和全层
 CPU 写回闭环。137 项 CPU 回归通过；模拟与真实 49 盘各 32 个层步骤通过，
-每层仅 10 个 GPU 页槽，CPU/GPU 租约全部回收，自有 MPS 已停止。
-正式 serving 接线审查发现原计划未覆盖 SGLang 的请求撤回重算；旧 vLLM 实现
-明确拒绝 rewind，不能直接沿用。已按用户约定暂停相关接线并询问处理范围。
+每层仅 10 个 GPU 页槽，CPU/GPU 租约全部回收，自有 MPS 已停止。已新增
+namespace-safe 持久化 key 和专用 `SparseAdmissionController`，CPU 回归 140 项通过，
+模拟执行器复验通过。准入控制器尚未接 scheduler 或真实 pool，暂不宣称服务门禁生效。
+用户确认容量不足时等待、单请求超限时拒绝，已接纳 Sparse 请求不做原生撤回重算。
 详见 [同步执行器验收及撤回差异](GRANULEKV_SPARSE_EXECUTION.md)。
 完整 Sparse 模型 serving 和动态 Mix 仍未验收，原开关与生产行为不变。
 

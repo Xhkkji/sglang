@@ -8,6 +8,7 @@ The scheduler thread serializes calls; this object is not shared with I/O worker
 
 from dataclasses import dataclass, field
 from enum import Enum
+import hashlib
 
 
 @dataclass(frozen=True)
@@ -29,6 +30,14 @@ class PageKey:
     def __post_init__(self):
         if not self.namespace or not self.identity:
             raise ValueError("page needs a model/policy namespace and exact identity")
+
+    @property
+    def storage_key(self) -> str:
+        """Stable directory key; private ownership is deliberately not identity."""
+        digest = hashlib.sha256(
+            self.namespace.encode() + b"\0" + self.identity.encode()
+        ).hexdigest()
+        return f"granulekv-sparse-v1:{digest}"
 
 
 class Transfer(str, Enum):

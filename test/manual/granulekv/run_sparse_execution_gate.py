@@ -59,12 +59,12 @@ def main():
     runtime = GranuleKVRuntime(pool, host, 16)
     result = dict(status='FAIL', raw_ssd_io=real, serving_integration=False, cases=[])
     try:
-        assert runtime.write_async([key.identity for key in shared], initial).result(timeout=120)
+        assert runtime.write_async([key.storage_key for key in shared], initial).result(timeout=120)
         states = [SparseRequestState(Owner(f'req-{i}', 1), 128, 2) for i in range(2)]
         maps = [{p: key for p, key in enumerate(shared)} for _ in states]
         refs = [history.clone() for _ in states]
         for state in states:
-            runtime.store.lookup(state.owner.request, [key.identity for key in shared])
+            runtime.store.lookup(state.owner.request, [key.storage_key for key in shared])
             for ledger in lease.ledgers:
                 for p, key in enumerate(shared):
                     ledger.acquire(key, state.owner, int(initial[p * 16]) // 16,
@@ -122,14 +122,14 @@ def main():
                 full = [page_keys[p] for p in range(start // 16, (start + count) // 16)]
                 if full:
                     executor.persist(full)
-                all_full = [page_keys[p].identity for p in range(state.history_tokens // 16)]
+                all_full = [page_keys[p].storage_key for p in range(state.history_tokens // 16)]
                 assert len(runtime.store.lookup(state.owner.request, all_full)) == len(all_full)
         # Re-read persisted private full pages into distinct host storage, proving
         # all-layer CPU writeback, not just directory readiness or GPU results.
         for state, page_keys, reference in zip(states, maps, refs):
             logical = list(range(8, state.history_tokens // 16))
             dest = host_lease.allocate(len(logical))
-            assert all(runtime.read_host([page_keys[p].identity for p in logical], dest))
+            assert all(runtime.read_host([page_keys[p].storage_key for p in logical], dest))
             for layer in range(2):
                 expected_k = torch.cat([reference[layer, 0, p*16:p*16+16] for p in logical])
                 expected_v = torch.cat([reference[layer, 1, p*16:p*16+16] for p in logical])

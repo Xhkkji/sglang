@@ -16,6 +16,8 @@
   拒绝重复及跨层/代次完成，不能将超时当成 DMA 已结束。
 - `LayerExecution` 返回 owner/generation、step、layer、实际选集和各来源页数；
   后续 Strata 调度可以利用这些信息安排预取。选块策略和数据搬运相互独立。
+- SSD key 使用 `namespace + content identity` 的稳定摘要；请求 owner 不参与 key，
+  同一完整前缀可共享，而不同模型或 KV 格式不会碰撞。
 - 不把稀疏选集映射成原生完整 radix 前缀，不推进原生 `LayerDoneCounter`。
   当前全同步等待是正确性阶段的选择，尚未实现计算/搬运重叠或性能优化。
 - `persist` 要求所有层的同一完整页都有 CPU 副本，再用现有全层写回接口提交；
@@ -25,7 +27,8 @@
 
 在 xhk 的 `sglang-strata-a40` 环境、FlashInfer #4401 私有修复副本上：
 
-- CPU 回归 **137 项通过**，包含未知完成、跨层代次和重复完成保护。
+- CPU 回归 **140 项通过**，包含未知完成、跨层代次、重复完成、命名空间隔离和
+  admission budget 契约。
 - 模拟 SSD 和真实 49 SSD 各完成 **32 个层步骤**，两层、两个共享前缀请求
   交替推进；每层 GPU 租约仅 **10 页**，历史持续增长，实际发生驱逐和恢复。
   这是执行器级双请求测试，不等于 serving 的并发 B2 模型验收。
@@ -66,11 +69,14 @@ prefix 与 committed 进度，重新排队计算；只有 PD decode 的特定分
 `qwen_sparse_attn_backend.py` 面向带 indexer 的 Qwen4-Exp，并非当前 Qwen2.5 GQA。
 没有整体升级或回移这些大范围重构。
 
-按用户“重大遗漏/需要拍板时暂停”的约束，正式 serving 接线停在此处，已询问：
+用户已确认本轮采用专用准入预留：容量不足的新请求等待，单请求超过机器支持
+上限则明确拒绝；已接纳 Sparse 请求保留生命周期资源，不走原生 release-and-recompute
+撤回。native/Dense 的撤回策略不变。当前新增 `SparseAdmissionController` 仅实现
+GranuleKV 私有的容量预算、generation 检查和释放契约，尚未接入 scheduler，
+也还未绑定真实 pool 分配，因此不能宣称准入预留已经在服务中生效。
 
-1. 推荐本轮先做专用准入预留：容量不足的新请求等待，已接纳 Sparse 请求
-   保留生命周期资源；暂不支持对这些请求显式撤回。native/Dense 不受影响。
-2. 或本轮扩大范围，补齐 Sparse 撤回后的原样恢复与对应故障/取消测试。
-
-这是服务行为和验收范围的选择；等待确认期间不更改 scheduler 的撤回逻辑，
-也不把当前生产 mix 的含义切换成未经模型与调度验收的 Sparse。
+下一步只在 GranuleKV 专用适配层接入这个契约：候选请求不满足容量时留在原生
+waiting queue；实际 admission 成功后才创建 Sparse owner/leases；finished/abort
+排空后释放；若调度器要求撤回已接纳 owner，则拒绝 release-and-recompute 路径。
+不改变 SGLang 前缀匹配、批次排序、chunk 规则及 native/Dense 实现；生产 `mix`
+语义等完整 serving 模型门禁通过后再统一启用。

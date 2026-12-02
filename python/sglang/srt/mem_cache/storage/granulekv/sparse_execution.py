@@ -91,7 +91,7 @@ class SynchronousSparseExecutor:
                 self.runtime.stats['history_h2d_bytes'] += len(cpu) * self.runtime.gpu.layer_bytes[layer]
         if ssd:
             future = self.runtime.read_sparse_async(
-                rid, [SparseRead(t.key.identity, layer, gpu_page=t.gpu_slot) for t in ssd],
+                rid, [SparseRead(t.key.storage_key, layer, gpu_page=t.gpu_slot) for t in ssd],
                 [self._event()])
             acknowledge(ledger, ssd, lambda: future.result(timeout=120))
         return hits, len(cpu), len(ssd)
@@ -170,7 +170,7 @@ class SynchronousSparseExecutor:
                   for ledger in self.lease.ledgers]
         try:
             indices = torch.tensor([p * 16 + i for p in host_pages for i in range(16)])
-            if not self.runtime.write_async([key.identity for key in keys], indices).result(timeout=120):
+            if not self.runtime.write_async([key.storage_key for key in keys], indices).result(timeout=120):
                 raise CapacityError("SSD has no unleased space for Sparse writeback")
             for ledger, tickets in groups:
                 acknowledge(ledger, tickets, lambda: None)
