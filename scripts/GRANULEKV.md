@@ -21,6 +21,12 @@
 `GRANULEKV_TEST_TOKENS`、`GRANULEKV_TEST_OUTPUT`、`GRANULEKV_TEST_BATCH`。
 所有测试先source既有A40 env.sh；生产开关没有增加，GranuleKV核心不变。
 
+2026-12-01 Sparse 后续实现：新增选块、逐层驻留状态机和 mixed READ 接口，
+历史 111 项 CPU 回归通过（2026-12-02 对当前 GranuleKV 测试集合复验 104 项通过），
+但尚未接入模型。因逻辑前缀与物理页表/释放接口的重大
+衔接问题，按用户要求暂停；当前生产 `mix` 仍为固定层混合，不是 GPU_CPU Sparse。
+具体证据、已实现内容和未完成边界见 [Sparse 接入状态](GRANULEKV_SPARSE_STATUS.md)。
+
 两个仓库都在 `xhk/GranuleKV-sglang-cache-linker` 分支。
 按用户要求，改动前已提交并推送检查点：SGLang `c7d12666e`、GranuleKV `03f118f3d`。
 2026-12-01 按用户授权提交并推送层级混合实现检查点；GranuleKV 核心无新增修改。

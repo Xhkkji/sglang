@@ -217,6 +217,29 @@ class GranuleKVRuntime:
             "restore", slots, gpu_indices, host_indices, ready, fence
         ).result(timeout=120)
 
+    def read_sparse_async(self, rid, reads, ready):
+        """Read a layer window into leased sparse CPU/GPU destinations.
+
+        The engine owns SSD leases and destination tickets through completion.
+        Completion only establishes the supplied destinations, never a complete
+        radix prefix. This API is not used by the existing fixed-layer restore.
+        """
+        self.check()
+        reads = tuple(reads)
+        slots = self.store.locations(rid, [read.key for read in reads])
+        from .sparse_io import read_descriptors
+
+        descriptors = read_descriptors(
+            self.gpu, self.host, reads, slots, self.config["ssd_offset"]
+        )
+        return self._submit("sparse_read", descriptors, tuple(ready))
+
+    def _sparse_read(self, descriptors, ready):
+        for event in ready:
+            event.synchronize()
+        self._execute(descriptors)
+        return True
+
     def _restore(self, slots, gpu_indices, host_indices, ready, fence):
         ready.synchronize()
         if fence is not None:
