@@ -114,3 +114,12 @@ UnifiedRadixCache只增加默认None的granulekv_sparse及reset/release_host_res
 `experiments/sparse_mixed_tree_20261203_1k/`经原生树reset入口完成共享池全生命周期，
 B1/B2 token/选集摘要与同步参考一致。原有native和Dense 1K/32 populate/cold/hot
 回归均PASS（`sparse_mixed_{native,dense}_regression_20261203/`），正常退出。
+
+## 共享池固定层Mix的8K/512模拟SSD验收
+
+`experiments/sparse_mixed_factory_20261203_8k/result.json` PASS，B1/B2生成token及
+逐层实际选块摘要与同步Sparse完全一致。42,924次请求层执行、28,616次批次层
+FP32参考检查；1,629个写回整页全部独立读回一致，全部Sparse资源归还，
+剩余原生host副本按树节点唯一持有量核账。混合SSD目的地和两阶段H2D、误预测
+补取均被强制缺页覆盖。证据属于模拟SSD；真实49盘同规格B1已完成但B2仍在
+运行旧版较慢oracle，未宣称真实8K门禁完成。生产入口仍未启用新Mix。
