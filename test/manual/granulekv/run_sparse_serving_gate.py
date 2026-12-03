@@ -1,4 +1,4 @@
-"""Real Qwen Prefill -> persistent all-layer Sparse Decode; mock SSD only."""
+"""Real Qwen Prefill -> persistent all-layer Sparse Decode; mock SSD by default; real I/O requires the reviewed wrapper."""
 import json
 import os
 import subprocess
@@ -7,6 +7,8 @@ from pathlib import Path
 os.environ['STRATA_CASE_DIR'] = os.environ['GRANULEKV_TEST_RUN']
 from sparse_serving_hooks import install
 NATIVE = os.environ['GRANULEKV_TEST_MODE'] == 'native'
+REAL = os.environ.get('GRANULEKV_TEST_REAL') == '1'
+assert not (NATIVE and REAL)
 if not NATIVE:
     install()
 
@@ -15,7 +17,29 @@ if __name__ == '__main__':
     gpu = os.environ['CUDA_VISIBLE_DEVICES']
     assert gpu.startswith('GPU-') and ',' not in gpu
     clients = subprocess.check_output(['nvidia-smi','--query-compute-apps=gpu_uuid,pid','--format=csv,noheader'],text=True)
-    assert not any(row.split(',')[0].strip()==gpu for row in clients.splitlines())
+    if REAL and gpu in clients:
+        def mps_query(command):
+            return subprocess.run(['/usr/bin/nvidia-cuda-mps-control'],input=command+'\n',
+                                  text=True,capture_output=True,check=True).stdout.strip()
+        servers = {int(p) for p in mps_query('get_server_list').splitlines() if p.strip().isdigit()}
+        for pid in servers:
+            proc = Path(f'/proc/{pid}')
+            assert proc.stat().st_uid == os.getuid()
+            assert (proc/'exe').resolve().name == 'nvidia-cuda-mps-server'
+            env = (proc/'environ').read_bytes().split(b'\0')
+            assert ('CUDA_MPS_PIPE_DIRECTORY='+os.environ['CUDA_MPS_PIPE_DIRECTORY']).encode() in env
+            owned = {int(p) for p in mps_query(f'get_client_list {pid}').splitlines() if p.strip().isdigit()}
+            assert owned <= {os.getpid()}
+        selected = {int(row.split(',')[1]) for row in clients.splitlines() if gpu in row}
+        assert selected <= servers | {os.getpid()}
+    else:
+        assert not any(row.split(',')[0].strip()==gpu for row in clients.splitlines())
+    if REAL:
+        from sglang.srt.mem_cache.storage.granulekv.config import load_config
+        assert load_config() == dict(bdf='0000:49:00.0',serial='PHAO235601Q31P9EGN',
+                                     ssd_offset=4096,ssd_bytes=2147483648)
+        assert os.environ.get('CUDA_MPS_PIPE_DIRECTORY')
+        assert gpu == 'GPU-c71993c2-1a63-2462-2d0c-33c8bf79108c'
     run = Path(os.environ['GRANULEKV_TEST_RUN'])
     run.mkdir(parents=True, exist_ok=False)
     root = Path('/home/xhk/llm-inference')
@@ -24,7 +48,7 @@ if __name__ == '__main__':
     ids = next(json.loads(row)['input_ids'][:tokens] for row in
         (root/'experiments/strata_a40_20261128_071856/inputs.jsonl').read_text().splitlines()
         if len(json.loads(row)['input_ids'])>=tokens)
-    result = dict(status='FAIL', real_model=True, raw_ssd_io=False,
+    result = dict(status='FAIL', real_model=True, raw_ssd_io=REAL,
                   production_mix_enabled=False, input_tokens=tokens, output_tokens=output,
                   mode=os.environ['GRANULEKV_TEST_MODE'], cases=[])
     engine = None

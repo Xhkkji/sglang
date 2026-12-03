@@ -65,3 +65,16 @@ Scheduler 只增加可选委托：准入、完整 Prefill 结果交接、Decode 
 未实现异步预测预取、GPU/CPU混合目的地调度或生产动态Mix切换，不能据此宣称
 原始GPU_CPU完整链路或Strata复现完成。所有新增状态和策略保留在GranuleKV目录，
 后续Strata可以调度相同的每层计划与就绪事件，不改原生前缀/分块语义。
+
+## D1：真实49盘1K/32，B1/B2通过
+
+`experiments/sparse_serving_real_20261203_1k_v2/case/result.json`：PASS。
+沿用相同模型和请求链路，真实CPU写入178,913,280 bytes、SSD→GPU读取79,790,080
+bytes；请求释放前将195个已写整页全部读回独立CPU槽，逐字节匹配原backing。
+每层实际GPU页同样逐字节匹配；1736次批次层参考检查、2604次请求层执行，
+最大绝对误差0.007334，仍满足atol/rtol均0.002。严格内存及页检查开启，全部资源回收。
+`dma-closed.json`、`mps-stopped.json`、退出码0均确认；前后驱动状态一致，49保持BaM，
+c9/cb/cc仍为nvme。唯一可写范围仍为`[4096,2147487744)`。
+首次真实测试在runtime创建之前被GPU空闲检查拦截（导入产生的自有MPS客户端）；
+核对模块引用0、无客户端后正常关闭自有MPS。后续采用Dense同等严格的MPS路径、UID、
+进程与客户端核验；不放行外来进程。真实8K/512仍待下一门禁。

@@ -8,8 +8,9 @@ import torch
 
 
 def install():
-    from mock_io import install_mock
-    install_mock()
+    if os.environ.get('GRANULEKV_TEST_REAL') != '1':
+        from mock_io import install_mock
+        install_mock()
     from sglang.srt.managers.scheduler import Scheduler
     original = Scheduler.__init__
 
@@ -52,6 +53,24 @@ def install():
         self.sparse_gate_errors = []
         self.sparse_gate_batches = set()
         self.sparse_gate_native = 0
+        self.sparse_gate_readback = 0
+        original_release = coordinator.release
+        def release_checked(req):
+            session = coordinator.sessions.get(req.rid)
+            if session is not None and session.persisted_pages:
+                count = session.persisted_pages
+                dest = host.alloc(count*16)
+                assert dest is not None
+                keys = [session.resources.keys[p].storage_key for p in range(count)]
+                assert all(runtime.read_host(keys, dest))
+                src = session.resources.indices[:count*16]
+                for l in range(28):
+                    assert torch.equal(host.k_buffer[l][dest],host.k_buffer[l][src])
+                    assert torch.equal(host.v_buffer[l][dest],host.v_buffer[l][src])
+                host.free(dest)
+                self.sparse_gate_readback += count
+            return original_release(req)
+        coordinator.release = release_checked
         original_process = self.process_batch_result
         def process(batch, result):
             original_process(batch, result)
@@ -89,6 +108,16 @@ def install():
             out = original_forward(q, k, v, layer, fb, save_kv_cache=save_kv_cache, **kw)
             reference = torch.cat(references)
             torch.testing.assert_close(out.float(), reference, atol=.002, rtol=.002)
+            for i, rid in enumerate(fb.rids):
+                backend = coordinator.backends[rid]
+                session = coordinator.sessions[rid]
+                view = backend.last_execution.view
+                for logical, physical in zip(view.logical_pages, view.physical_pages):
+                    n = min(16, view.history_tokens + view.query_tokens - logical*16)
+                    host_indices = session.resources.indices[logical*16:logical*16+n]
+                    for device_buffer, host_buffer in ((pool.k_buffer,host.k_buffer),(pool.v_buffer,host.v_buffer)):
+                        assert torch.equal(device_buffer[layer.layer_id][physical*16:physical*16+n].cpu(),
+                                           host_buffer[layer.layer_id][host_indices])
             self.sparse_gate_errors.append(float((out.float()-reference).abs().max()))
             return out
         mr.attn_backend.forward = checked
@@ -107,7 +136,7 @@ def install():
                     layer_checks=len(self.sparse_gate_errors),
                     max_abs_error=max(self.sparse_gate_errors,default=0),
                     batches=sorted(self.sparse_gate_batches), native_prefill_layers=self.sparse_gate_native,
-                    reclaimed=True)
+                    reclaimed=True, persisted_pages_readback=self.sparse_gate_readback)
         (Path(os.environ['GRANULEKV_TEST_RUN'])/'worker.json').write_text(json.dumps(data,indent=2)+'\n')
         if close:
             c.runtime.close()
