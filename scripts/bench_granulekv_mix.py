@@ -4,6 +4,7 @@ The populate gate deliberately does not report inference performance. Later
 serving gates use the same scheduler control channel and engine instance.
 """
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -31,10 +32,17 @@ def worker(args):
     source = ROOT / 'experiments/strata_a40_20261128_071856/inputs.jsonl'
     rows = [json.loads(line) for line in source.read_text().splitlines()]
     result['performance_eligible'] = False
+    longest = max(args.tokens)
+    context = max(16384,longest+args.output+16)
+    model_override = ({'max_position_embeddings': context} if context > 32768 else {})
+    # Same launch-only position-table extension as the old vLLM runner. No
+    # RoPE frequency/scaling or on-disk model config changes.
+    result['model_override'] = model_override
     engine = None
     try:
         engine = sgl.Engine(model_path=str(ROOT/'models/Qwen2.5-7B-Instruct'), dtype='float16',
-            context_length=16384, max_total_tokens=40048, max_running_requests=2,
+            context_length=context, json_model_override_args=json.dumps(model_override),
+            max_total_tokens=40048, max_running_requests=2,
             page_size=16, mem_fraction_static=.80, random_seed=42,
             attention_backend='flashinfer', cache_io_backend='granulekv',
             disable_cuda_graph=True, disable_overlap_schedule=True,
@@ -43,7 +51,15 @@ def worker(args):
             hicache_mem_layout='layer_first', hicache_io_backend='kernel',
             hicache_host_memory_mode='cache', hicache_write_policy='write_through')
         for count in args.tokens:
-            ids = next(row['input_ids'][:count] for row in rows if len(row['input_ids']) >= count)
+            if count == 32768:
+                expected_hash = '55654d95f05461d73b71de5f9c1756868f3749c1eb8dfc5005f00cd6680b2d26'
+                ids = next(row['input_ids'] for row in rows if row.get('token_sha256') == expected_hash)
+                assert len(ids) == count
+                assert hashlib.sha256(json.dumps(ids,separators=(',',':')).encode()).hexdigest() == expected_hash
+                # Approved region must cover populate plus two private tails.
+                assert (count//16 + 2*((args.output+31)//16))*917504 <= IDENTITY['ssd_bytes']
+            else:
+                ids = next(row['input_ids'][:count] for row in rows if len(row['input_ids']) >= count)
             assert engine.flush_cache()
             def control(action):
                 path = run / f'{count}-{action}.json'
@@ -75,7 +91,8 @@ def worker(args):
             assert verified['io']['cpu_read_bytes'] > cold['io']['cpu_read_bytes']
             assert verified['gpu_free'] == cold['gpu_free']
             assert verified['host_free'] == cold['host_free']
-            result['cases'].append(dict(tokens=count,populated=populated,cold=cold,verified=verified))
+            result['cases'].append(dict(tokens=count,populated=populated,cold=cold,verified=verified,
+                input_sha256=hashlib.sha256(json.dumps(ids,separators=(',',':')).encode()).hexdigest()))
             if args.stage == 'restore':
                 samples = []
                 for batch in (1,2):
