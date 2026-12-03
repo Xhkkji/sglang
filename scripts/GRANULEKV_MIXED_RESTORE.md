@@ -54,3 +54,39 @@ GPU/CPU/SSD资源全部归还。真实测试DMA关闭、退出码0、自有MPS�
 测试环境变量GRANULEKV_TEST_MIXED/COLD_CPU/EVICT_PREDICTIONS仅用于验收，
 不是新生产开关。强制逐出和独立全量oracle是测试压力条件，不代表生产性能；
 没有宣称计算/搬运重叠收益，也没有写KV大快照文件。
+
+## 正式接线审查（factory仍未启用）
+
+- 生产factory当前在HiCache初始化后创建Dense式GranuleKVCoordinator；Sparse
+  应在既有dense/mix分支处互斥创建自己的runtime/store，不能同时占用49盘。
+- 测试使用独立host池；生产若复用HiCache host_pool_group，需在准入时按原生
+  evict_host接口处理原生节点占用的容量，不能只看Sparse自己的host_reserved。
+  页归属仍由原生allocator与SparseHostLease分别维护，不复用未锁定的节点页。
+- UnifiedRadixCache.reset会清空原生host池；必须先证明Sparse无活动请求/票据。
+  release_host_resources需先关闭Sparse SSD/H2D，再销毁共享host池。正常退出、
+  Abort、flush均需从正式入口重新验证，不能用测试中的手动close替代。
+- 正式Mix仍限定已验证的eager、TP1、全Attention/page16；launcher只派生对应
+  参数，不新增用户开关。native与Dense分支保留。
+- 默认Sparse预算32时，Qwen28个query head的安全工作集上界为901页；8K Prefill
+  交接峰值至少需(512+901)*16=22,608 GPU token槽。现launcher固定20,000不足，
+  不可照搬测试budget=1或削弱准入边界来“跑通”。需在正式接线时统一核对实际
+  GPU容量/交接峰值与实验配置；本次真实门禁使用40,048槽、budget=1压力条件。
+
+这些是下一阶段必须验收的接线事项，不是本检查点已经提供的生产功能。
+
+## 共享HiCache host池与收尾接口检查点
+
+新增SparseEngineCoordinator.reset/close：flush前拒绝活动/隔离资源；关闭先逐请求
+排空预取和H2D、归还租约，再关闭runtime。任何会话失败均保留登记，不继续销毁。
+SparseHostLease分配不足时只调用原生evict_host接口请求短缺容量，仍不足则正常等待；
+没有自行释放原生节点、改变锁或改写原生淘汰规则。生产树的reset/close入口仍未接线。
+
+181项CPU回归通过；测试组合真实HiCache host_pool_group，
+`experiments/sparse_mixed_shared_20261203_1k_v3/result.json` PASS：
+1K/32 B1/B2与同步Sparse的token/选集摘要一致，完整生命周期与KV检查通过。
+原生GPU前缀仍可持有合法CPU副本，验收以空闲host+原生节点持有量守恒并验证页不重叠；
+不会误把原生缓存容量计为Sparse泄漏。前两次共享池试验的失败来自测试收尾：
+v1未先start_writing，v2错误要求原生CPU副本全部逐出；未调整模型数值阈值。
+测试每页oracle读取缩小到对应页，保留所有逐页KV比较；优化后独立1K复验通过
+（`experiments/sparse_mixed_oracle_20261203_1k/`）。8K在此前已启动，仍使用旧版
+较慢的全历史oracle读取；生产传输实现未因此改变。

@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 import torch
@@ -109,3 +110,21 @@ def test_borrow_during_backup_and_use_after_close_are_rejected():
     lease.close()
     with pytest.raises(RuntimeError, match='closed'):
         lease.allocate(1)
+
+
+@pytest.mark.parametrize('evictable',[True,False])
+def test_shared_host_pressure_uses_native_eviction_without_freeing_native_slots(evictable):
+    from sglang.srt.mem_cache.storage.granulekv.sparse_residency import CapacityError
+    cache=HostCache()
+    cache.host_pool_group.alloc=Mock(side_effect=[None,torch.arange(64,96) if evictable else None])
+    cache.host_pool_group.available_size=lambda:16
+    cache.evict_host=Mock()
+    lease=SparseHostLease(cache,[LayerResidency([1])])
+    if evictable:
+        assert lease.allocate(2).tolist()==list(range(64,96))
+    else:
+        with pytest.raises(CapacityError):
+            lease.allocate(2)
+        assert not lease.owned
+    cache.evict_host.assert_called_once_with(16)
+    assert not cache.freed

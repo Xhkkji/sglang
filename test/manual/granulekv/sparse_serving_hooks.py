@@ -29,7 +29,9 @@ def install():
         mr = self.tp_worker.model_runner
         pool = mr.token_to_kv_pool
         assert pool.layer_num == 28 and pool.head_num == 4 and pool.head_dim == 128
-        host = MHATokenToKVPoolHost(pool, 2, 0, 16, 'layer_first')
+        shared_host = os.environ.get('GRANULEKV_TEST_SHARED_HOST') == '1'
+        host = (self.tree_cache.host_pool_group.anchor_entry.host_pool if shared_host
+                else MHATokenToKVPoolHost(pool, 2, 0, 16, 'layer_first'))
         runtime = GranuleKVRuntime(pool, host, 16, store_factory=SparseBlockStore)
         config = SparseConfig(budget=32 if os.environ['GRANULEKV_TEST_MODE']=='all_blocks' else 1)
         admission = SparseAdmissionController(
@@ -39,7 +41,8 @@ def install():
             summary_bytes_per_page=28*2*4*128*2,
             workspace_bytes_per_request=128*1024**2 + 28*28*128*2)
         resources = SparseResourceManager(admission, self.token_to_kv_pool_allocator,
-            SimpleNamespace(page_size=16, host_pool_group=host), runtime.store, 28, 'qwen-serving-test')
+            self.tree_cache if shared_host else SimpleNamespace(page_size=16, host_pool_group=host),
+            runtime.store, 28, 'qwen-serving-test')
         class AllBlocks:
             def select(self, query, summaries, history):
                 end = history + len(query)
@@ -98,6 +101,12 @@ def install():
                 original_begin(session, count)
             SparseSession.begin = cold_begin
         self.tree_cache.granulekv_sparse = coordinator
+        # Exercise upcoming production flush guard without enabling the factory.
+        original_reset = self.tree_cache.reset
+        def reset_checked():
+            coordinator.reset()
+            original_reset()
+        self.tree_cache.reset = reset_checked
         mr.attn_backend = SparseDispatchBackend(mr.attn_backend, coordinator)
         self.sparse_gate_errors = []
         self.sparse_gate_batches = set()
@@ -105,14 +114,15 @@ def install():
         self.sparse_gate_readback = 0
         import hashlib
         self.sparse_gate_selection_digest = hashlib.sha256()
-        def expected_host(session, layer, which, count):
+        def expected_host(session, layer, which, count, start=0):
             buffer = (host.k_buffer, host.v_buffer)[which]
-            value = buffer[layer][session.resources.indices[:count]].clone()
+            value = buffer[layer][session.resources.indices[start:count]].clone()
             oracle = getattr(session, 'test_oracle', None)
             if oracle is not None:
                 n, layers = oracle
                 n = min(n,count)
-                value[:n].copy_(layers[layer][which][:n])
+                if n > start:
+                    value[:n-start].copy_(layers[layer][which][start:n])
             return value
         original_release = coordinator.release
         def release_checked(req):
@@ -179,7 +189,7 @@ def install():
                     host_indices = session.resources.indices[logical*16:logical*16+n]
                     for which, device_buffer in enumerate((pool.k_buffer,pool.v_buffer)):
                         assert torch.equal(device_buffer[layer.layer_id][physical*16:physical*16+n].cpu(),
-                                           expected_host(session,layer.layer_id,which,view.history_tokens+view.query_tokens)[logical*16:logical*16+n])
+                                           expected_host(session,layer.layer_id,which,logical*16+n,start=logical*16))
             self.sparse_gate_errors.append(float((out.float()-reference).abs().max()))
             return out
         mr.attn_backend.forward = checked
@@ -188,7 +198,29 @@ def install():
         c = self.tree_cache.granulekv_sparse
         c.runtime.drain()
         assert not c.sessions and not c.resources.active and not c.runtime.store.claims
-        assert c.host.available_size() == c.host.size
+        native_host_tokens = 0
+        if os.environ.get('GRANULEKV_TEST_SHARED_HOST') == '1':
+            from sglang.srt.mem_cache.unified_cache.components import ComponentType
+            self.tree_cache.cache_controller.start_writing()
+            self.tree_cache.writing_check(write_back=True)
+            # Native write-through retains CPU copies of still-resident GPU
+            # nodes. They are valid cache ownership, not a Sparse leak, and
+            # evict_host intentionally only reclaims host-only leaves.
+            nodes = [self.tree_cache.tree_core.root_node]
+            values = []
+            while nodes:
+                node = nodes.pop()
+                nodes.extend(node.children.values())
+                value = node.component_data[ComponentType.FULL].host_value
+                if value is not None:
+                    values.append(value)
+            if values:
+                owned = torch.cat(values)
+                assert owned.unique().numel() == owned.numel(), 'native host aliases'
+                native_host_tokens = owned.numel()
+        assert c.host.available_size() + native_host_tokens == c.host.size, (
+            'host pages not reclaimed', c.host.available_size(), c.host.size,
+            native_host_tokens, len(self.tree_cache.ongoing_write_through))
         assert len(c.runtime.store.free) == c.runtime.store.capacity
         assert c.resources.admission.auxiliary_reserved == 0
         assert self.req_to_token_pool.available_size() == self.req_to_token_pool.size
@@ -200,10 +232,12 @@ def install():
                     batches=sorted(self.sparse_gate_batches), native_prefill_layers=self.sparse_gate_native,
                     reclaimed=True, persisted_pages_readback=self.sparse_gate_readback,
                     selection_sha256=self.sparse_gate_selection_digest.hexdigest())
+        data['native_host_tokens'] = native_host_tokens
         (Path(os.environ['GRANULEKV_TEST_RUN'])/'worker.json').write_text(json.dumps(data,indent=2)+'\n')
         if close:
-            c.runtime.close()
-            c.host.destroy()
+            c.close()
+            if os.environ.get('GRANULEKV_TEST_SHARED_HOST') != '1':
+                c.host.destroy()
         return data
 
     def configure(self, host_page_capacity=None):

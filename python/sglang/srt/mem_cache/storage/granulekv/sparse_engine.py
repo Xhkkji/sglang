@@ -25,6 +25,7 @@ class SparseEngineCoordinator:
         self.placement = placement
         self.sessions = {}
         self.backends = {}
+        self.requests = {}
         self.generation = 0
         self.stats = Counter()
 
@@ -81,6 +82,7 @@ class SparseEngineCoordinator:
                                 self.config, selector=self.selector, prefetch_factory=self.prefetch_factory,
                                 placement=self.placement)
         self.sessions[req.rid] = session
+        self.requests[req.rid] = req
         self.backends[req.rid] = GranuleKVSparseBackend(session, session.state, session.plan_layer)
         self.stats['admitted'] += 1
         return True
@@ -141,6 +143,7 @@ class SparseEngineCoordinator:
                     self.stats[name] += value
         self.stats['released'] += 1
         del self.sessions[req.rid], self.backends[req.rid]
+        self.requests.pop(req.rid, None)
         if owned:
             self.tree.req_to_token_pool.free(req)
             req.kv.mark_kv_released()
@@ -151,6 +154,23 @@ class SparseEngineCoordinator:
         session = self.sessions.get(req.rid)
         if session is not None and session.phase is Phase.RESERVED:
             self.release(req)
+
+    def reset(self):
+        """Guard native flush before it can clear a shared host allocator."""
+        if (self.sessions or self.requests or self.resources.active
+                or self.resources.quarantine):
+            raise RuntimeError('cannot reset active or quarantined Sparse resources')
+        self.runtime.reset()
+
+    def close(self):
+        """Drain requests before runtime close; the caller owns host destruction."""
+        if set(self.requests) != set(self.sessions):
+            raise RuntimeError('Sparse request/session registry mismatch at shutdown')
+        for req in tuple(self.requests.values()):
+            self.release(req)
+        if self.resources.active or self.resources.quarantine:
+            raise RuntimeError('cannot close quarantined Sparse resources')
+        self.runtime.close()
 
 
 class SparseDispatchBackend:

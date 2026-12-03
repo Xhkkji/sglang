@@ -72,6 +72,12 @@ class SparseHostLease:
         if count <= 0:
             raise ValueError("positive host page count required")
         indices = self.cache.host_pool_group.alloc(count * 16)
+        if indices is None and hasattr(self.cache, 'evict_host'):
+            # Native host nodes retain their native eviction/lock rules. Never
+            # free an allocator slot by inspecting another owner's page list.
+            available = self.cache.host_pool_group.available_size()
+            self.cache.evict_host(max(0, count * 16 - available))
+            indices = self.cache.host_pool_group.alloc(count * 16)
         if indices is None:
             raise CapacityError("HiCache cannot grant sparse host backing")
         # Keep ownership even if a malformed allocator result fails validation.
