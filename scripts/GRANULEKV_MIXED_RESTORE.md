@@ -90,3 +90,17 @@ v1未先start_writing，v2错误要求原生CPU副本全部逐出；未调整模
 测试每页oracle读取缩小到对应页，保留所有逐页KV比较；优化后独立1K复验通过
 （`experiments/sparse_mixed_oracle_20261203_1k/`）。8K在此前已启动，仍使用旧版
 较慢的全历史oracle读取；生产传输实现未因此改变。
+
+## 独立Sparse装配函数（生产分支尚未调用）
+
+`sparse_factory.attach_to_hicache`复用原生host_pool_group和GPU allocator，创建唯一
+Sparse runtime/store、资源准入、层预取、固定目的地策略与Attention适配。
+模型几何从model_runner获取，摘要/工作区预算受剩余GPU显存上限约束；不复制
+HiCache搬运内核或增加用户开关。调用前拒绝非eager、overlap、mixed chunk、
+抢占、TP/PP>1、不匹配的池布局及已有Dense/Sparse运行时，避免重复占用SSD。
+
+189项CPU回归通过。`experiments/sparse_mixed_factory_20261203_1k/result.json`
+使用此装配函数及共享HiCache池完成Qwen 1K/32 B1/B2和全部生命周期门禁，PASS；
+token/实际选集摘要匹配同步Sparse，647整页写回读回一致。该验收使用模拟SSD。
+原生产factory未调用此函数，生产mix和启动脚本仍未改变；不将函数级装配验收
+宣称为正式服务入口、默认budget32长序列或HTTP关闭验收。

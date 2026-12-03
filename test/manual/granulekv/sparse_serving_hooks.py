@@ -32,17 +32,18 @@ def install():
         shared_host = os.environ.get('GRANULEKV_TEST_SHARED_HOST') == '1'
         host = (self.tree_cache.host_pool_group.anchor_entry.host_pool if shared_host
                 else MHATokenToKVPoolHost(pool, 2, 0, 16, 'layer_first'))
-        runtime = GranuleKVRuntime(pool, host, 16, store_factory=SparseBlockStore)
         config = SparseConfig(budget=32 if os.environ['GRANULEKV_TEST_MODE']=='all_blocks' else 1)
-        admission = SparseAdmissionController(
-            host_page_capacity=host.size//16, gpu_page_capacity=pool.size//16,
-            config=config, query_heads=28, max_query_tokens=1,
-            auxiliary_capacity_bytes=1024**3,
-            summary_bytes_per_page=28*2*4*128*2,
-            workspace_bytes_per_request=128*1024**2 + 28*28*128*2)
-        resources = SparseResourceManager(admission, self.token_to_kv_pool_allocator,
-            self.tree_cache if shared_host else SimpleNamespace(page_size=16, host_pool_group=host),
-            runtime.store, 28, 'qwen-serving-test')
+        if not shared_host:
+            runtime = GranuleKVRuntime(pool, host, 16, store_factory=SparseBlockStore)
+            admission = SparseAdmissionController(
+                host_page_capacity=host.size//16, gpu_page_capacity=pool.size//16,
+                config=config, query_heads=28, max_query_tokens=1,
+                auxiliary_capacity_bytes=1024**3,
+                summary_bytes_per_page=28*2*4*128*2,
+                workspace_bytes_per_request=128*1024**2 + 28*28*128*2)
+            resources = SparseResourceManager(admission, self.token_to_kv_pool_allocator,
+                self.tree_cache if shared_host else SimpleNamespace(page_size=16, host_pool_group=host),
+                runtime.store, 28, 'qwen-serving-test')
         class AllBlocks:
             def select(self, query, summaries, history):
                 end = history + len(query)
@@ -55,8 +56,15 @@ def install():
         mixed = os.environ.get('GRANULEKV_TEST_MIXED') == '1'
         # Fixed alternating layers exercise both destinations in each window.
         placement = FixedLayerPlacement(frozenset(range(0,28,2))) if mixed else None
-        coordinator = SparseEngineCoordinator(self.tree_cache, resources, pool, host, runtime, config,
-                                               selector=selector, prefetch_factory=prefetch_factory, placement=placement)
+        if shared_host:
+            assert mixed and prefetch_factory is not None
+            from sglang.srt.mem_cache.storage.granulekv.sparse_factory import attach_to_hicache
+            coordinator = attach_to_hicache(self.tree_cache, mr, self.server_args,
+                                            config=config, selector=selector)
+            resources, runtime = coordinator.resources, coordinator.runtime
+        else:
+            coordinator = SparseEngineCoordinator(self.tree_cache, resources, pool, host, runtime, config,
+                                                   selector=selector, prefetch_factory=prefetch_factory, placement=placement)
         # Test-only memory pressure: evict clean completed immutable replicas
         # between steps, before any next-step ticket exists. This exercises actual
         # prefetch transport without altering production replacement policy.
@@ -107,7 +115,8 @@ def install():
             coordinator.reset()
             original_reset()
         self.tree_cache.reset = reset_checked
-        mr.attn_backend = SparseDispatchBackend(mr.attn_backend, coordinator)
+        if not shared_host:
+            mr.attn_backend = SparseDispatchBackend(mr.attn_backend, coordinator)
         self.sparse_gate_errors = []
         self.sparse_gate_batches = set()
         self.sparse_gate_native = 0
