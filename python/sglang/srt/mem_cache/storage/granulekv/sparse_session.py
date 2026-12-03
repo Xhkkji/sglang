@@ -36,13 +36,16 @@ def ssd_history_source(ledger, key):
 
 
 class SparseSession:
-    def __init__(self, resources, pool, host_pool, runtime, config, *, selector=None):
+    def __init__(self, resources, pool, host_pool, runtime, config, *, selector=None, prefetch_factory=None):
         if runtime.store is not resources.manager.store:
             raise ValueError('Sparse session and resource lease use different SSD stores')
         admission = resources.manager.admission
         summary_bytes = pool.layer_num * 2 * pool.head_num * pool.head_dim * pool.k_buffer[0].element_size()
+        query_bytes = (pool.layer_num * admission.max_query_tokens * admission.query_heads
+                       * pool.head_dim * pool.k_buffer[0].element_size()
+                       if prefetch_factory is not None else 0)
         if (admission.summary_bytes_per_page < summary_bytes
-                or admission.workspace_bytes_per_request < 128 * 1024**2):
+                or admission.workspace_bytes_per_request < 128 * 1024**2 + query_bytes):
             raise ValueError('Sparse session requires reserved summary and Attention workspace memory')
         if config != admission.config or config.page_size != 16:
             raise ValueError('Sparse policy and admitted page geometry differ')
@@ -62,6 +65,28 @@ class SparseSession:
         self.persisted_pages = 0
         self.records = deque(maxlen=256)
         self.counters = Counter()
+        self.previous_queries = (torch.empty(
+            (pool.layer_num, admission.max_query_tokens, admission.query_heads, pool.head_dim),
+            dtype=pool.k_buffer[0].dtype, device=pool.k_buffer[0].device)
+            if prefetch_factory is not None else None)
+        self.prefetch = (prefetch_factory(self.state, resources.gpu, runtime, resources.keys,
+                                         resources.rid, config, self.executor._event,
+                                         prediction=self._predict_prefetch)
+                         if prefetch_factory is not None else None)
+
+    def _predict_prefetch(self, layer, previous, immutable):
+        if previous is None:
+            return ()
+        if previous.history_tokens // 16 == immutable:
+            self.prefetch.stats['feedback_reuses'] += 1
+            return self.prefetch.predictor.predict(previous, immutable)
+        # Same fallback as old vLLM: new complete pages change candidate and
+        # recent-window membership; score latest envelopes with previous Q.
+        self.prefetch.stats['feedback_rescores'] += 1
+        predicted = self.selector.select(
+            self.previous_queries[layer, :previous.query_tokens],
+            self.summaries[layer, :immutable], self.state.history_tokens)
+        return tuple(p for p in predicted.history if p < immutable)
 
     def _acquire_pages(self, start, end):
         for p in range(start, end):
@@ -125,6 +150,12 @@ class SparseSession:
         self._acquire_pages((self.state.history_tokens+15)//16, (end+15)//16)
         self.state.begin(query_tokens)
         self.phase = Phase.RUNNING
+        try:
+            if self.prefetch is not None:
+                self.prefetch.begin()
+        except BaseException:
+            self.phase = Phase.FAILED
+            raise
 
     def plan_layer(self, layer, query):
         if self.phase is not Phase.RUNNING:
@@ -142,6 +173,8 @@ class SparseSession:
         before = self.state.history_tokens
         count = self.state.query_tokens
         try:
+            if self.prefetch is not None:
+                self.prefetch.before_layer(layer, selection)
             result = self.executor.run_layer(request, layer, selection, keys, query, new_k, new_v,
                                              scale=scale, rid=self.resources.rid)
             end_full = (before + count)//16
@@ -149,6 +182,8 @@ class SparseSession:
                 slot = self.resources.gpu.ledgers[layer].pages[keys[p]].gpu_slot
                 self.summaries[layer, p].copy_(page_envelopes(
                     self.pool.k_buffer[layer][slot*16:slot*16+16])[0])
+            if self.previous_queries is not None:
+                self.previous_queries[layer, :count].copy_(query)
             torch.cuda.current_stream(query.device).synchronize()
             self.summary_lengths[layer] = end_full
             self.records.append(dict(step=result.step, layer=layer, selected=len(selection.attention),
@@ -156,7 +191,11 @@ class SparseSession:
                                      ssd_reads=result.ssd_reads))
             self.counters.update(layer_steps=1, gpu_hits=result.gpu_hits,
                                  cpu_reads=result.cpu_reads, ssd_reads=result.ssd_reads)
+            if self.prefetch is not None:
+                self.prefetch.observe(layer, selection)
             if request.query_tokens is None:
+                if self.prefetch is not None:
+                    self.prefetch.finish_step()
                 self._persist_new_full_pages()
                 self.phase = Phase.READY
             return result
@@ -171,6 +210,8 @@ class SparseSession:
             raise RuntimeError('Sparse failed handoff/I/O needs DMA-safe shutdown, not normal release')
         if self.phase is Phase.RUNNING and not cancelled:
             raise RuntimeError('Sparse step has not completed every layer')
+        if self.prefetch is not None:
+            self.prefetch.drain()
         ledgers = self.resources.gpu.ledgers
         if any(l.tickets or l.reservations for l in ledgers):
             raise RuntimeError('Sparse request still has in-flight work')
@@ -182,5 +223,6 @@ class SparseSession:
                 ledger.discard_cancelled_private(key)
         self.resources.close()
         self.summaries = None
+        self.previous_queries = None
         self.executor.attention = None
         self.phase = Phase.CLOSED

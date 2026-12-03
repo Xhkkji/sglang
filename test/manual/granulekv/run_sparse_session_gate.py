@@ -29,6 +29,7 @@ def main():
     from sglang.srt.mem_cache.storage.granulekv.sparse_resources import SparseResourceManager
     from sglang.srt.mem_cache.storage.granulekv.sparse_residency import Owner
     from sglang.srt.mem_cache.storage.granulekv.sparse_session import SparseSession
+    from sglang.srt.mem_cache.storage.granulekv.sparse_prefetch import LayerWindowPrefetcher
     from sglang.srt.mem_cache.storage.granulekv.sparse_store import SparseBlockStore
 
     torch.manual_seed(73)
@@ -41,7 +42,7 @@ def main():
     manager = SparseResourceManager(SparseAdmissionController(host_page_capacity=host.size//16,
         gpu_page_capacity=496//16, config=config, query_heads=4, max_query_tokens=33,
         auxiliary_capacity_bytes=512*1024**2, summary_bytes_per_page=layers*2*heads*dim*2,
-        workspace_bytes_per_request=128*1024**2),
+        workspace_bytes_per_request=128*1024**2 + layers*33*4*dim*2),
         allocator, SimpleNamespace(page_size=16, host_pool_group=host), runtime.store, layers, 'session-test')
     result = dict(status='FAIL', serving_integration=False, raw_ssd_io=False)
     sessions, references = [], []
@@ -49,7 +50,8 @@ def main():
         for i in range(2):
             res = manager.try_acquire(Owner(f'r{i}', 1), prompt_tokens=127, max_output_tokens=160)
             assert res
-            session = SparseSession(res, pool, host, runtime, config)
+            session = SparseSession(res, pool, host, runtime, config,
+                prefetch_factory=LayerWindowPrefetcher if os.environ.get('GRANULEKV_TEST_PREFETCH')=='1' else None)
             native = MHATokenToKVPool(128, 16, torch.float16, heads, dim, layers, 'cuda', enable_memory_saver=False, kv_cache_layout='nhd')
             ref = torch.randn(layers, 2, 127, heads, dim, dtype=torch.float16)
             for l in range(layers):
@@ -89,6 +91,7 @@ def main():
         assert sum(r['ssd_reads'] for r in records) > 0
         # Complete full pages use SSD despite valid CPU backing; H2D is for tail only.
         assert all(r['cpu_reads'] <= 1 for r in records)
+        prefetch_stats = [dict(s.prefetch.stats) for s in sessions if s.prefetch is not None]
         sessions[0].close()
         sessions[0].close()
         sessions[1].begin(1)
@@ -97,7 +100,8 @@ def main():
         assert not manager.active and not runtime.store.claims
         assert len(runtime.store.free) == runtime.store.capacity
         result.update(status='PASS', layer_steps=len(records), max_abs_error=max(errors),
-                      stats=dict(runtime.stats), cpu_gpu_ssd_reclaimed=True)
+                      stats=dict(runtime.stats), cpu_gpu_ssd_reclaimed=True,
+                      prefetch_stats=prefetch_stats)
     finally:
         runtime.close()
         host.destroy()

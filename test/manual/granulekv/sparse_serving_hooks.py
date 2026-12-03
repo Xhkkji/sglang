@@ -37,7 +37,7 @@ def install():
             config=config, query_heads=28, max_query_tokens=1,
             auxiliary_capacity_bytes=1024**3,
             summary_bytes_per_page=28*2*4*128*2,
-            workspace_bytes_per_request=128*1024**2)
+            workspace_bytes_per_request=128*1024**2 + 28*28*128*2)
         resources = SparseResourceManager(admission, self.token_to_kv_pool_allocator,
             SimpleNamespace(page_size=16, host_pool_group=host), runtime.store, 28, 'qwen-serving-test')
         class AllBlocks:
@@ -46,14 +46,36 @@ def install():
                 return Selection(tuple(range((history+15)//16)),
                                  tuple(range((end+15)//16)), history, len(query))
         selector = AllBlocks() if os.environ['GRANULEKV_TEST_MODE']=='all_blocks' else None
+        from sglang.srt.mem_cache.storage.granulekv.sparse_prefetch import LayerWindowPrefetcher
+        prefetch_factory = LayerWindowPrefetcher if os.environ.get('GRANULEKV_TEST_PREFETCH') == '1' else None
         coordinator = SparseEngineCoordinator(self.tree_cache, resources, pool, host, runtime, config,
-                                               selector=selector)
+                                               selector=selector, prefetch_factory=prefetch_factory)
+        # Test-only memory pressure: evict clean completed immutable replicas
+        # between steps, before any next-step ticket exists. This exercises actual
+        # prefetch transport without altering production replacement policy.
+        if os.environ.get('GRANULEKV_TEST_EVICT_PREDICTIONS') == '1':
+            from sglang.srt.mem_cache.storage.granulekv.sparse_session import SparseSession
+            original_begin = SparseSession.begin
+            def cold_begin(session, count):
+                if session.state.step:
+                    for ledger in session.resources.gpu.ledgers:
+                        assert not ledger.tickets and not ledger.reservations
+                        for page in ledger.pages.values():
+                            if page.valid_tokens == 16 and page.gpu_slot is not None:
+                                assert page.ssd_ready and page.host_ready and not page.dirty
+                                assert not page.pending and not page.readers and not page.reservations
+                                ledger.free.append(page.gpu_slot)
+                                page.gpu_slot, page.gpu_ready = None, False
+                original_begin(session, count)
+            SparseSession.begin = cold_begin
         self.tree_cache.granulekv_sparse = coordinator
         mr.attn_backend = SparseDispatchBackend(mr.attn_backend, coordinator)
         self.sparse_gate_errors = []
         self.sparse_gate_batches = set()
         self.sparse_gate_native = 0
         self.sparse_gate_readback = 0
+        import hashlib
+        self.sparse_gate_selection_digest = hashlib.sha256()
         original_release = coordinator.release
         def release_checked(req):
             session = coordinator.sessions.get(req.rid)
@@ -92,6 +114,8 @@ def install():
                 history = session.state.history_tokens
                 query = q[i:i+1].reshape(1, 28, 128)
                 plan = session.plan_layer(layer.layer_id, query)
+                self.sparse_gate_selection_digest.update(
+                    repr((layer.layer_id, history, plan.selection.attention)).encode())
                 positions = torch.tensor([t for p in plan.selection.attention
                     for t in range(p*16, min(history+1, p*16+16))], device=q.device)
                 indices = session.resources.indices[:history]
@@ -136,7 +160,8 @@ def install():
                     layer_checks=len(self.sparse_gate_errors),
                     max_abs_error=max(self.sparse_gate_errors,default=0),
                     batches=sorted(self.sparse_gate_batches), native_prefill_layers=self.sparse_gate_native,
-                    reclaimed=True, persisted_pages_readback=self.sparse_gate_readback)
+                    reclaimed=True, persisted_pages_readback=self.sparse_gate_readback,
+                    selection_sha256=self.sparse_gate_selection_digest.hexdigest())
         (Path(os.environ['GRANULEKV_TEST_RUN'])/'worker.json').write_text(json.dumps(data,indent=2)+'\n')
         if close:
             c.runtime.close()

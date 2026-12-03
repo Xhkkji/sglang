@@ -16,11 +16,12 @@ from .sparse_session import Phase, SparseSession
 
 
 class SparseEngineCoordinator:
-    def __init__(self, tree_cache, resources, pool, host, runtime, config, *, selector=None):
+    def __init__(self, tree_cache, resources, pool, host, runtime, config, *, selector=None, prefetch_factory=None):
         self.tree = tree_cache
         self.resources = resources
         self.pool, self.host, self.runtime = pool, host, runtime
         self.config, self.selector = config, selector
+        self.prefetch_factory = prefetch_factory
         self.sessions = {}
         self.backends = {}
         self.generation = 0
@@ -76,7 +77,7 @@ class SparseEngineCoordinator:
             self.stats['waits'] += 1
             return False
         session = SparseSession(resource, self.pool, self.host, self.runtime,
-                                self.config, selector=self.selector)
+                                self.config, selector=self.selector, prefetch_factory=self.prefetch_factory)
         self.sessions[req.rid] = session
         self.backends[req.rid] = GranuleKVSparseBackend(session, session.state, session.plan_layer)
         self.stats['admitted'] += 1
@@ -126,6 +127,13 @@ class SparseEngineCoordinator:
         owned = getattr(req, 'granulekv_sparse_owner', None) is self
         session.close(cancelled=True)
         self.stats.update(session.counters)
+        if session.prefetch is not None:
+            for key, value in session.prefetch.stats.items():
+                name = "prefetch_" + key
+                if key.startswith('max_'):
+                    self.stats[name] = max(self.stats[name], value)
+                else:
+                    self.stats[name] += value
         self.stats['released'] += 1
         del self.sessions[req.rid], self.backends[req.rid]
         if owned:

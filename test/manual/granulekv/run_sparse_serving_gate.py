@@ -49,6 +49,8 @@ if __name__ == '__main__':
         (root/'experiments/strata_a40_20261128_071856/inputs.jsonl').read_text().splitlines()
         if len(json.loads(row)['input_ids'])>=tokens)
     result = dict(status='FAIL', real_model=True, raw_ssd_io=REAL,
+                  prefetch=os.environ.get('GRANULEKV_TEST_PREFETCH') == '1',
+                  forced_eviction=os.environ.get('GRANULEKV_TEST_EVICT_PREDICTIONS') == '1',
                   production_mix_enabled=False, input_tokens=tokens, output_tokens=output,
                   mode=os.environ['GRANULEKV_TEST_MODE'], cases=[])
     engine = None
@@ -101,18 +103,26 @@ if __name__ == '__main__':
             engine.collective_rpc('granulekv_sparse_serving_configure')
             result['lifecycle']=extra
         if not NATIVE:
+            if result['prefetch'] and result['forced_eviction']:
+                stats=result['cases'][-1]['report']['stats']
+                assert stats['prefetch_submitted_pages']>0 and stats['prefetch_transferred_hits']>0
+                assert stats['prefetch_transferred_extras']>0 and stats['ssd_reads']>0
             assert result['cases'][-1]['report']['batches']==[1,2]
             engine.collective_rpc('granulekv_sparse_serving_report',close=True)
         if os.environ.get('GRANULEKV_TEST_REFERENCE'):
             reference = json.loads(Path(os.environ['GRANULEKV_TEST_REFERENCE']).read_text())
-            assert reference['status']=='PASS' and reference['mode']=='native'
+            assert reference['status']=='PASS' and reference['mode'] in ('native', 'sparse')
+            if reference['mode']=='sparse':
+                assert not reference.get('prefetch')
             assert reference['input_tokens']==tokens and reference['output_tokens']==output
             for actual, expected in zip(result['cases'], reference['cases']):
                 def outputs(case):
                     values = case['generated']
                     return [row['output_ids'] for row in (values if isinstance(values,list) else [values])]
-                assert outputs(actual)==outputs(expected), 'all-block generation differs from native'
-            result['native_output_ids_equal']=True
+                assert outputs(actual)==outputs(expected), 'generation differs from reference'
+                if reference['mode']=='sparse':
+                    assert actual['report']['selection_sha256']==expected['report']['selection_sha256']
+            result['reference_output_ids_equal']=True
         result['status']='PASS'
     finally:
         if engine is not None:

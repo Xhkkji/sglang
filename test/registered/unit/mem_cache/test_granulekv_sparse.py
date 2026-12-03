@@ -266,7 +266,7 @@ def test_runtime_sparse_read_requires_ssd_lease_and_waits_destination_fences():
     reads = [SparseRead("a", 0, gpu_page=1), SparseRead("b", 0, host_page=2)]
     events = []
     runtime._execute = lambda plan: events.append(("io", plan["region_ids"]))
-    runtime._submit = lambda name, *args: getattr(runtime, "_" + name)(*args)
+    runtime._submit = lambda name, *args, **kwargs: getattr(runtime, "_" + name)(*args)
     with pytest.raises(RuntimeError, match="lease"):
         runtime.read_sparse_async("a", reads, [])
     assert not events
@@ -275,6 +275,11 @@ def test_runtime_sparse_read_requires_ssd_lease_and_waits_destination_fences():
     assert runtime.read_sparse_async("a", reads, [fence])
     assert events == ["fence", ("io", [1, 2])]
     assert runtime.store.entries["a"].pins == runtime.store.entries["b"].pins == 1
+    priorities = []
+    runtime._submit = lambda name, *args, **kwargs: priorities.append(kwargs['priority'])
+    runtime.read_sparse_async("a", reads, [fence], speculative=True)
+    runtime.read_sparse_async("a", reads, [fence])
+    assert priorities == [1, 0]
 
 
 def test_cancelled_dirty_tail_requires_compute_completion_before_discard():

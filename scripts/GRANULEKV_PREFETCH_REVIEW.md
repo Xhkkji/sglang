@@ -50,3 +50,33 @@ Attention或LSE结果合并。历史交接中“CPU/GPU计算结果合并”不�
 resident_predictions、submitted_pages、transferred_hits/extras、实际同步补取量。
 无CPU backing裁剪、无PD分离、无CUDA graph扩展。当前总开关与dense/mix不变；
 动态GPU_CPU正确性验收后才启用生产mix。
+
+## SSD→GPU层级预取实现及短序列验收
+
+`LayerWindowPrefetcher`按window4/lead1提交当前与下一窗口，只在scheduler线程发布
+owner/step/layer/epoch票据。前一步选集候选边界不变时直接复用；新增整页时，
+`SparseSession`以上一步Q与最新摘要重新评分，固定Q缓冲计入准入预算。
+当前层仍独立生成实际选集，预测完成后释放预留再交由同步执行器补取，避免
+预测与实际两份工作集要求两倍容量。预取读为队列priority1，需求读priority0；
+已在设备上执行的I/O不强行中止。未知完成状态保留所有票据/目标。
+
+注入仍只在测试组合入口使用，没有新生产开关，GranuleKV核心无改动。
+常驻命中并不构成预取收益：自然驻留1K案例预测页全部仍在GPU，实际提交预取为0。
+测试另以`GRANULEKV_TEST_EVICT_PREDICTIONS=1`模拟step间干净整页被逐出（只在测试中，
+检查全部DMA/消费已结束，不改变生产LRU），强制覆盖实际预测读与误预测纠错。
+
+验收：xhk sglang-strata-a40 + 既有FlashInfer overlay；170项CPU回归通过，
+包括窗口边界、不重复提交、超限跳过、取消排空、错误Future、跨层陈旧票据整组拒绝、
+代次拒绝、需求/预测优先级。28层合成持续追加通过。
+真实Qwen模拟SSD自然驻留与强制缺页均通过，B1/B2实际选集摘要和生成token与
+同步参考完全一致；部分尾页、chunked Prefill、只生成1 token、运行中取消、排队、
+超限拒绝均通过。自然驻留证据：`experiments/sparse_prefetch_model_20261203_1k/`；
+强制缺页：`experiments/sparse_prefetch_cold_20261203_1k/`。
+
+真实49盘`experiments/sparse_prefetch_real_20261203_1k/case/result.json` PASS：
+1K/32 B1/B2 +上述生命周期，5,404次请求层执行，实际选集及输出同同步参考。
+1,295个预测窗口、69,130个预测读取页，其中56,280页命中实际选集、12,850页多取；
+需求路径另有15,941页SSD同步读取。每请求最多预留8层（当前/下一窗口），全部预测
+窗口在消费检查时完成。此统计仅证明提前完成，不证明GPU kernel时间重叠或加速。
+647个写回整页全部独立CPU读回相同，严格内存检查、DMA关闭、MPS停止均通过。
+仅49的已批准2GiB区间；不切驱动，不触及保护盘。8K/512仍待独立验收。

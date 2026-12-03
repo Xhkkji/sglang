@@ -218,7 +218,7 @@ class GranuleKVRuntime:
             "restore", slots, gpu_indices, host_indices, ready, fence
         ).result(timeout=120)
 
-    def read_sparse_async(self, rid, reads, ready):
+    def read_sparse_async(self, rid, reads, ready, *, speculative=False):
         """Read a layer window into leased sparse CPU/GPU destinations.
 
         The engine owns SSD leases and destination tickets through completion.
@@ -233,7 +233,9 @@ class GranuleKVRuntime:
         descriptors = read_descriptors(
             self.gpu, self.host, reads, slots, self.config["ssd_offset"]
         )
-        return self._submit("sparse_read", descriptors, tuple(ready))
+        # Demand reads keep priority 0; bounded speculation yields to correction.
+        return self._submit("sparse_read", descriptors, tuple(ready),
+                            priority=1 if speculative else 0)
 
     def _sparse_read(self, descriptors, ready):
         for event in ready:

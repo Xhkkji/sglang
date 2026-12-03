@@ -29,7 +29,7 @@ def test_oversized_request_uses_native_error_response_without_worker_failure():
 
 def test_waiting_release_does_not_free_native_prefill_row():
     c = coordinator()
-    session = SimpleNamespace(phase=Phase.RESERVED,close=Mock(),counters=Counter())
+    session = SimpleNamespace(phase=Phase.RESERVED,close=Mock(),counters=Counter(),prefetch=None)
     req = SimpleNamespace(rid='r')
     c.sessions['r'], c.backends['r'] = session, object()
     c.release_waiting(req)
@@ -56,7 +56,7 @@ def test_release_failure_retains_row_owner_and_session():
     c = coordinator()
     c.tree = SimpleNamespace(req_to_token_pool=SimpleNamespace(free=Mock()))
     req = SimpleNamespace(rid='r',granulekv_sparse_owner=c,kv=SimpleNamespace(mark_kv_released=Mock()))
-    session=SimpleNamespace(close=Mock(side_effect=RuntimeError('pending DMA')),counters=Counter())
+    session=SimpleNamespace(close=Mock(side_effect=RuntimeError('pending DMA')),counters=Counter(),prefetch=None)
     c.sessions['r'],c.backends['r']=session,object()
     with pytest.raises(RuntimeError,match='DMA'):
         c.release(req)
