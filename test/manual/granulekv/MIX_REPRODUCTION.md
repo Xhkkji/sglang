@@ -119,3 +119,28 @@ Mix 验收使用 `scripts/bench_granulekv_mix.py --run <新目录> --stage resto
 后续回到原计划：每层真正批量Attention → 冻结正文32K/512 B1/B2 cold/hot
 与容量验收 → 排除oracle的正式性能口径 → Strata策略接入。
 本提交不声称完成这些阶段，不扩大SSD区间，也不新增调度策略。
+
+## 批量 Attention 阶段（2026-12-04）
+
+`sparse_batch.py` 只组织执行，不决定选块或缓存放置。各session先独立选块，
+准备本层历史/新K/V并保留工作集；全部准备好后才登记读取票据，统一调用已有
+`CompactAttention` / FlashInfer paged batch接口。等待同一个完成事件，先解除
+所有请求的读取票据，再分别进行私有尾页D2H、摘要更新和层进度提交。
+这样准备第二个请求时不能淘汰第一个请求的页，同时不会因为过早登记reader
+而阻止共享历史的必要备份。失败时整个批次保留引用，不提交成功状态。
+
+诊断观察点从session的单请求run_layer移到finish_layer，仍对每个请求的实际
+页表做FP32参考及真实SSD回读。正式路径新增attention_batch_calls、
+attention_batch_requests、attention_multi_request_calls计数，区分一次批量调用
+与两次B1。原生策略、Dense、GranuleKV daemon和原生IO内核均未修改。
+
+第一轮证据：`../experiments/mix_batch_real_20261204/`，1K/8K、输出2、
+cold B1/B2与hot B2通过；560次逐层参考、67349页SSD校验；实际批量调用336次，
+其中224次为双请求。正常DMA关闭、退出码0。该结果不作为性能数据。
+
+扩展验收：`../experiments/mix_batch_ragged_real_20261204/`，1K/8K均输出18，
+除cold B1/B2、hot B2外，再对`N-1`与`N+1`输入长度的两个不同尾部请求分别跑
+B1参考及共享历史B2，输出逐token一致。包含尾部跨页及新增完整页写回。
+累计9072次逐层FP32参考、1063841页真实SSD校验；6048次Attention调用中
+3024次为双请求。18个请求全部释放，DMA正常关闭，退出码0；136项CPU单测通过。
+测试含诊断开销，不宣称性能改善或32K验收完成。

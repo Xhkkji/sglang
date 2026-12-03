@@ -8,10 +8,12 @@ def install():
     from sglang.srt.mem_cache.storage.granulekv.sparse_session import SparseSession
     from sglang.srt.mem_cache.storage.granulekv.sparse_io import SparseRead
 
-    original = SparseSession.run_layer
+    original = SparseSession.finish_layer
 
-    def checked(self, request, layer, selection, keys, query, new_k, new_v, *, scale, rid):
-        result = original(self,request,layer,selection,keys,query,new_k,new_v,scale=scale,rid=rid)
+    def checked(self, prepared, output):
+        layer, selection, keys, query = prepared.layer, prepared.selection, prepared.page_keys, prepared.query
+        scale = prepared.scale
+        result = original(self, prepared, output)
         view = result.view
         pool_k,pool_v = self.pool.get_kv_buffer(layer)
         positions = [p*16+i for p in view.physical_pages for i in range(16)]
@@ -51,4 +53,4 @@ def install():
         self.counters['oracle_attention_layers'] += 1
         return result
 
-    SparseSession.run_layer = checked
+    SparseSession.finish_layer = checked

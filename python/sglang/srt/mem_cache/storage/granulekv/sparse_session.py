@@ -191,16 +191,24 @@ class SparseSession:
             self.selector.select(query, self.summaries[layer, :full], self.state.history_tokens),
             self.resources.keys)
 
-    def run_layer(self, request, layer, selection, keys, query, new_k, new_v, *, scale, rid):
+    def prepare_layer(self, request, layer, selection, keys, query, new_k, new_v, *, rid):
         if request is not self.state or self.phase is not Phase.RUNNING:
             raise RuntimeError('Sparse execution does not belong to this live session')
-        before = self.state.history_tokens
-        count = self.state.query_tokens
         try:
             if self.prefetch is not None:
                 self.prefetch.before_layer(layer, selection)
-            result = self.executor.run_layer(request, layer, selection, keys, query, new_k, new_v,
-                                             scale=scale, rid=self.resources.rid)
+            return self.executor.prepare_layer(request, layer, selection, keys, query, new_k, new_v,
+                                               rid=self.resources.rid)
+        except BaseException:
+            self.phase = Phase.FAILED
+            raise
+
+    def finish_layer(self, prepared, output):
+        request, layer = prepared.request, prepared.layer
+        selection, keys, query = prepared.selection, prepared.page_keys, prepared.query
+        before, count = selection.history_tokens, selection.query_tokens
+        try:
+            result = self.executor.finish_layer(prepared, output)
             end_full = (before + count)//16
             for p in range(self.summary_lengths[layer], end_full):
                 slot = self.resources.gpu.ledgers[layer].pages[keys[p]].gpu_slot
@@ -225,6 +233,20 @@ class SparseSession:
             return result
         except BaseException:
             self.phase = Phase.FAILED
+            raise
+
+    def run_layer(self, request, layer, selection, keys, query, new_k, new_v, *, scale, rid):
+        prepared = self.prepare_layer(request, layer, selection, keys, query, new_k, new_v, rid=rid)
+        prepared.scale = scale
+        try:
+            self.executor.begin_attention(prepared)
+            result = self.executor.attention.run(query, self.pool, layer, (prepared.view,), scale=scale)
+            result.completion.synchronize()
+            self.executor.complete_attention(prepared)
+            return self.finish_layer(prepared, result.output)
+        except BaseException:
+            self.phase = Phase.FAILED
+            self.executor.failed = True
             raise
 
     def close(self, *, cancelled=False):

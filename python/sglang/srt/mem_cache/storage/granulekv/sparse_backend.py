@@ -1,4 +1,4 @@
-"""Eager B1 backend prototype; deliberately not registered by the factory.
+"""Per-request eager Sparse contract, composed by the batch dispatcher.
 
 The engine supplies a step and a layer plan. Policy/metadata, pool ownership
 and I/O stay outside the backend. No native req_to_token or out_cache_loc is
@@ -42,7 +42,7 @@ class GranuleKVSparseBackend(AttentionBackend):
     def init_forward_metadata_out_graph(self, forward_batch, in_capture=False):
         raise NotImplementedError("Sparse prototype requires eager metadata initialization")
 
-    def forward(self, q, k, v, layer, forward_batch, save_kv_cache=True, **kwargs):
+    def layer_inputs(self, q, k, v, layer, forward_batch, save_kv_cache=True, **kwargs):
         from sglang.srt.layers.radix_attention import AttentionType
 
         if (self.prepared is None or self.prepared[0] is not forward_batch
@@ -65,6 +65,12 @@ class GranuleKVSparseBackend(AttentionBackend):
         new_k = k.reshape(count, layer.tp_k_head_num, layer.qk_head_dim)
         new_v = v.reshape(count, layer.tp_v_head_num, layer.v_head_dim)
         plan = self.plan_layer(layer.layer_id, query)
+        return plan, query, new_k, new_v
+
+    def forward(self, q, k, v, layer, forward_batch, save_kv_cache=True, **kwargs):
+        plan, query, new_k, new_v = self.layer_inputs(
+            q, k, v, layer, forward_batch, save_kv_cache=save_kv_cache, **kwargs)
+        count = len(query)
         result = self.executor.run_layer(
             self.request, layer.layer_id, plan.selection, plan.page_keys,
             query, new_k, new_v, scale=layer.scaling, rid=self.request.owner.request,

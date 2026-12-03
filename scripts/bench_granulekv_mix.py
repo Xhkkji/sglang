@@ -80,9 +80,15 @@ def worker(args):
                 samples = []
                 for batch in (1,2):
                     control('cold')
+                    previous = control('status')['stats']
                     outputs = engine.generate(input_ids=ids if batch == 1 else [ids,ids],
                         sampling_params=dict(temperature=0,max_new_tokens=args.output,ignore_eos=True))
                     report = control('status')
+                    # One kernel invocation per layer/step, independent of B1/B2.
+                    delta = lambda name: report['stats'].get(name,0)-previous.get(name,0)
+                    assert delta('attention_batch_calls') == args.output*28
+                    assert delta('attention_batch_requests') == args.output*28*batch
+                    assert delta('attention_multi_request_calls') == (args.output*28 if batch==2 else 0)
                     values = outputs if isinstance(outputs,list) else [outputs]
                     assert all(v['meta_info']['completion_tokens'] == args.output for v in values)
                     assert all(v['output_ids'] == values[0]['output_ids'] for v in values)
@@ -103,6 +109,27 @@ def worker(args):
                     assert [v['output_ids'] for v in outputs] == [v['output_ids'] for v in samples[-1]['outputs']]
                     samples.append(dict(batch=2,cache='hot',outputs=outputs,report=report))
                 result['cases'][-1]['restores'] = samples
+                if args.validate:
+                    # Different Q spans/content over the same immutable prefix:
+                    # one suffix ends before the page boundary, the other starts
+                    # a new page. Compare each against its independent B1 run.
+                    prompts = [ids[:-1], ids + [ids[-1]]]
+                    independent = []
+                    for prompt in prompts:
+                        control('cold')
+                        single = engine.generate(input_ids=prompt, sampling_params=dict(
+                            temperature=0,max_new_tokens=args.output,ignore_eos=True))
+                        independent.append(single['output_ids'])
+                        control('status')
+                    control('cold')
+                    before = control('status')['stats']
+                    outputs = engine.generate(input_ids=prompts,sampling_params=dict(
+                        temperature=0,max_new_tokens=args.output,ignore_eos=True))
+                    report = control('status')
+                    assert [o['output_ids'] for o in outputs] == independent
+                    assert report['stats']['attention_multi_request_calls']-before.get('attention_multi_request_calls',0) == args.output*28
+                    result['cases'][-1]['ragged'] = dict(
+                        input_tokens=list(map(len,prompts)),outputs=outputs,reference_ids=independent,report=report)
         result['status'] = 'PASS'
     finally:
         if engine is not None:

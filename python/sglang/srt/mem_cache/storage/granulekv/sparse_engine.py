@@ -297,7 +297,7 @@ class SparseEngineCoordinator:
 
 
 class SparseDispatchBackend:
-    """Native Prefill, request-private synchronous Sparse Decode (B1/B2).
+    """Native Prefill and one paged Attention call per Sparse batch/layer.
 
     Composition forwards the complete native backend interface. No native
     decode metadata is prepared, and no native KV index is read by Sparse.
@@ -329,12 +329,6 @@ class SparseDispatchBackend:
             return self.native.forward(q, k, v, layer, fb, save_kv_cache=save_kv_cache, **kwargs)
         if self.prepared[0] is not fb:
             raise RuntimeError('Sparse decode metadata mismatch')
-        outputs,offset = [],0
-        for backend,local in self.prepared[1]:
-            count = backend.request.query_tokens
-            outputs.append(backend.forward(q[offset:offset+count], k[offset:offset+count], v[offset:offset+count],
-                layer,local,save_kv_cache=save_kv_cache,**kwargs))
-            offset += count
-        if offset != len(q):
-            raise RuntimeError('Sparse query spans differ from model batch')
-        return torch.cat(outputs,dim=0)
+        from .sparse_batch import run_sparse_batch
+        return run_sparse_batch(self.prepared[1], q, k, v, layer,
+                                save_kv_cache=save_kv_cache, **kwargs)

@@ -28,6 +28,26 @@ class LayerExecution:
     ssd_reads: int
 
 
+@dataclass
+class PreparedLayer:
+    request: object
+    step: int
+    layer: int
+    selection: object
+    page_keys: dict
+    query: torch.Tensor
+    view: LayerView
+    reservation: int
+    writes: tuple
+    gpu_hits: int
+    cpu_reads: int
+    ssd_reads: int
+    consumes: tuple = ()
+    consumed: bool = False
+    finished: bool = False
+    scale: float | None = None
+
+
 def acknowledge(ledger, tickets, wait):
     """A timeout/exception does not prove terminal DMA: retain every ticket."""
     tickets = tuple(tickets)
@@ -113,7 +133,7 @@ class SynchronousSparseExecutor:
             acknowledge(ledger, ssd, lambda: future.result(timeout=120))
         return hits, len(cpu), len(ssd)
 
-    def run_layer(self, request, layer, selection, page_keys, query, new_k, new_v, *, scale, rid):
+    def prepare_layer(self, request, layer, selection, page_keys, query, new_k, new_v, *, rid):
         if self.failed or request.cancelled or self.lease.closed:
             raise RuntimeError("sparse executor/request is unavailable")
         if (request.query_tokens != selection.query_tokens
@@ -144,13 +164,38 @@ class SynchronousSparseExecutor:
                 v_pool[target].copy_(new_v[start:start + span.tokens])
             acknowledge(ledger, writes, self._event().synchronize)
             view = LayerView.ready(selection, ledger, page_keys)
-            consumes = ledger.begin_consume(keys)
-            result = self.attention.run(query, self.pool, layer, (view,), scale=scale)
-            acknowledge(ledger, consumes, result.completion.synchronize)
-            # Every appended page gains a CPU backing before GPU slot reuse.
-            # Only valid tokens are copied; an unfilled tail is never persisted.
+            # Keep the reservation while other requests prepare their views.
+            # Consumption starts only after all prefetch/backing work is done.
+            return PreparedLayer(request, request.step, layer, selection, page_keys,
+                                 query, view, reservation, tuple(writes), hits, cpu, ssd)
+        except BaseException:
+            self.failed = True
+            raise
+
+    def begin_attention(self, prepared):
+        if self.failed or prepared.consumes or prepared.finished:
+            raise RuntimeError("invalid prepared Sparse consumption")
+        ledger = self.lease.ledgers[prepared.layer]
+        prepared.consumes = ledger.begin_consume(
+            tuple(prepared.page_keys[p] for p in prepared.selection.attention))
+
+    def complete_attention(self, prepared):
+        if not prepared.consumes or prepared.consumed:
+            raise RuntimeError("invalid Sparse Attention acknowledgement")
+        acknowledge(self.lease.ledgers[prepared.layer], prepared.consumes, lambda: None)
+        prepared.consumed = True
+
+    def finish_layer(self, prepared, output):
+        if self.failed or not prepared.consumed or prepared.finished:
+            raise RuntimeError("Sparse layer has no completed Attention")
+        request, layer = prepared.request, prepared.layer
+        ledger = self.lease.ledgers[layer]
+        try:
+            # All batch consumers must be acknowledged before releasing any
+            # shared working set. New private pages gain CPU backing as before.
+            k_pool, v_pool = self.pool.get_kv_buffer(layer)
             backups = []
-            for write in writes:
+            for write in prepared.writes:
                 ticket = ledger.begin_transfer(write.key, Transfer.D2H)
                 backups.append(ticket)
                 valid = ledger.pages[write.key].valid_tokens
@@ -159,12 +204,25 @@ class SynchronousSparseExecutor:
                 self.host.k_buffer[layer][dst].copy_(k_pool[src], non_blocking=True)
                 self.host.v_buffer[layer][dst].copy_(v_pool[src], non_blocking=True)
             acknowledge(ledger, backups, self._event().synchronize)
-            ledger.release_working_set(reservation)
-            step = request.step
-            request.complete_layer(request.owner, step, layer)
-            return LayerExecution(request.owner, step, layer, view, result.output, hits, cpu, ssd)
+            ledger.release_working_set(prepared.reservation)
+            request.complete_layer(request.owner, prepared.step, layer)
+            prepared.finished = True
+            return LayerExecution(request.owner, prepared.step, layer, prepared.view, output,
+                                  prepared.gpu_hits, prepared.cpu_reads, prepared.ssd_reads)
         except BaseException:
-            # Retain working sets, tickets and backing on unknown GPU/DMA state.
+            self.failed = True
+            raise
+
+    def run_layer(self, request, layer, selection, page_keys, query, new_k, new_v, *, scale, rid):
+        prepared = self.prepare_layer(request, layer, selection, page_keys, query, new_k, new_v, rid=rid)
+        prepared.scale = scale
+        try:
+            self.begin_attention(prepared)
+            result = self.attention.run(query, self.pool, layer, (prepared.view,), scale=scale)
+            result.completion.synchronize()
+            self.complete_attention(prepared)
+            return self.finish_layer(prepared, result.output)
+        except BaseException:
             self.failed = True
             raise
 
