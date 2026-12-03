@@ -47,7 +47,8 @@ class RestoreState:
 
 
 class GranuleKVRuntime:
-    def __init__(self, pool, host_pool, page_size):
+    def __init__(self, pool, host_pool, page_size, *, store_factory=BlockStore):
+        self.store_factory = store_factory
         self.policy = GranuleKVPolicy.from_env()
         self.config = load_config()
         verify_bound_device(self.config)
@@ -108,7 +109,7 @@ class GranuleKVRuntime:
             io.set_allowed_range(self.config["ssd_offset"], self.config["ssd_bytes"])
             self.gpu = Layout(self.pool, self.page_size, io)
             self.host = HostLayout(self.host_pool, self.gpu, io)
-            self.store = BlockStore(self.config["ssd_bytes"] // self.gpu.page_bytes)
+            self.store = self.store_factory(self.config["ssd_bytes"] // self.gpu.page_bytes)
             self.stream = torch.cuda.Stream()
             self.initialized.set_result(None)
             while True:
