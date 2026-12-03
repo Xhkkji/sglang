@@ -1,5 +1,8 @@
 # Sparse 同步执行器检查点（2026-12-02）
 
+后续进展：请求级全层模型与真实49盘1K/8K、B1/B2同步过渡验收已通过，
+见[最新验收记录](GRANULEKV_SPARSE_TRANSITION.md)。下文保留本检查点当时的边界。
+
 本检查点属于原计划的同步 Sparse 阶段，完成**独立执行器及真实 I/O 验证**。
 尚未接入 SGLang serving 的准入、分配、批处理和请求撤回，不能宣称完整阶段 2
 或 GPU_CPU Mix 已完成。生产 `mix` 仍为固定层混合，native / Dense 未修改。

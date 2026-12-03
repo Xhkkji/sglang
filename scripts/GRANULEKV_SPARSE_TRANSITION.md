@@ -78,3 +78,29 @@ c9/cb/cc仍为nvme。唯一可写范围仍为`[4096,2147487744)`。
 首次真实测试在runtime创建之前被GPU空闲检查拦截（导入产生的自有MPS客户端）；
 核对模块引用0、无客户端后正常关闭自有MPS。后续采用Dense同等严格的MPS路径、UID、
 进程与客户端核验；不放行外来进程。真实8K/512仍待下一门禁。
+
+## D2：真实49盘8K/512，B1/B2通过；同步过渡门禁完成
+
+`experiments/sparse_serving_real_20261203_8k/case/result.json`：PASS。
+Qwen2.5-7B-Instruct FP16/page16，8192输入、512输出，分别执行B1和B2；
+测试budget=1用于强制有限驻留，不修改生产默认32。总计3个请求：
+
+- 42,924次请求层执行、28,616次批次层FP32参考检查；atol/rtol均0.002，
+  最大绝对误差0.0147686（组合容差通过，不将该值称为绝对误差阈值）。
+- CPU写回1,494,614,016 bytes；SSD→GPU读取4,533,223,424 bytes。
+  每层选集实际GPU K/V逐字节匹配CPU backing；1,629个已写整页从SSD读回
+  独立CPU槽全部一致，CPU读回字节数与写入相同。
+- 严格busy/idle/页所有权检查启用；3个请求全部正常释放，CPU/GPU/SSD槽归还。
+- 退出码0，`dma-closed.json`确认，私有MPS已停止，libnvm引用回到0。
+  前后驱动记录完全一致：49保持BaM，c9/cb/cc保持nvme，没有驱动切换。
+- 只写已批准的`[4096,2147487744)`；实验文件仅小型JSON/日志，没有KV快照大文件。
+
+本轮A/B/C/D正确性过渡门禁已经完成：请求级原生Prefill交接、真实全层Sparse
+持续Decode、同步补取/新增KV写回、B1/B2与资源回收。启动仍由测试入口显式组合，
+生产`mix`不激活动态Sparse；性能不做结论。保留CPU全量backing、eager单机TP1，
+不支持原生重算式撤回、混合Extend/Decode批次、CUDA graph和PD分离。
+
+接下来返回原计划：基于相同PageKey/owner/generation、逐层选集与完成票据接入
+层级预测预取，再增加GPU/CPU混合目的地与计算结果合并；动态Mix正确性验收后才
+接生产总开关。Strata只复用层级传输/调度接口，不能把Sparse部分选集当作原生
+完整层或完整前缀就绪。此处不继续扩展同步过渡功能，不宣称GPU_CPU Mix或Strata已复现。

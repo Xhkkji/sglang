@@ -1,5 +1,8 @@
 # GranuleKV Sparse 单层 backend 原型验收（2026-12-03）
 
+后续进展：请求级全层模型与真实49盘1K/8K、B1/B2同步过渡验收已通过，
+见[最新验收记录](GRANULEKV_SPARSE_TRANSITION.md)。下文保留本检查点当时的边界。
+
 本检查点只完成独立 backend 接口及模型层回放，不接生产 serving。
 生产 native、Dense 和固定层 mix 保持原样，没有新增启动开关。
 
