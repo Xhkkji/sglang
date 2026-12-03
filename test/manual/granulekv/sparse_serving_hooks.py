@@ -109,12 +109,6 @@ def install():
                 original_begin(session, count)
             SparseSession.begin = cold_begin
         self.tree_cache.granulekv_sparse = coordinator
-        # Exercise upcoming production flush guard without enabling the factory.
-        original_reset = self.tree_cache.reset
-        def reset_checked():
-            coordinator.reset()
-            original_reset()
-        self.tree_cache.reset = reset_checked
         if not shared_host:
             mr.attn_backend = SparseDispatchBackend(mr.attn_backend, coordinator)
         self.sparse_gate_errors = []

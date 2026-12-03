@@ -245,6 +245,7 @@ class UnifiedRadixCache(BasePrefixCache):
         self._storage_attachment: Optional[StorageAttachment] = None
         self.linker: Optional[UnifiedCacheLinkerWrapper] = None
         self.granulekv = None
+        self.granulekv_sparse = None
         self.prefetch_stop_policy = "best_effort"
         self.prefetch_threshold = 256
         self.prefetch_timeout_base = 1.0
@@ -354,6 +355,8 @@ class UnifiedRadixCache(BasePrefixCache):
         self.linker = UnifiedCacheLinkerWrapper(self, cache_linker)
 
     def reset(self) -> None:
+        if self.granulekv_sparse is not None:
+            self.granulekv_sparse.reset()
         if self.granulekv is not None:
             self.granulekv.reset()
         if self.linker is not None:
@@ -514,6 +517,8 @@ class UnifiedRadixCache(BasePrefixCache):
         self.sidecar_pool_specs.append(spec)
 
     def release_host_resources(self) -> None:
+        if self.granulekv_sparse is not None:
+            self.granulekv_sparse.close()
         if self.granulekv is not None:
             self.granulekv.close()
         if self.linker is not None:

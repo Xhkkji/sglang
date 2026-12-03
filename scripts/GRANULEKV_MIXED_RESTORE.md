@@ -104,3 +104,13 @@ HiCache搬运内核或增加用户开关。调用前拒绝非eager、overlap、m
 token/实际选集摘要匹配同步Sparse，647整页写回读回一致。该验收使用模拟SSD。
 原生产factory未调用此函数，生产mix和启动脚本仍未改变；不将函数级装配验收
 宣称为正式服务入口、默认budget32长序列或HTTP关闭验收。
+
+## 原生树可选生命周期委托验收
+
+UnifiedRadixCache只增加默认None的granulekv_sparse及reset/release_host_resources
+可选委托：先完成Sparse守卫/关闭，再清空或销毁原生池。默认native/Dense路径
+仍没有Sparse实例，不改变前缀匹配或分块。生产factory仍未安装Sparse。
+193项CPU回归通过，包含未知DMA阻止原生池回收、关闭顺序检查；真实Qwen测试
+`experiments/sparse_mixed_tree_20261203_1k/`经原生树reset入口完成共享池全生命周期，
+B1/B2 token/选集摘要与同步参考一致。原有native和Dense 1K/32 populate/cold/hot
+回归均PASS（`sparse_mixed_{native,dense}_regression_20261203/`），正常退出。
