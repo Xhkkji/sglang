@@ -1,5 +1,22 @@
 # g202：SGLang / GranuleKV 双链路
 
+## 2026-12-03 最新接线：固定层GPU_CPU Sparse Mix验收完成
+
+Mix正式factory已串接请求级Sparse：原生Prefill → 私有资源交接 →
+逐层选块 → window4/lead1反馈预取 → 同步纠错 → GPU Attention → CPU写回。
+SSD缺页采用固定层CPU/GPU目的地，CPU就绪后H2D；有效CPU副本优先复用。
+CPU不做Attention。生命周期与策略位于storage/granulekv，GranuleKV核心未修改。
+生产开关仍只有native/granulekv及dense/mix。Dense沿用原协调器，native原样；
+Mix使用默认预算32、eager/关闭overlap，启动脚本派生40,048 KV槽以容纳交接峰值。
+仍保留全量CPU backing，不支持PD、TP>1、CUDA graph、mixed Extend/Decode或原生重算撤回。
+
+193项CPU回归、1K默认预算32正常/强制缺页、共享host、native/Dense回归通过；
+HTTP默认32的8K/512双请求及flush重跑、关闭通过（模拟SSD）。真实49盘固定层Mix
+1K默认预算32完整生命周期及8K预算1压力门禁B1/B2均已通过。
+本轮详细证据和历史边界见[固定层Mix验收](GRANULEKV_MIXED_RESTORE.md)。
+以下较早的“生产mix仅固定层恢复”“尚未接入”等段落为历史实现记录，以本节为准。
+
+
 2026-12-02：已独立回移 FlashInfer 上游 #4401，修复极端负 QK 导致 Attention
 错误输出零的问题。总启动入口的 native / Dense / Mix 统一使用私有修复副本，
 保留原 conda 安装；首次使用新机器需按

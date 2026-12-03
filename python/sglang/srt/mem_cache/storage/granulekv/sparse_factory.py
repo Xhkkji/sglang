@@ -1,7 +1,7 @@
 """Sparse composition over native HiCache pools; no production selector here.
 
-The existing factory can activate this only after serving acceptance. Dense
-and Sparse must never create two SSD runtimes for the same deployment.
+The existing dense/mix selector calls this only for Mix. Dense and Sparse
+must never create two SSD runtimes for the same deployment.
 """
 
 import torch

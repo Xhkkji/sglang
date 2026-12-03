@@ -137,7 +137,7 @@ def test_single_switch_preserves_baseline_command():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     native = module.build_command("native")
-    granule = module.build_command("granulekv")
+    granule = module.build_command("granulekv", "dense")
     assert "--enable-hierarchical-cache" in native
     assert "--cache-io-backend" not in native
     assert "--enable-hierarchical-cache" in granule
@@ -148,6 +148,10 @@ def test_single_switch_preserves_baseline_command():
     )
     assert native[-2:] == ["--hicache-mem-layout", "page_first"]
     assert granule[-2:] == ["--hicache-mem-layout", "layer_first"]
+    mix = module.build_command('granulekv', 'mix')
+    assert mix[mix.index('--max-total-tokens')+1]=='40048'
+    assert '--disable-cuda-graph' in mix and '--disable-overlap-schedule' in mix
+    assert '--disable-cuda-graph' not in native and '--disable-cuda-graph' not in granule
 
 
 def test_missing_writable_range_fails_before_hardware(monkeypatch, tmp_path):

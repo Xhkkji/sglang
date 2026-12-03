@@ -20,7 +20,7 @@ BRANCH = "xhk/GranuleKV-sglang-cache-linker"
 BAM_WRAPPER = "/usr/local/sbin/granulekv-bam-g202"
 
 
-def build_command(mode):
+def build_command(mode, policy=None):
     command = [
         str(PYTHON),
         "-m",
@@ -78,6 +78,10 @@ def build_command(mode):
         ]
     else:
         raise ValueError(mode)
+    if mode == 'granulekv' and (policy or 'mix') == 'mix':
+        command[command.index('--max-total-tokens') + 1] = '40048'
+        command += ['--disable-cuda-graph', '--disable-overlap-schedule',
+                    '--attention-backend', 'flashinfer', '--chunked-prefill-size', '1024']
     return command
 
 
@@ -157,7 +161,7 @@ def main():
         + ":"
         + env.get("PATH", ""),
     )
-    command = build_command(args.mode)
+    command = build_command(args.mode, args.policy)
     (run / "command.json").write_text(json.dumps(command, indent=2) + "\n")
     for repo in repos:
         (run / (repo.name + ".patch")).write_bytes(

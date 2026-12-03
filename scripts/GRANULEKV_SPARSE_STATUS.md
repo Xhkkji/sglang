@@ -1,5 +1,16 @@
 # GPU_CPU Sparse 接入状态（更新于 2026-12-03）
 
+## 最新：固定层GPU_CPU Sparse已接入正式mix并通过验收
+
+层窗口预取的1K/8K真实SSD门禁已通过；固定层GPU_CPU的1K真实盘、8K共享池
+模拟SSD和默认预算32的HTTP 8K/512已通过。CPU作为缓存/H2D源，Attention在GPU。
+生产factory的dense/mix互斥装配及launcher参数已验证；真实49盘
+Mix 8K压力门禁B1/B2及正式factory默认32的1K完整生命周期均通过。详见[固定层Mix记录](GRANULEKV_MIXED_RESTORE.md)。
+
+下文均为较早检查点，不能用历史“未实现”判断当前代码。动态CPU容量裁剪、
+Strata带宽调度和性能复现仍未完成，未声称完整原GPU_CPU/Strata复现已经结束。
+
+
 ## 最新：请求级同步 Sparse 的真实模型/SSD 过渡验收通过
 
 2026-12-03：真实Qwen2.5-7B的28层Prefill交接、持续Sparse Decode、同步

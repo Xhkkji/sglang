@@ -29,7 +29,8 @@ def install():
         mr = self.tp_worker.model_runner
         pool = mr.token_to_kv_pool
         assert pool.layer_num == 28 and pool.head_num == 4 and pool.head_dim == 128
-        shared_host = os.environ.get('GRANULEKV_TEST_SHARED_HOST') == '1'
+        production = os.environ.get('GRANULEKV_TEST_PRODUCTION') == '1'
+        shared_host = production or os.environ.get('GRANULEKV_TEST_SHARED_HOST') == '1'
         host = (self.tree_cache.host_pool_group.anchor_entry.host_pool if shared_host
                 else MHATokenToKVPoolHost(pool, 2, 0, 16, 'layer_first'))
         config = SparseConfig(budget=32 if os.environ['GRANULEKV_TEST_MODE']=='all_blocks' else 1)
@@ -59,8 +60,14 @@ def install():
         if shared_host:
             assert mixed and prefetch_factory is not None
             from sglang.srt.mem_cache.storage.granulekv.sparse_factory import attach_to_hicache
-            coordinator = attach_to_hicache(self.tree_cache, mr, self.server_args,
-                                            config=config, selector=selector)
+            if production:
+                coordinator = self.tree_cache.granulekv_sparse
+                assert coordinator is not None and self.tree_cache.granulekv is None
+                assert coordinator.config.budget == 32
+                assert coordinator.config == SparseConfig()
+            else:
+                coordinator = attach_to_hicache(self.tree_cache, mr, self.server_args,
+                                                config=config, selector=selector)
             resources, runtime = coordinator.resources, coordinator.runtime
         else:
             coordinator = SparseEngineCoordinator(self.tree_cache, resources, pool, host, runtime, config,
@@ -202,7 +209,7 @@ def install():
         c.runtime.drain()
         assert not c.sessions and not c.resources.active and not c.runtime.store.claims
         native_host_tokens = 0
-        if os.environ.get('GRANULEKV_TEST_SHARED_HOST') == '1':
+        if os.environ.get('GRANULEKV_TEST_SHARED_HOST') == '1' or os.environ.get('GRANULEKV_TEST_PRODUCTION') == '1':
             from sglang.srt.mem_cache.unified_cache.components import ComponentType
             self.tree_cache.cache_controller.start_writing()
             self.tree_cache.writing_check(write_back=True)
@@ -239,7 +246,7 @@ def install():
         (Path(os.environ['GRANULEKV_TEST_RUN'])/'worker.json').write_text(json.dumps(data,indent=2)+'\n')
         if close:
             c.close()
-            if os.environ.get('GRANULEKV_TEST_SHARED_HOST') != '1':
+            if os.environ.get('GRANULEKV_TEST_SHARED_HOST') != '1' and os.environ.get('GRANULEKV_TEST_PRODUCTION') != '1':
                 c.host.destroy()
         return data
 

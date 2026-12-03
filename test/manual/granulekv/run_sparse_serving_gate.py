@@ -51,13 +51,17 @@ if __name__ == '__main__':
     result = dict(status='FAIL', real_model=True, raw_ssd_io=REAL,
                   mixed=os.environ.get('GRANULEKV_TEST_MIXED') == '1',
                   cold_cpu=os.environ.get('GRANULEKV_TEST_COLD_CPU') == '1',
-                  shared_host=os.environ.get('GRANULEKV_TEST_SHARED_HOST') == '1',
+                  shared_host=os.environ.get('GRANULEKV_TEST_SHARED_HOST') == '1' or os.environ.get('GRANULEKV_TEST_PRODUCTION') == '1',
+                  production=os.environ.get('GRANULEKV_TEST_PRODUCTION') == '1',
                   prefetch=os.environ.get('GRANULEKV_TEST_PREFETCH') == '1',
                   forced_eviction=os.environ.get('GRANULEKV_TEST_EVICT_PREDICTIONS') == '1',
-                  production_mix_enabled=False, input_tokens=tokens, output_tokens=output,
+                  production_mix_enabled=os.environ.get('GRANULEKV_TEST_PRODUCTION') == '1',
+                  input_tokens=tokens, output_tokens=output,
                   mode=os.environ['GRANULEKV_TEST_MODE'], cases=[])
     engine = None
     try:
+        if result['production']:
+            os.environ['SGLANG_GRANULEKV_POLICY'] = 'mix'
         cache_args = (dict(enable_hierarchical_cache=True, hicache_size=8,
                           hicache_mem_layout='layer_first', hicache_io_backend='kernel',
                           hicache_host_memory_mode='cache', hicache_write_policy='write_through')
@@ -65,7 +69,7 @@ if __name__ == '__main__':
         engine = sgl.Engine(model_path=str(root/'models/Qwen2.5-7B-Instruct'),dtype='float16',
             context_length=16384,max_total_tokens=40048,max_running_requests=2,
             page_size=16,mem_fraction_static=.80,random_seed=42,
-            attention_backend='flashinfer',cache_io_backend='native',
+            attention_backend='flashinfer',cache_io_backend='granulekv' if result['production'] else 'native',
             disable_cuda_graph=True,disable_overlap_schedule=True,
             enable_mixed_chunk=False, chunked_prefill_size=1024, **cache_args)
         params = dict(temperature=0,max_new_tokens=output,ignore_eos=True)
@@ -130,7 +134,9 @@ if __name__ == '__main__':
             reference = json.loads(Path(os.environ['GRANULEKV_TEST_REFERENCE']).read_text())
             assert reference['status']=='PASS' and reference['mode'] in ('native', 'sparse')
             if reference['mode']=='sparse':
-                assert not reference.get('prefetch')
+                assert (not reference.get('prefetch') or
+                        (result['production'] and reference.get('production')
+                         and not reference.get('cold_cpu')))
             assert reference['input_tokens']==tokens and reference['output_tokens']==output
             for actual, expected in zip(result['cases'], reference['cases']):
                 def outputs(case):

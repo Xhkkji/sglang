@@ -49,4 +49,11 @@ def attach(ctx, cache):
     ctx.tp_worker.register_hicache_layer_transfer_counter(
         cache.cache_controller.layer_done_counter
     )
-    cache.granulekv = GranuleKVCoordinator(cache)
+    from .policy import GranuleKVPolicy
+
+    if GranuleKVPolicy.from_env().name == "dense":
+        cache.granulekv = GranuleKVCoordinator(cache)
+    else:
+        from .sparse_factory import attach_to_hicache
+
+        attach_to_hicache(cache, ctx.tp_worker.model_runner, args)

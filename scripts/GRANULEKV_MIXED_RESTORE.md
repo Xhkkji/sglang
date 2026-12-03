@@ -1,5 +1,8 @@
 # 固定层 GPU_CPU Sparse 恢复检查点（2026-12-03）
 
+最新结论：正式`granulekv --policy mix`已通过本文件末尾列明的门禁并接入。
+以下按验收阶段记录；阶段中的“未启用”仅描述当时状态。
+
 ## 已实现的边界
 
 沿用原计划的分阶段验收：SSD→GPU层窗口预取的1K及8K门禁已通过，
@@ -123,3 +126,55 @@ FP32参考检查；1,629个写回整页全部独立读回一致，全部Sparse�
 剩余原生host副本按树节点唯一持有量核账。混合SSD目的地和两阶段H2D、误预测
 补取均被强制缺页覆盖。证据属于模拟SSD；真实49盘同规格B1已完成但B2仍在
 运行旧版较慢oracle，未宣称真实8K门禁完成。生产入口仍未启用新Mix。
+
+## 真实49盘8K/512固定层Mix门禁完成
+
+`experiments/sparse_mixed_real_20261203_8k/case/result.json` PASS：B1/B2生成token
+与同步Sparse完全一致，逐层选块SHA256相同。42,924次请求层执行、28,616次
+批次层FP32参考检查；1,629个写回整页全部独立读回一致。10,710批混合提交，
+SSD→GPU 491,873页、SSD→CPU 476,954页；H2D提交/完成均477,961页。
+每请求最多预留8层，误取/漏取经实际Q纠正，不改变选集。退出码0、DMA关闭、
+自有MPS停止、模块引用0，前后驱动相同。仅49的已批准2GiB范围。
+
+本轮使用旧版测试oracle，逐页比较反复复制全历史导致验收近两小时；最终通过，
+未中断I/O，也不将此耗时解释为传输或模型性能。后续脚本已改成只复制比较页，
+检查范围相同；8K共享池模拟测试及正式HTTP验证使用优化后脚本。
+
+## 正式factory/launcher本地验收
+
+factory按既有dense/mix互斥装配：Dense原协调器；Mix安装Sparse专用协调器。
+launcher的Mix派生eager/关闭overlap/FlashInfer/chunk1024/40,048 KV槽；不增加
+用户开关，native/Dense命令原样。Mix预算仍为32，固定偶数层SSD直达GPU、
+奇数层SSD→CPU→H2D；所有有效GPU/CPU副本优先复用。
+
+- 193项CPU回归通过；接线后Dense populate/cold/hot回归PASS，clean_shutdown=true
+  （`sparse_mixed_factory_dense_regression_20261203/`）。
+- 默认32、正式factory、共享host的1K/32 B1/B2与完整生命周期通过：
+  `sparse_mixed_production_20261203_1k/`；强制CPU/GPU缺页+NaN污染通过
+  `sparse_mixed_production_cold_20261203_1k_v2/`，输出和选集摘要与正常驻留相同。
+  首次cold结果被旧参考类型限制拦住，不计PASS；只修正同配置参考准入，
+  没有放宽token、KV或Attention容差。
+- HTTP使用launcher生成的参数，额外只替换测试GPU/端口、注入模拟SSD：
+  `sparse_mixed_http_20261203/` 1K/32和`sparse_mixed_http_20261203_8k_v2/`
+  8K/512双请求、flush后重跑均相同，SIGTERM排空、退出码0、DMA关闭通过。
+  HTTP第一轮8K被测试600秒超时中止，正常关闭；第二轮上限1800秒，通过。
+  退出日志中的uvicorn CancelledError伴随退出码0和关闭凭据，不是I/O失败。
+- 上述结果文件的早期字段production_mix_enabled固定false，是旧测试标签；
+  是否正式入口以production=true / production_factory=true及本节为准。
+  后续测试已将该标签绑定实际入口选择，不修改历史原始证据。
+
+正式factory的真实49盘1K门禁完成：
+`experiments/sparse_mixed_production_real_20261203_1k/case/result.json` PASS，默认预算32，
+B1/B2 token与实际选块摘要匹配正常驻留参考，全部生命周期通过。1,295批混合读取，
+SSD→GPU 173,162页、SSD→CPU 174,806页，H2D提交/完成均189,994页；
+647个整页写回读回一致，资源全部归还。退出码0、DMA关闭、私有MPS停止、
+libnvm引用0，驱动前后相同。正式生产切换的验收门禁完成。
+
+本节为最终状态：生产granulekv --policy mix启用固定层GPU_CPU Sparse；
+前文“factory尚未启用”等是逐阶段历史，均保留便于审计。
+8K真实压力测试预算1，默认32的8K为模拟SSD HTTP验收；不将两者组合虚称为
+默认32真实8K全部验证。默认32真实1K已验证，后续按具体实验扩展。
+
+后续仍缺动态CPU缓存容量/淘汰和Strata调度融合与性能对照；不宣称全部GPU_CPU
+优化或完整Strata论文复现已完成。选择器、目的地策略、传输状态机、scheduler接线
+分别独立，后续调度只能调整提交时机/目的地，不能绕过完成票据与资源归属。
