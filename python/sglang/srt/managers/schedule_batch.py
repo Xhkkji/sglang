@@ -2512,11 +2512,13 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
 
         # Init tensors
         reqs = self.reqs
-        input_ids = [r.get_fill_ids()[len(r.prefix_indices) :] for r in reqs]
+        sparse_restore = all(getattr(r, "granulekv_sparse_owner", None) is not None for r in reqs)
+        prefix_lens = ([r.granulekv_sparse_prefix_len for r in reqs] if sparse_restore
+                       else [len(r.prefix_indices) for r in reqs])
+        input_ids = [r.get_fill_ids()[prefix:] for r, prefix in zip(reqs, prefix_lens)]
         extend_num_tokens = sum(len(ids) for ids in input_ids)
         seq_lens = [r.extend_range.end for r in reqs]
         orig_seq_lens = [max(r.extend_range.end, len(r.origin_input_ids)) for r in reqs]
-        prefix_lens = [len(r.prefix_indices) for r in reqs]
         extend_lens = [r.extend_range.length for r in reqs]
         extend_logprob_start_lens = [
             compute_extend_logprob_start_len(
@@ -2548,9 +2550,18 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
         self.extend_num_tokens = extend_num_tokens
 
         # Allocate memory
-        out_cache_loc, req_pool_indices_tensor, req_pool_indices_cpu = alloc_for_extend(
-            self
-        )
+        if sparse_restore:
+            req_pool_indices_cpu = self.req_to_token_pool.alloc(reqs)
+            if req_pool_indices_cpu is None:
+                raise RuntimeError("Sparse restore lacks an admitted request row")
+            req_pool_indices_tensor = torch.tensor(req_pool_indices_cpu, dtype=torch.int64, device=self.device)
+            out_cache_loc = None
+            for req in reqs:
+                req.kv.kv_committed_len = req.extend_range.end
+                req.kv.kv_allocated_len = req.extend_range.end
+                self.req_to_token_pool.req_to_token[req.kv.req_pool_idx].fill_(-1)
+        else:
+            out_cache_loc, req_pool_indices_tensor, req_pool_indices_cpu = alloc_for_extend(self)
 
         # Set fields
         input_embeds = []

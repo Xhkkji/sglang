@@ -144,6 +144,17 @@ class SparseSession:
             self.phase = Phase.FAILED
             raise
 
+    def restore_prefix(self, record, history_tokens):
+        if self.phase is not Phase.RESERVED or history_tokens % 16:
+            raise RuntimeError('SSD restore requires a fresh page-aligned session')
+        pages = history_tokens//16
+        self.summaries[:, :pages].copy_(record.summaries[:, :pages])
+        torch.cuda.current_stream(self.pool.k_buffer[0].device).synchronize()
+        self.summary_lengths = [pages]*self.pool.layer_num
+        self.persisted_pages = pages
+        self.state.history_tokens = history_tokens
+        self.phase = Phase.READY
+
     def _persist_new_full_pages(self):
         end = self.state.history_tokens // 16
         if end > self.persisted_pages:
@@ -229,6 +240,12 @@ class SparseSession:
             raise RuntimeError('Sparse request still has in-flight work')
         self.runtime.drain()
         self.state.cancel()
+        if getattr(self.resources, 'shared', False):
+            self.resources.close()
+            self.summaries = self.previous_queries = None
+            self.executor.attention = None
+            self.phase = Phase.CLOSED
+            return
         for ledger in ledgers:
             ledger.release_owner(self.state.owner)
             for key in list(ledger.pages):

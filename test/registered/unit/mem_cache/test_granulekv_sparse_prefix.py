@@ -67,3 +67,75 @@ def test_unknown_populate_dma_blocks_cache_recycling():
     with pytest.raises(RuntimeError,match='incomplete'):
         coordinator.reset()
     coordinator.runtime.drain.assert_not_called()
+
+
+def test_shared_ssd_lease_keeps_history_after_one_request_retires():
+    from sglang.srt.mem_cache.storage.granulekv.sparse_store import SparseBlockStore
+
+    store = SparseBlockStore(5)
+    reservation = store.reserve(['h0','h1'])
+    store.commit(reservation,True)
+    store.lookup('catalog',['h0','h1'])
+    assert store.claim_shared('a',['h0','h1'],['a-tail'])
+    assert store.claim_shared('b',['h0','h1'],['b-tail'])
+    assert store.locations('a',['h0','h1']) == store.locations('b',['h0','h1'])
+    store.commit(store.reserve(['a-tail']),True)
+    store.retire_shared('a')
+    assert set(store.entries) == {'h0','h1'}
+    assert all(store.entries[k].pins == 2 for k in ('h0','h1'))
+    assert store.locations('b',['h0','h1']) == list(reservation.values())
+    store.retire_shared('b')
+    assert all(store.entries[k].pins == 1 for k in ('h0','h1'))
+    assert len(store.free) == 3
+
+
+def test_shared_ssd_admission_does_not_evict_pinned_history_on_capacity_failure():
+    from sglang.srt.mem_cache.storage.granulekv.sparse_store import SparseBlockStore
+
+    store = SparseBlockStore(2)
+    store.commit(store.reserve(['history']),True)
+    store.lookup('catalog',['history'])
+    assert not store.claim_shared('a',['history'],['tail0','tail1'])
+    assert store.entries['history'].pins == 1
+    assert not store.claims
+
+
+def test_shared_request_cancel_reclaims_private_tail_only():
+    import torch
+    from sglang.srt.mem_cache.storage.granulekv.sparse_store import SparseBlockStore
+    from sglang.srt.mem_cache.storage.granulekv.sparse_shared import SharedSparseResourceManager
+    from sglang.srt.mem_cache.storage.granulekv.sparse_residency import PageKey,Owner
+
+    class Allocator:
+        page_size = 16
+        def __init__(self):
+            self.free_slots = list(range(16,16*101))
+        def alloc(self,count):
+            result = torch.tensor(self.free_slots[:count])
+            del self.free_slots[:count]
+            return result
+        def free(self,indices):
+            self.free_slots.extend(indices.tolist())
+        def available_size(self):
+            return len(self.free_slots)
+    gpu,host = Allocator(),Allocator()
+    store = SparseBlockStore(10)
+    key = PageKey('model','history')
+    store.commit(store.reserve([key.storage_key]),True)
+    store.lookup('catalog',[key.storage_key])
+    original = SimpleNamespace(admission=SimpleNamespace(requirements=lambda **kw:(3,2)),
+        allocator=gpu,cache=SimpleNamespace(host_pool_group=host),store=store,layers=2,namespace='model')
+    manager = SharedSparseResourceManager(original,None,gpu_pages=8)
+    record = SimpleNamespace(keys=(key,),tokens=16)
+    a = manager.try_acquire(Owner('a',1),prompt_tokens=32,max_output_tokens=16,record=record,history_tokens=16)
+    b = manager.try_acquire(Owner('b',2),prompt_tokens=32,max_output_tokens=16,record=record,history_tokens=16)
+    assert a.keys[0] == b.keys[0] and a.keys[1] != b.keys[1]
+    assert torch.equal(a.indices[:16],b.indices[:16])
+    assert not set(a.private_indices.tolist()) & set(b.private_indices.tolist())
+    a.close()
+    assert b.gpu.ledgers[0].pages[key].owners == {b.owner}
+    assert store.entries[key.storage_key].pins == 2
+    b.close()
+    manager.clear(host=True)
+    assert gpu.available_size() == host.available_size() == 1600
+    assert not manager.active and not manager.host_indices

@@ -3551,6 +3551,11 @@ class Scheduler(
             for req in ready_grammar_requests:
                 self._add_request_to_queue(req)
 
+        sparse = getattr(self.tree_cache, "granulekv_sparse", None)
+        if sparse is not None and sparse.experiment_phase in ("cold", "hot"):
+            self.tree_cache.check_hicache_events()
+            return sparse.prepare_restore_batch(self, running_batch)
+
         if (
             self.enable_hierarchical_cache
             or get_memory().enable_flexkv
@@ -4549,8 +4554,11 @@ class Scheduler(
             and self.disagg_decode_transfer_queue.has_pending_deferred_releases()
         )
         if not self.enable_hisparse and not deferred_pending:
+            sparse = getattr(self.tree_cache, "granulekv_sparse", None)
+            sparse_held = sparse.reserved_gpu_tokens() if sparse is not None else 0
             has_leak, messages = self.invariant_checker._check_all_pools(
                 self.pool_stats_observer.get_pool_stats(),
+                uncached=sparse_held,
             )
             if has_leak:
                 self.invariant_checker._report_leak("pool", "\n".join(messages))
@@ -4954,11 +4962,18 @@ class Scheduler(
                 raise RuntimeError("cold restore requires a committed SSD prefix")
             sparse.preserve_prefix_on_reset = True
             try:
+                if hasattr(sparse.resources, 'clear'):
+                    sparse.resources.clear(host=True)
                 if not self.flush_cache(empty_cache=False):
                     raise RuntimeError("cold boundary failed to clear native KV")
             finally:
                 sparse.preserve_prefix_on_reset = False
             sparse.experiment_phase = "cold"
+        elif action == "hot":
+            if not hasattr(sparse.resources, 'clear'):
+                raise RuntimeError('hot boundary requires a completed restore warmup')
+            sparse.resources.clear(host=False)
+            sparse.experiment_phase = "hot"
         elif action == "verify":
             if sparse.experiment_phase != "cold":
                 raise RuntimeError("readback requires a cleared cold boundary")

@@ -33,13 +33,18 @@ class SparseEngineCoordinator:
         self.preserve_prefix_on_reset = False
 
     def reserved_gpu_tokens(self):
+        if hasattr(self.resources, 'gpu'):
+            return 0 if self.resources.gpu is None else len(self.resources.gpu.indices)
         return sum(len(resource.gpu.indices) for resource in self.resources.active.values())
 
     def check_page_invariants(self):
         allocator = self.resources.allocator
         free = torch.cat((allocator.free_pages, allocator.release_pages))
         assert free.unique().numel() == free.numel(), 'Sparse allocator double free'
-        pages = [resource.gpu.indices[::16]//16 for resource in self.resources.active.values()]
+        if hasattr(self.resources, 'gpu'):
+            pages = [] if self.resources.gpu is None else [self.resources.gpu.indices[::16]//16]
+        else:
+            pages = [resource.gpu.indices[::16]//16 for resource in self.resources.active.values()]
         if pages:
             owned = torch.cat(pages)
             assert owned.unique().numel() == owned.numel(), 'Sparse request leases alias'
@@ -97,7 +102,7 @@ class SparseEngineCoordinator:
         return True
 
     def handoff(self, req):
-        if self.experiment_phase == 'populate':
+        if self.experiment_phase == 'populate' or getattr(req, 'granulekv_sparse_owner', None) is self:
             return
         session = self.sessions[req.rid]
         if session.phase is not Phase.RESERVED or req.inflight_middle_chunks > 0:
@@ -127,6 +132,94 @@ class SparseEngineCoordinator:
         row = self.tree.req_to_token_pool.req_to_token[req.kv.req_pool_idx]
         self.prefix_catalog.populate(req, self.pool, row[:req.kv.kv_committed_len])
         self.stats['populate_requests'] += 1
+
+    def enable_shared(self):
+        if hasattr(self.resources, 'gpu'):
+            return
+        from .sparse_shared import SharedSparseResourceManager
+        admission = self.resources.admission
+        admission.max_query_tokens = 1024
+        admission.workspace_bytes_per_request = (128*1024**2 + self.pool.layer_num*1024*
+            admission.query_heads*self.pool.head_dim*self.pool.k_buffer[0].element_size())
+        self.resources = SharedSparseResourceManager(self.resources, self.prefix_catalog)
+
+    def prepare_restore_batch(self, scheduler, running_batch):
+        """Sparse-only admission before native Prefill, without fabricated KV rows."""
+        from sglang.srt.managers.schedule_batch import ScheduleBatch
+        from sglang.srt.observability.req_time_stats import set_time_batch
+        from sglang.srt.managers.scheduler import _make_abort_req
+
+        def reject(req, message):
+            scheduler.waiting_queue.remove(req)
+            scheduler.ipc_channels.send_to_tokenizer.send_output(_make_abort_req(req,
+                finished_reason=dict(type='abort',status_code=400,message=message)),req)
+            self.stats['rejected'] += 1
+
+        self.enable_shared()
+        available = min(scheduler.max_running_requests-len(running_batch.reqs),
+                        scheduler.req_to_token_pool.available_size())
+        chosen = []
+        for req in list(scheduler.waiting_queue)[:available]:
+            if req.to_finish is not None:
+                reject(req,str(req.to_finish))
+                continue
+            if (req.return_logprob or req.input_embeds is not None or req.positional_embed_overrides is not None
+                    or req.multimodal_inputs is not None or req.beam_group is not None):
+                reject(req,'Sparse restore supports plain text generation without input logprobs/beam')
+                continue
+            req.init_next_round_input()
+            keys = self.prefix_catalog.keys(req.origin_input_ids,extra_key=req.extra_key,cache_salt=req.cache_salt)
+            limit = req._compute_max_prefix_len(len(req.origin_input_ids))//16*16
+            candidates = [r for r in self.prefix_catalog.records.values()
+                          if r.keys[:min(len(r.keys),len(keys))] == keys[:min(len(r.keys),len(keys))]]
+            if not candidates or not keys:
+                reject(req,'formal Sparse restore requires a populated matching SSD prefix')
+                continue
+            record = max(candidates,key=lambda r:min(r.tokens,limit))
+            history = min(record.tokens,limit)
+            tail = len(req.origin_input_ids)-history
+            if tail > self.resources.admission.max_query_tokens:
+                reject(req,'Sparse restore suffix exceeds the supported 1024-token Extend')
+                continue
+            self.generation += 1
+            from .sparse_residency import Owner
+            try:
+                resource = self.resources.try_acquire(Owner(req.rid,self.generation),
+                    prompt_tokens=len(req.origin_input_ids),max_output_tokens=req.sampling_params.max_new_tokens,
+                    record=record,history_tokens=history)
+            except RequestExceedsSparseCapacity as error:
+                reject(req,str(error))
+                continue
+            if resource is None:
+                self.stats['waits'] += 1
+                break
+            # Until window Mix lands, direct SSD restoration is a correctness
+            # gate over the same shared directory, not a separate producer.
+            from .sparse_placement import FixedLayerPlacement
+            session = SparseSession(resource,self.pool,self.host,self.runtime,self.config,
+                selector=self.selector,placement=FixedLayerPlacement(frozenset(range(self.pool.layer_num))))
+            session.restore_prefix(record,history)
+            self.sessions[req.rid],self.requests[req.rid] = session,req
+            self.backends[req.rid] = GranuleKVSparseBackend(session,session.state,session.plan_layer)
+            req.granulekv_sparse_owner = self
+            req.granulekv_sparse_prefix_len = history
+            req.skip_radix_cache_insert = True
+            req.storage_hit_length = history
+            req.set_extend_range(history,len(req.origin_input_ids))
+            session.begin(tail)
+            chosen.append(req)
+            self.stats.update(admitted=1,restores=1,restore_extend_tokens=tail)
+        if not chosen:
+            return None,running_batch
+        for req in chosen:
+            scheduler.waiting_queue.remove(req)
+        set_time_batch(chosen,'set_forward_entry_time')
+        batch = ScheduleBatch.init_new(chosen,scheduler.req_to_token_pool,scheduler.token_to_kv_pool_allocator,
+            self.tree,scheduler.model_config,scheduler.enable_overlap,scheduler.spec_algorithm)
+        batch.contains_last_prefill_chunk = True
+        batch.prepare_for_extend()
+        batch.decoding_reqs = None
+        return batch,running_batch
 
     def prepare_decode(self, batch):
         for req, length in zip(batch.reqs, batch.seq_lens_cpu.tolist()):
@@ -183,6 +276,8 @@ class SparseEngineCoordinator:
                 raise RuntimeError('cannot preserve an incomplete SSD prefix')
             self.runtime.drain()
         else:
+            if hasattr(self.resources, 'clear'):
+                self.resources.clear(host=True)
             if self.prefix_catalog is not None:
                 self.prefix_catalog.reset()
             self.runtime.reset()
@@ -196,6 +291,8 @@ class SparseEngineCoordinator:
         if self.resources.active or self.resources.quarantine:
             raise RuntimeError('cannot close quarantined Sparse resources')
         self.runtime.close()
+        if hasattr(self.resources, 'clear'):
+            self.resources.clear(host=True)
 
 
 class SparseDispatchBackend:
@@ -213,7 +310,8 @@ class SparseDispatchBackend:
 
     def init_forward_metadata(self, fb):
         self.prepared = None
-        if not fb.forward_mode.is_decode():
+        sparse = all(rid in self.coordinator.backends for rid in fb.rids)
+        if not sparse:
             return self.native.init_forward_metadata(fb)
         if fb.batch_size != len(fb.rids) or fb.out_cache_loc is not None:
             raise RuntimeError('Sparse decode has native write locations or invalid request IDs')
@@ -226,12 +324,16 @@ class SparseDispatchBackend:
         self.prepared = fb, prepared
 
     def forward(self, q, k, v, layer, fb, save_kv_cache=True, **kwargs):
-        if not fb.forward_mode.is_decode():
+        if self.prepared is None:
             return self.native.forward(q, k, v, layer, fb, save_kv_cache=save_kv_cache, **kwargs)
-        if self.prepared is None or self.prepared[0] is not fb or len(q) != fb.batch_size:
+        if self.prepared[0] is not fb:
             raise RuntimeError('Sparse decode metadata mismatch')
-        return torch.cat([
-            backend.forward(q[i:i+1], k[i:i+1], v[i:i+1], layer, local,
-                            save_kv_cache=save_kv_cache, **kwargs)
-            for i, (backend, local) in enumerate(self.prepared[1])
-        ], dim=0)
+        outputs,offset = [],0
+        for backend,local in self.prepared[1]:
+            count = backend.request.query_tokens
+            outputs.append(backend.forward(q[offset:offset+count], k[offset:offset+count], v[offset:offset+count],
+                layer,local,save_kv_cache=save_kv_cache,**kwargs))
+            offset += count
+        if offset != len(q):
+            raise RuntimeError('Sparse query spans differ from model batch')
+        return torch.cat(outputs,dim=0)

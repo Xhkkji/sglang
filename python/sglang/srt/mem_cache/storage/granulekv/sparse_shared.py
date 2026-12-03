@@ -1,0 +1,129 @@
+"""Shared immutable layer residency; only request tails own private backing.
+
+The native allocator leases the physical cross-layer pool once. Logical maps
+and consumer events remain in the existing LayerResidency state machine.
+"""
+from dataclasses import dataclass
+import json
+
+import torch
+
+from .sparse_request import SparsePoolLease
+from .sparse_residency import CapacityError, PageKey
+from .sparse_admission import RequestExceedsSparseCapacity
+
+
+@dataclass
+class SharedResources:
+    manager: object
+    owner: object
+    rid: str
+    gpu: object
+    indices: object
+    keys: dict
+    max_tokens: int
+    private_indices: object
+    shared: bool = True
+    closed: bool = False
+
+    def close(self):
+        if self.closed:
+            return
+        self.manager.retire(self)
+        self.closed = True
+
+
+class SharedSparseResourceManager:
+    def __init__(self, original, catalog, gpu_pages=2135):
+        self.admission = original.admission
+        self.allocator, self.cache, self.store = original.allocator, original.cache, original.store
+        self.layers, self.namespace = original.layers, original.namespace
+        self.catalog, self.gpu_pages = catalog, gpu_pages
+        self.active, self.quarantine = {}, []
+        self.host_indices = {}
+        self.gpu = None
+
+    def ensure_pool(self):
+        if self.gpu is None:
+            self.gpu = SparsePoolLease(self.allocator, self.gpu_pages, self.layers)
+
+    def try_acquire(self, owner, *, prompt_tokens, max_output_tokens, record, history_tokens):
+        pages, working = self.admission.requirements(prompt_tokens=prompt_tokens,max_output_tokens=max_output_tokens)
+        if working * (len(self.active)+1) > self.gpu_pages:
+            return None
+        if history_tokens % 16 or not 0 <= history_tokens <= record.tokens:
+            raise ValueError('restore history must be complete immutable pages')
+        n = history_tokens//16
+        if pages-n <= 0:
+            raise ValueError('restore must reserve a private recompute/output tail')
+        shared = record.keys[:n]
+        rid = json.dumps(['shared-sparse',owner.request,owner.generation])
+        keys = dict(enumerate(shared))
+        keys.update((p,PageKey(self.namespace,json.dumps([rid,p]),owner)) for p in range(n,pages))
+        if pages-n+len(shared) > self.store.capacity:
+            raise RequestExceedsSparseCapacity('restore exceeds approved SSD capacity')
+        if not self.store.claim_shared(rid,[k.storage_key for k in shared],
+                                       [keys[p].storage_key for p in range(n,pages)]):
+            return None
+        private = None
+        try:
+            self.ensure_pool()
+            missing = [key for key in shared if key not in self.host_indices]
+            required = (len(missing)+pages-n)*16
+            if required > self.cache.host_pool_group.available_size():
+                raise CapacityError('shared host pool lacks free backing')
+            for key in missing:
+                indices = self.cache.host_pool_group.alloc(16)
+                self.host_indices[key] = indices
+            private = self.cache.host_pool_group.alloc((pages-n)*16)
+            indices = torch.cat([self.host_indices[k] for k in shared]+[private])
+            for p,key in enumerate(shared):
+                for ledger in self.gpu.ledgers:
+                    if key not in ledger.pages:
+                        ledger.acquire(key,owner,int(indices[p*16])//16,ssd_ready=True)
+                    else:
+                        ledger.acquire(key,owner,int(indices[p*16])//16)
+            resource = SharedResources(self,owner,rid,self.gpu,indices,keys,
+                                       prompt_tokens+max_output_tokens,private)
+            self.active[owner.request] = resource
+            return resource
+        except CapacityError:
+            self.store.retire_shared(rid)
+            if private is not None:
+                self.cache.host_pool_group.free(private)
+            return None
+        except BaseException:
+            self.quarantine.append((owner,rid,private))
+            raise
+
+    def retire(self, resource):
+        for ledger in self.gpu.ledgers:
+            own = [key for key in resource.keys.values() if key in ledger.pages]
+            if any(ledger.pages[k].pending or ledger.pages[k].readers or ledger.pages[k].reservations for k in own):
+                raise RuntimeError('request release has pending shared/private use')
+            ledger.release_owner(resource.owner)
+            for key in own:
+                if key.private_owner == resource.owner:
+                    ledger.discard_cancelled_private(key)
+        self.store.retire_shared(resource.rid)
+        self.cache.host_pool_group.free(resource.private_indices)
+        del self.active[resource.owner.request]
+
+    def clear(self, *, host):
+        if self.active or self.quarantine:
+            raise RuntimeError('cannot clear live shared resources')
+        if self.gpu is None:
+            return
+        for ledger in self.gpu.ledgers:
+            if ledger.tickets or ledger.reservations or any(p.owners or p.dirty for p in ledger.pages.values()):
+                raise RuntimeError('cannot evict in-flight shared history')
+            for page in ledger.pages.values():
+                page.gpu_slot = None
+                page.gpu_ready = False
+            ledger.free = list(self.gpu.pages)
+        if host:
+            self.gpu.close(quiescent=True)
+            self.gpu = None
+            for indices in self.host_indices.values():
+                self.cache.host_pool_group.free(indices)
+            self.host_indices.clear()

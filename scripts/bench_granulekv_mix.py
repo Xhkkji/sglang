@@ -19,6 +19,9 @@ PYTHON = ROOT.parent / 'miniconda3/envs/sglang-strata-a40/bin/python'
 CONFIG = ROOT / 'experiments/ssd49_range_audit_20261201/granulekv-local.reviewed.json'
 IDENTITY = dict(bdf='0000:49:00.0', serial='PHAO235601Q31P9EGN', ssd_offset=4096, ssd_bytes=2147483648)
 
+if os.environ.get('GRANULEKV_SHARED_ORACLE') == '1':
+    runpy.run_path(str(REPO/'test/manual/granulekv/sparse_shared_validation.py'))['install']()
+
 
 def worker(args):
     import sglang as sgl
@@ -73,6 +76,23 @@ def worker(args):
             assert verified['gpu_free'] == cold['gpu_free']
             assert verified['host_free'] == cold['host_free']
             result['cases'].append(dict(tokens=count,populated=populated,cold=cold,verified=verified))
+            if args.stage == 'restore':
+                samples = []
+                for batch in (1,2):
+                    control('cold')
+                    outputs = engine.generate(input_ids=ids if batch == 1 else [ids,ids],
+                        sampling_params=dict(temperature=0,max_new_tokens=args.output,ignore_eos=True))
+                    report = control('status')
+                    values = outputs if isinstance(outputs,list) else [outputs]
+                    assert all(v['meta_info']['completion_tokens'] == args.output for v in values)
+                    assert all(v['output_ids'] == values[0]['output_ids'] for v in values)
+                    assert report['io']['gpu_read_bytes'] > verified['io']['gpu_read_bytes']
+                    if args.validate:
+                        assert report['stats'].get('oracle_attention_layers',0) > 0
+                        assert report['stats'].get('oracle_ssd_pages',0) > 0
+                    samples.append(dict(batch=batch,outputs=outputs,report=report))
+                assert samples[0]['outputs']['output_ids'] == samples[1]['outputs'][0]['output_ids']
+                result['cases'][-1]['restores'] = samples
         result['status'] = 'PASS'
     finally:
         if engine is not None:
@@ -84,8 +104,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--run', type=Path, required=True)
     parser.add_argument('--gpu', default='GPU-c71993c2-1a63-2462-2d0c-33c8bf79108c')
-    parser.add_argument('--stage', choices=['populate'], default='populate')
+    parser.add_argument('--stage', choices=['populate','restore'], default='populate')
     parser.add_argument('--tokens', type=int, nargs='+', default=[1024,8192])
+    parser.add_argument('--output',type=int,default=18)
+    parser.add_argument('--validate',action='store_true')
     parser.add_argument('--worker', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
     args.run = args.run.resolve()
@@ -120,6 +142,10 @@ def main():
         SGLANG_UNIFIED_RADIX_TREE_CORE_BACKEND='python', SGLANG_BUILD_RUST_EXTS='none',
         HF_HUB_OFFLINE='1',TRANSFORMERS_OFFLINE='1')
     env['PYTHONPATH'] = str(REPO/'python')+':'+str(ROOT/'GranuleKV/gids_module')
+    if args.validate:
+        env['GRANULEKV_SHARED_ORACLE'] = '1'
+    env.update(SGLANG_ENABLE_STRICT_MEM_CHECK_DURING_BUSY='1',
+               SGLANG_ENABLE_STRICT_MEM_CHECK_DURING_IDLE='1',SGLANG_CHECK_KV_PAGE_INVARIANTS='1')
     dependency = runpy.run_path(str(REPO/'scripts/dependencies/flashinfer-4401/runtime.py'))['configure'](env)
     toolkit = PYTHON.parent.parent/'lib/python3.11/site-packages/nvidia/cu13'
     env.update(CUDA_HOME=str(toolkit),CC='/usr/bin/gcc-13',CXX='/usr/bin/g++-13',NVCC_CCBIN='/usr/bin/g++-13',
@@ -132,7 +158,8 @@ def main():
     try:
         with (args.run/'console.log').open('x') as log:
             completed = subprocess.run([str(PYTHON),str(Path(__file__).resolve()),'--worker',
-                '--run',str(args.run),'--stage',args.stage,'--tokens',*map(str,args.tokens)],
+                '--run',str(args.run),'--stage',args.stage,'--tokens',*map(str,args.tokens),
+                '--output',str(args.output),*(['--validate'] if args.validate else [])],
                 cwd=REPO,env=env,stdout=log,stderr=subprocess.STDOUT)
         (args.run/'exit.json').write_text(json.dumps(dict(exit_code=completed.returncode))+'\n')
     finally:

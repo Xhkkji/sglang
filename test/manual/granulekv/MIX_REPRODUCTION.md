@@ -32,3 +32,16 @@ Sparse 预留为 0，逐层读回通过，DMA 关闭、MPS 停止，49 保持 Ba
 5. 计时排除 populate/warmup/oracle，包含必要写回排空；保留 Strata 策略接口。
 
 128K 不在本轮；不扩大 SSD 范围、不整体升级 SGLang、不改原生基线策略。
+
+## 已验证：共享前缀恢复与尾部 Extend
+
+`--stage restore --tokens 1024 8192 --output 2 --validate` 的真实证据在
+`../experiments/mix_shared_restore_real_20261203_v3/`：B1/B2 共336次层级
+FP32因果Attention参考、40437页独立真实SSD读取与实际GPU历史字节比较通过。
+各输入B1/B2输出一致；正式恢复每请求只重算16-token尾部，不完整Prefill。
+历史SSD/CPU身份及逐层GPU副本共享，私有尾部隔离；GPU池2135页，空闲仍
+保留时计入原生总量守恒检查，未禁用泄漏检查。1K/18 B1/B2也已通过v2。
+正常退出DMA关闭、自有MPS停止、49保持BaM。共享引用取消/回收另有CPU测试。
+
+此阶段先用真实SSD→GPU纠错验证共享目录；窗口CPU补集和批量Attention仍未
+接入，因此不是完整Mix性能验收，不得把本轮计时作为性能。

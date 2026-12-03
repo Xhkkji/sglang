@@ -13,6 +13,28 @@ class SparseBlockStore(BlockStore):
         self.claims = {}
         self.claimed_keys = {}
 
+    def claim_shared(self, rid, shared, private):
+        """Pin committed immutable pages and reserve only private growth."""
+        shared, private = tuple(shared), tuple(private)
+        with self.lock:
+            if any(k not in self.entries or not self.entries[k].valid for k in shared):
+                raise RuntimeError('shared prefix is not committed')
+            if not self.claim(rid, private):
+                return False
+            for key in shared:
+                self.entries[key].pins += 1
+                self.leases[rid][key] = self.entries[key].slot
+            return True
+
+    def retire_shared(self, rid):
+        with self.lock:
+            private = self.claims[rid]
+            shared = [key for key in self.leases[rid] if key not in private]
+            for key in shared:
+                self.entries[key].pins -= 1
+                del self.leases[rid][key]
+            self.retire(rid, quiescent=True)
+
     def claim(self, rid, keys):
         keys = tuple(keys)
         if not keys or len(set(keys)) != len(keys):
