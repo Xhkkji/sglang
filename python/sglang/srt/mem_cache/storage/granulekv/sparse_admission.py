@@ -21,13 +21,22 @@ class SparseAdmission:
     generation: int
     host_pages: int
     gpu_pages: int
+    auxiliary_bytes: int = 0
 
 
 class SparseAdmissionController:
     def __init__(self, *, host_page_capacity: int, gpu_page_capacity: int,
-                 config: SparseConfig, query_heads: int, max_query_tokens: int):
+                 config: SparseConfig, query_heads: int, max_query_tokens: int,
+                 auxiliary_capacity_bytes: int = 0, summary_bytes_per_page: int = 0,
+                 workspace_bytes_per_request: int = 0):
         if min(host_page_capacity, gpu_page_capacity, query_heads, max_query_tokens) <= 0:
             raise ValueError("Sparse admission capacities and geometry must be positive")
+        if min(auxiliary_capacity_bytes, summary_bytes_per_page, workspace_bytes_per_request) < 0:
+            raise ValueError("Sparse auxiliary memory bounds must be nonnegative")
+        self.auxiliary_capacity = auxiliary_capacity_bytes
+        self.summary_bytes_per_page = summary_bytes_per_page
+        self.workspace_bytes_per_request = workspace_bytes_per_request
+        self.auxiliary_reserved = 0
         self.host_capacity = host_page_capacity
         self.gpu_capacity = gpu_page_capacity
         self.config = config
@@ -51,7 +60,12 @@ class SparseAdmissionController:
                 f"request requires host/gpu pages {host_pages}/{gpu_pages}; "
                 f"per-request capacity is {self.host_capacity}/{self.gpu_capacity}"
             )
+        if self.auxiliary_bytes(host_pages) > self.auxiliary_capacity:
+            raise RequestExceedsSparseCapacity("request exceeds Sparse summary/workspace capacity")
         return host_pages, gpu_pages
+
+    def auxiliary_bytes(self, pages):
+        return pages * self.summary_bytes_per_page + self.workspace_bytes_per_request
 
     def try_admit(self, request_id: str, generation: int, *, prompt_tokens: int,
                   max_output_tokens: int) -> SparseAdmission | None:
@@ -66,10 +80,13 @@ class SparseAdmissionController:
             prompt_tokens=prompt_tokens, max_output_tokens=max_output_tokens
         )
         if (self.host_reserved + host_pages > self.host_capacity
-                or self.gpu_reserved + gpu_pages > self.gpu_capacity):
+                or self.gpu_reserved + gpu_pages > self.gpu_capacity
+                or self.auxiliary_reserved + self.auxiliary_bytes(host_pages) > self.auxiliary_capacity):
             return None
-        reservation = SparseAdmission(request_id, generation, host_pages, gpu_pages)
+        reservation = SparseAdmission(request_id, generation, host_pages, gpu_pages,
+                                      self.auxiliary_bytes(host_pages))
         self.active[request_id] = reservation
+        self.auxiliary_reserved += reservation.auxiliary_bytes
         self.host_reserved += host_pages
         self.gpu_reserved += gpu_pages
         return reservation
@@ -79,6 +96,7 @@ class SparseAdmissionController:
         if reservation is None or reservation.generation != generation:
             raise RuntimeError("release has no matching live Sparse generation")
         del self.active[request_id]
+        self.auxiliary_reserved -= reservation.auxiliary_bytes
         self.host_reserved -= reservation.host_pages
         self.gpu_reserved -= reservation.gpu_pages
         return reservation

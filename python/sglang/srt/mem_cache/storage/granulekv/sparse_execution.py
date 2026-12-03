@@ -42,7 +42,7 @@ def acknowledge(ledger, tickets, wait):
 
 
 class SynchronousSparseExecutor:
-    def __init__(self, pool, host_pool, lease, runtime=None):
+    def __init__(self, pool, host_pool, lease, runtime=None, *, source_policy=None):
         from sglang.srt.mem_cache.l2_transfer import L2TransferEngine
 
         if (host_pool.layout != 'layer_first' or host_pool.page_size != 16
@@ -53,6 +53,7 @@ class SynchronousSparseExecutor:
         self.pool, self.host, self.lease, self.runtime = pool, host_pool, lease, runtime
         self.attention = CompactAttention(pool.k_buffer[0].device)
         self.transport = L2TransferEngine('kernel')
+        self.source_policy = source_policy
         self.failed = False
 
     def _event(self):
@@ -65,7 +66,8 @@ class SynchronousSparseExecutor:
 
         cpu, ssd, hits = [], [], 0
         # Validate every source before mutating readiness.
-        sources = [(key, ledger.source(key)) for key in keys]
+        sources = [(key, self.source_policy(ledger, key) if self.source_policy
+                    else ledger.source(key)) for key in keys]
         if any(source not in ('gpu', 'cpu', 'ssd') for _, source in sources):
             raise RuntimeError("historical Sparse page has no completed backing")
         if any(source == 'ssd' for _, source in sources) and self.runtime is None:

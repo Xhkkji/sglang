@@ -23,6 +23,7 @@ class SparseResources:
     host: SparseHostLease
     indices: object
     keys: dict
+    max_tokens: int
     closed: bool = False
 
     def close(self):
@@ -88,7 +89,8 @@ class SparseResourceManager:
             # Unknown allocator errors must retain backing for diagnosis.
             self.quarantine.append((owner, rid, gpu, host))
             raise
-        resource = SparseResources(self, owner, rid, gpu, host, indices, keys)
+        resource = SparseResources(self, owner, rid, gpu, host, indices, keys,
+                                   prompt_tokens + max_output_tokens)
         self.active[owner.request] = resource
         self.last_generation[owner.request] = owner.generation
         return resource

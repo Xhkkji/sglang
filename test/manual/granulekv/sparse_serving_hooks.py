@@ -1,0 +1,125 @@
+"""Test-only composition of real scheduler/model hooks and simulated SSD."""
+import json
+import os
+from pathlib import Path
+from types import SimpleNamespace
+
+import torch
+
+
+def install():
+    from mock_io import install_mock
+    install_mock()
+    from sglang.srt.managers.scheduler import Scheduler
+    original = Scheduler.__init__
+
+    def initialize(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        from sglang.srt.mem_cache.pool_host.mha import MHATokenToKVPoolHost
+        from sglang.srt.mem_cache.storage.granulekv.runtime import GranuleKVRuntime
+        from sglang.srt.mem_cache.storage.granulekv.sparse_admission import SparseAdmissionController
+        from sglang.srt.mem_cache.storage.granulekv.sparse_engine import SparseEngineCoordinator, SparseDispatchBackend
+        from sglang.srt.mem_cache.storage.granulekv.sparse_policy import SparseConfig, Selection
+        from sglang.srt.mem_cache.storage.granulekv.sparse_resources import SparseResourceManager
+        from sglang.srt.mem_cache.storage.granulekv.sparse_store import SparseBlockStore
+        assert not self.enable_overlap and not self.is_mixed_chunk
+        assert self.spec_algorithm.is_none() and not self.enable_priority_preemption
+        assert self.ps.pp_size == 1 and self.ps.tp_size == 1
+        mr = self.tp_worker.model_runner
+        pool = mr.token_to_kv_pool
+        assert pool.layer_num == 28 and pool.head_num == 4 and pool.head_dim == 128
+        host = MHATokenToKVPoolHost(pool, 2, 0, 16, 'layer_first')
+        runtime = GranuleKVRuntime(pool, host, 16, store_factory=SparseBlockStore)
+        config = SparseConfig(budget=32 if os.environ['GRANULEKV_TEST_MODE']=='all_blocks' else 1)
+        admission = SparseAdmissionController(
+            host_page_capacity=host.size//16, gpu_page_capacity=pool.size//16,
+            config=config, query_heads=28, max_query_tokens=1,
+            auxiliary_capacity_bytes=1024**3,
+            summary_bytes_per_page=28*2*4*128*2,
+            workspace_bytes_per_request=128*1024**2)
+        resources = SparseResourceManager(admission, self.token_to_kv_pool_allocator,
+            SimpleNamespace(page_size=16, host_pool_group=host), runtime.store, 28, 'qwen-serving-test')
+        class AllBlocks:
+            def select(self, query, summaries, history):
+                end = history + len(query)
+                return Selection(tuple(range((history+15)//16)),
+                                 tuple(range((end+15)//16)), history, len(query))
+        selector = AllBlocks() if os.environ['GRANULEKV_TEST_MODE']=='all_blocks' else None
+        coordinator = SparseEngineCoordinator(self.tree_cache, resources, pool, host, runtime, config,
+                                               selector=selector)
+        self.tree_cache.granulekv_sparse = coordinator
+        mr.attn_backend = SparseDispatchBackend(mr.attn_backend, coordinator)
+        self.sparse_gate_errors = []
+        self.sparse_gate_batches = set()
+        self.sparse_gate_native = 0
+        original_process = self.process_batch_result
+        def process(batch, result):
+            original_process(batch, result)
+            from sglang.srt.managers.io_struct import AbortReq
+            for req in batch.reqs:
+                if req.rid.startswith('gate-abort-') and len(req.output_ids) >= 4 and not req.finished():
+                    self.abort_request(AbortReq(rid=req.rid))
+        self.process_batch_result = process
+        # Verify actual outputs before they flow into o_proj and later layers.
+        original_forward = mr.attn_backend.forward
+        def checked(q, k, v, layer, fb, save_kv_cache=True, **kw):
+            if not fb.forward_mode.is_decode():
+                self.sparse_gate_native += 1
+                return original_forward(q, k, v, layer, fb, save_kv_cache=save_kv_cache, **kw)
+            self.sparse_gate_batches.add(fb.batch_size)
+            references = []
+            for i, rid in enumerate(fb.rids):
+                session = coordinator.sessions[rid]
+                history = session.state.history_tokens
+                query = q[i:i+1].reshape(1, 28, 128)
+                plan = session.plan_layer(layer.layer_id, query)
+                positions = torch.tensor([t for p in plan.selection.attention
+                    for t in range(p*16, min(history+1, p*16+16))], device=q.device)
+                indices = session.resources.indices[:history]
+                old_k = host.k_buffer[layer.layer_id][indices].to(q.device)
+                old_v = host.v_buffer[layer.layer_id][indices].to(q.device)
+                all_k = torch.cat((old_k, k[i:i+1].reshape(1,4,128)))
+                all_v = torch.cat((old_v, v[i:i+1].reshape(1,4,128)))
+                keys = all_k[positions].float().repeat_interleave(7,1)
+                values = all_v[positions].float().repeat_interleave(7,1)
+                scores = torch.einsum('qhd,khd->hqk', query.float(), keys)*layer.scaling
+                references.append(torch.einsum('hqk,khd->qhd', scores.softmax(-1),values).reshape(1,-1))
+                row = self.req_to_token_pool.req_to_token[fb.req_pool_indices[i]]
+                assert bool((row == -1).all()), 'Sparse touched native history row'
+            out = original_forward(q, k, v, layer, fb, save_kv_cache=save_kv_cache, **kw)
+            reference = torch.cat(references)
+            torch.testing.assert_close(out.float(), reference, atol=.002, rtol=.002)
+            self.sparse_gate_errors.append(float((out.float()-reference).abs().max()))
+            return out
+        mr.attn_backend.forward = checked
+
+    def report(self, close=False):
+        c = self.tree_cache.granulekv_sparse
+        c.runtime.drain()
+        assert not c.sessions and not c.resources.active and not c.runtime.store.claims
+        assert c.host.available_size() == c.host.size
+        assert len(c.runtime.store.free) == c.runtime.store.capacity
+        assert c.resources.admission.auxiliary_reserved == 0
+        assert self.req_to_token_pool.available_size() == self.req_to_token_pool.size
+        assert (self.token_to_kv_pool_allocator.available_size() + self.tree_cache.evictable_size()
+                == c.pool.size), 'GPU native + Sparse pages were not reclaimed' 
+        data = dict(stats=dict(c.stats), io=dict(c.runtime.stats),
+                    layer_checks=len(self.sparse_gate_errors),
+                    max_abs_error=max(self.sparse_gate_errors,default=0),
+                    batches=sorted(self.sparse_gate_batches), native_prefill_layers=self.sparse_gate_native,
+                    reclaimed=True)
+        (Path(os.environ['GRANULEKV_TEST_RUN'])/'worker.json').write_text(json.dumps(data,indent=2)+'\n')
+        if close:
+            c.runtime.close()
+            c.host.destroy()
+        return data
+
+    def configure(self, host_page_capacity=None):
+        c = self.tree_cache.granulekv_sparse
+        assert not c.sessions and not c.resources.active
+        c.resources.admission.host_capacity = host_page_capacity or c.host.size//16
+        return True
+
+    Scheduler.granulekv_sparse_serving_configure = configure
+    Scheduler.__init__ = initialize
+    Scheduler.granulekv_sparse_serving_report = report

@@ -1,0 +1,186 @@
+"""Request-scoped synchronous Sparse handoff and incremental KV lifecycle.
+
+Does not own native request rows or tree locks: the engine adapter keeps them
+until handoff succeeds, then releases them via native APIs. This session owns
+only its explicit resource lease. A failed copy/I/O quarantines that lease.
+"""
+from collections import Counter, deque
+from enum import Enum, auto
+
+import torch
+
+from .sparse_backend import SparseLayerPlan
+from .sparse_execution import SynchronousSparseExecutor
+from .sparse_policy import SparseSelector, page_envelopes
+from .sparse_request import SparseRequestState
+
+
+class Phase(Enum):
+    RESERVED = auto()
+    HANDOFF = auto()
+    READY = auto()
+    RUNNING = auto()
+    FAILED = auto()
+    CLOSED = auto()
+
+
+def ssd_history_source(ledger, key):
+    """Placement policy, not readiness mutation; partial pages retain CPU use."""
+    source = ledger.source(key)
+    page = ledger.pages[key]
+    if source in ('cpu', 'ssd') and page.valid_tokens == ledger.page_size:
+        if not page.ssd_ready:
+            raise RuntimeError('complete Sparse history lacks committed SSD backing')
+        return 'ssd'
+    return source
+
+
+class SparseSession:
+    def __init__(self, resources, pool, host_pool, runtime, config, *, selector=None):
+        if runtime.store is not resources.manager.store:
+            raise ValueError('Sparse session and resource lease use different SSD stores')
+        admission = resources.manager.admission
+        summary_bytes = pool.layer_num * 2 * pool.head_num * pool.head_dim * pool.k_buffer[0].element_size()
+        if (admission.summary_bytes_per_page < summary_bytes
+                or admission.workspace_bytes_per_request < 128 * 1024**2):
+            raise ValueError('Sparse session requires reserved summary and Attention workspace memory')
+        if config != admission.config or config.page_size != 16:
+            raise ValueError('Sparse policy and admitted page geometry differ')
+        self.resources = resources
+        self.pool, self.host, self.runtime = pool, host_pool, runtime
+        self.phase = Phase.RESERVED
+        self.state = SparseRequestState(resources.owner, 0, pool.layer_num)
+        self.selector = selector or SparseSelector(config)
+        self.executor = SynchronousSparseExecutor(
+            pool, host_pool, resources.gpu, runtime, source_policy=ssd_history_source)
+        self.max_query_tokens = resources.manager.admission.max_query_tokens
+        # Fixed allocation before handoff; no full-history K/V fetch for scoring.
+        self.summaries = torch.empty(
+            (pool.layer_num, len(resources.keys), 2, pool.head_num, pool.head_dim),
+            dtype=pool.k_buffer[0].dtype, device=pool.k_buffer[0].device)
+        self.summary_lengths = [0] * pool.layer_num
+        self.persisted_pages = 0
+        self.records = deque(maxlen=256)
+        self.counters = Counter()
+
+    def _acquire_pages(self, start, end):
+        for p in range(start, end):
+            key = self.resources.keys[p]
+            for ledger in self.resources.gpu.ledgers:
+                ledger.acquire(key, self.state.owner,
+                               int(self.resources.indices[p*16])//16, valid_tokens=0)
+
+    def handoff(self, native_pool, native_indices):
+        if self.phase is not Phase.RESERVED:
+            raise RuntimeError('Sparse handoff is one-shot')
+        count = len(native_indices)
+        if count <= 0 or count > self.resources.max_tokens:
+            raise ValueError('Prefill length exceeds reserved host backing')
+        if (native_pool.layer_num != self.pool.layer_num
+                or native_pool.head_num != self.pool.head_num
+                or native_pool.head_dim != self.pool.head_dim):
+            raise ValueError('Prefill and Sparse KV geometry differ')
+        if (native_indices.ndim != 1 or native_indices.dtype not in (torch.int32, torch.int64)
+                or bool((native_indices < 0).any())
+                or bool((native_indices >= native_pool.k_buffer[0].shape[0]).any())
+                or native_indices.unique().numel() != count):
+            raise ValueError('Prefill indices must refer to distinct valid native KV slots')
+        self.phase = Phase.HANDOFF
+        try:
+            dest = self.resources.indices[:count]
+            for layer, ledger in enumerate(self.resources.gpu.ledgers):
+                k, v = native_pool.get_kv_buffer(layer)
+                # Native indices must remain leased by the caller until return.
+                self.host.k_buffer[layer][dest] = k[native_indices.long()].cpu()
+                self.host.v_buffer[layer][dest] = v[native_indices.long()].cpu()
+                full = count // 16
+                self.summaries[layer, :full].copy_(
+                    page_envelopes(self.host.k_buffer[layer][dest[:full*16]]))
+                self.summary_lengths[layer] = full
+                for p in range((count+15)//16):
+                    ledger.acquire(self.resources.keys[p], self.state.owner,
+                                   int(self.resources.indices[p*16])//16,
+                                   host_ready=True, valid_tokens=min(16, count-p*16))
+            torch.cuda.current_stream(self.pool.k_buffer[0].device).synchronize()
+            self.state.history_tokens = count
+            self._persist_new_full_pages()
+            self.phase = Phase.READY
+        except BaseException:
+            self.phase = Phase.FAILED
+            raise
+
+    def _persist_new_full_pages(self):
+        end = self.state.history_tokens // 16
+        if end > self.persisted_pages:
+            self.executor.persist([self.resources.keys[p]
+                                   for p in range(self.persisted_pages, end)])
+            self.persisted_pages = end
+
+    def begin(self, query_tokens):
+        if self.phase is not Phase.READY:
+            raise RuntimeError('Sparse request is not ready for another step')
+        end = self.state.history_tokens + query_tokens
+        if not 0 < query_tokens <= self.max_query_tokens or end > self.resources.max_tokens:
+            raise ValueError('Sparse query exceeds reserved request bounds')
+        self._acquire_pages((self.state.history_tokens+15)//16, (end+15)//16)
+        self.state.begin(query_tokens)
+        self.phase = Phase.RUNNING
+
+    def plan_layer(self, layer, query):
+        if self.phase is not Phase.RUNNING:
+            raise RuntimeError('Sparse plan has no active step')
+        full = self.state.history_tokens // 16
+        if self.summary_lengths[layer] != full:
+            raise RuntimeError('Sparse layer summaries do not cover current history')
+        return SparseLayerPlan(
+            self.selector.select(query, self.summaries[layer, :full], self.state.history_tokens),
+            self.resources.keys)
+
+    def run_layer(self, request, layer, selection, keys, query, new_k, new_v, *, scale, rid):
+        if request is not self.state or self.phase is not Phase.RUNNING:
+            raise RuntimeError('Sparse execution does not belong to this live session')
+        before = self.state.history_tokens
+        count = self.state.query_tokens
+        try:
+            result = self.executor.run_layer(request, layer, selection, keys, query, new_k, new_v,
+                                             scale=scale, rid=self.resources.rid)
+            end_full = (before + count)//16
+            for p in range(self.summary_lengths[layer], end_full):
+                slot = self.resources.gpu.ledgers[layer].pages[keys[p]].gpu_slot
+                self.summaries[layer, p].copy_(page_envelopes(
+                    self.pool.k_buffer[layer][slot*16:slot*16+16])[0])
+            torch.cuda.current_stream(query.device).synchronize()
+            self.summary_lengths[layer] = end_full
+            self.records.append(dict(step=result.step, layer=layer, selected=len(selection.attention),
+                                     gpu_hits=result.gpu_hits, cpu_reads=result.cpu_reads,
+                                     ssd_reads=result.ssd_reads))
+            self.counters.update(layer_steps=1, gpu_hits=result.gpu_hits,
+                                 cpu_reads=result.cpu_reads, ssd_reads=result.ssd_reads)
+            if request.query_tokens is None:
+                self._persist_new_full_pages()
+                self.phase = Phase.READY
+            return result
+        except BaseException:
+            self.phase = Phase.FAILED
+            raise
+
+    def close(self, *, cancelled=False):
+        if self.phase is Phase.CLOSED:
+            return
+        if self.phase in (Phase.FAILED, Phase.HANDOFF):
+            raise RuntimeError('Sparse failed handoff/I/O needs DMA-safe shutdown, not normal release')
+        if self.phase is Phase.RUNNING and not cancelled:
+            raise RuntimeError('Sparse step has not completed every layer')
+        ledgers = self.resources.gpu.ledgers
+        if any(l.tickets or l.reservations for l in ledgers):
+            raise RuntimeError('Sparse request still has in-flight work')
+        self.runtime.drain()
+        self.state.cancel()
+        for ledger in ledgers:
+            ledger.release_owner(self.state.owner)
+            for key in list(ledger.pages):
+                ledger.discard_cancelled_private(key)
+        self.resources.close()
+        self.summaries = None
+        self.executor.attention = None
+        self.phase = Phase.CLOSED

@@ -344,6 +344,9 @@ class SchedulerBatchResultProcessor:
                         req.time_stats.set_completion_time()
                     elif not batch.decoding_reqs or req not in batch.decoding_reqs:
                         maybe_cache_unfinished_req(req, self.tree_cache)
+                        sparse = getattr(self.tree_cache, "granulekv_sparse", None)
+                        if sparse is not None:
+                            sparse.handoff(req)
                         if get_memory().enable_hisparse:
                             self.hisparse_coordinator.admit_request_into_staging(req)
 

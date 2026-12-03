@@ -3100,6 +3100,9 @@ class Scheduler(
                     # Release prefetch events associated with the request
                     self.tree_cache.release_aborted_request(candidate_req.rid)
                 self.waiting_queue.pop(idx)
+                sparse = getattr(self.tree_cache, "granulekv_sparse", None)
+                if sparse is not None:
+                    sparse.release_waiting(candidate_req)
                 self.beam_coordinator.retire_group(candidate_req)
                 req_to_abort = candidate_req
                 message = "The request is aborted by a higher priority request."
@@ -3142,6 +3145,9 @@ class Scheduler(
                     req,
                 )
                 deleted_reqs.add(req)
+                sparse = getattr(self.tree_cache, "granulekv_sparse", None)
+                if sparse is not None:
+                    sparse.release_waiting(req)
                 self.beam_coordinator.retire_group(req)
 
         if deleted_reqs:
@@ -3692,6 +3698,10 @@ class Scheduler(
                 if loaded_tokens > 0:
                     req.storage_hit_length = loaded_tokens
 
+            sparse = getattr(self.tree_cache, "granulekv_sparse", None)
+            if sparse is not None and not sparse.admit(req):
+                continue
+
             req.init_next_round_input(self.tree_cache)
             if (
                 self.enable_hicache_storage
@@ -3749,6 +3759,14 @@ class Scheduler(
 
         if mamba_allocator is not None:
             mamba_allocator.alloc_group_end()
+
+        # A candidate rejected by native Prefill admission must not retain a
+        # separate Sparse lease while waiting (or starve the next candidate).
+        sparse = getattr(self.tree_cache, "granulekv_sparse", None)
+        if sparse is not None:
+            for pending in self.waiting_queue:
+                if pending not in adder.can_run_list:
+                    sparse.release_waiting(pending)
 
         # Update waiting queue
         can_run_list: List[Req] = adder.can_run_list
@@ -4998,6 +5016,9 @@ class Scheduler(
             # This only works for requests that have not started anything.
             # We still need to send something back to TokenizerManager to clean up the state.
             req = self.waiting_queue.pop(i)
+            sparse = getattr(self.tree_cache, "granulekv_sparse", None)
+            if sparse is not None:
+                sparse.release_waiting(req)
             self.beam_coordinator.retire_group(req)
             if self.enable_hicache_storage:
                 # to release prefetch events associated with the request

@@ -262,13 +262,16 @@ class SchedulerInvariantChecker:
         ):
             batches.append(running_batch)
 
-        full_uncached = 0
+        sparse = getattr(self.tree_cache, "granulekv_sparse", None)
+        full_uncached = sparse.reserved_gpu_tokens() if sparse is not None else 0
         swa_uncached = 0
         for batch in batches:
             for req in batch.reqs:
                 if not req.kv.holds_kv:
                     continue
 
+                if getattr(req, "granulekv_sparse_owner", None) is not None:
+                    continue  # Actual leased pages were counted once above.
                 allocated_len = req.kv.kv_allocated_len
                 if self.page_size > 1:
                     allocated_len = ceil_align(allocated_len, self.page_size)
@@ -334,12 +337,17 @@ class SchedulerInvariantChecker:
             assert 0 <= committed <= allocated <= row_width
             owners.append((label, rpi, allocated))
 
+        sparse = getattr(self.tree_cache, "granulekv_sparse", None)
+        if sparse is not None:
+            sparse.check_page_invariants()
         owners: list[tuple[str, Optional[int], int]] = []
         batch = self.get_last_batch()
         if batch is not None:
             for req in batch.reqs:
                 if not req.kv.holds_kv:
                     continue
+                if getattr(req, "granulekv_sparse_owner", None) is not None:
+                    continue  # Coordinator checks its physical leases above.
                 _add_owner(
                     req,
                     f"req {req.rid}",

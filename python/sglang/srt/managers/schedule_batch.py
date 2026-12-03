@@ -2044,6 +2044,8 @@ def release_req(
     offload_kv: bool = True,
 ) -> bool:
     """Returns False when the KV backup failed and the request cannot be resumed."""
+    if getattr(req, "granulekv_sparse_owner", None) is not None:
+        raise RuntimeError("Sparse history cannot be retracted through native KV recomputation")
     if hisparse_coordinator is not None and not req.finished():
         hisparse_coordinator.retract_req(req)
 
@@ -3000,7 +3002,9 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
 
         if self.spec_algorithm.is_none():
             new_pages = sum(
-                1 for r in requests if r.kv.kv_committed_len % page_size == 0
+                1 for r in requests
+                if getattr(r, "granulekv_sparse_owner", None) is None
+                and r.kv.kv_committed_len % page_size == 0
             )
             return new_pages * page_size + num_beam_member_rows(requests)
 
@@ -3320,7 +3324,11 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
 
         # Allocate memory (DSV4-NPU c{4,128}_state alloc lens are computed inside
         # the allocator, triggered from mem_cache/common.py.)
-        self.out_cache_loc = alloc_for_decode(self, token_per_req=1)
+        sparse = getattr(self.tree_cache, "granulekv_sparse", None)
+        self.out_cache_loc = (
+            sparse.prepare_decode(self) if sparse is not None
+            else alloc_for_decode(self, token_per_req=1)
+        )
 
         for req in self.reqs:
             req.decode_batch_idx += 1

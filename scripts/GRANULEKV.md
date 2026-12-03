@@ -265,3 +265,6 @@ source /home/xhk/llm-inference/experiments/strata_a40_20261128_071856/env.sh
 首版只支持单 GPU、TP=PP=CP=1、普通完整注意力 MHA、稳定 NHD KV allocation、Python TreeCore。
 不支持 MLA/DSA、SWA/Mamba、量化 KV、session、speculation、PD 分离或多 GPU。
 后续 2P2D/TP=2 需要单独设计跨 rank 目录一致性、完成归约、GPU 注册和通信路径。
+
+请求级 SSD→GPU 同步 Sparse 过渡进度、真实模型验收与未完成项见
+[GRANULEKV_SPARSE_TRANSITION.md](GRANULEKV_SPARSE_TRANSITION.md)。生产 mix 尚未切换。

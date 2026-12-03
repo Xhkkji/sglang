@@ -122,3 +122,19 @@ def test_unknown_allocator_failure_is_not_silently_requeued():
         m.try_acquire(Owner('a', 1), prompt_tokens=32, max_output_tokens=16)
     assert m.quarantine and m.store.claims and m.admission.active
     assert len(m.allocator.free_pages) < 8
+
+
+def test_summary_workspace_budget_blocks_admission_and_returns_after_retirement():
+    config = SparseConfig(budget=1, initial_pages=0, recent_pages=0)
+    admission = SparseAdmissionController(host_page_capacity=128, gpu_page_capacity=128,
+        config=config, query_heads=1, max_query_tokens=1,
+        auxiliary_capacity_bytes=140, summary_bytes_per_page=10,
+        workspace_bytes_per_request=100)
+    first = admission.try_admit('a', 1, prompt_tokens=32, max_output_tokens=16)
+    assert first.auxiliary_bytes == 130 and admission.auxiliary_reserved == 130
+    assert admission.try_admit('b', 1, prompt_tokens=32, max_output_tokens=16) is None
+    admission.release('a', 1)
+    assert admission.auxiliary_reserved == 0
+    assert admission.try_admit('b', 1, prompt_tokens=32, max_output_tokens=16)
+    with pytest.raises(RequestExceedsSparseCapacity, match='summary/workspace'):
+        admission.try_admit('oversized', 1, prompt_tokens=64, max_output_tokens=16)

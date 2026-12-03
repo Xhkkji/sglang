@@ -18,3 +18,50 @@
 覆盖物理容量、原子 pin、写失败、外部读者、分配回滚、代次、取消及未知错误。
 本检查点还未完成 A 的 Prefill 交接、摘要内存/交接峰值及 scheduler 接线；
 不宣称服务级准入、全层模型或退出路径已经生效。没有 GPU/SSD 操作。
+
+## A/B/C：请求级交接与真实模型模拟 SSD 检查点
+
+2026-12-03：新增 `sparse_session.py` 与 `sparse_engine.py`。生产 factory
+不安装该协调器；`native`、`dense` 和固定层 `mix` 的启动语义保持不变，
+不增加生产开关。测试通过 `test/manual/granulekv/sparse_serving_hooks.py`
+显式组合真实 Scheduler、Qwen 模型、Sparse backend 和模拟 SSD。
+
+链路：原生排队/前缀匹配/分块 Prefill → 预留 GPU 工作集、CPU 全量 backing、
+SSD 槽和摘要/128MiB Attention 工作区预算 → Prefill 一次性交接并封口整页 →
+原生 API 释放请求前缀锁及独占 KV → 清空原生 request KV row（保留请求槽）→
+各层用 min/max 摘要选块 → GPU 命中或同步 SSD→GPU 补取 → CompactAttention
+输出进入真实 Qwen 后续层 → 当前 KV 写入/CPU backing 更新 → 新整页 CPU 写回 SSD。
+未封口尾页可走 CPU→GPU；完整历史页缺失必须有已提交 SSD backing，不能静默回退。
+Sparse 结果不发布原生 radix 节点，私有页身份含请求与 generation。
+
+Scheduler 只增加可选委托：准入、完整 Prefill 结果交接、Decode 逻辑推进、结束释放、
+等待队列退出、禁止原生重算式 retract。严格内存检查计入实际 Sparse 页租约，
+不把逻辑全长当作物理 GPU 页，也不关闭检查。候选未被原生 Prefill 接受时归还
+预留；容量临时不足仍排队，单请求超限走原生错误响应。未知 I/O/交接失败保留资源，
+不能假定 DMA 已停止后回收。CPU 全量 backing 仍是本轮设计边界。
+
+验收环境：xhk conda `sglang-strata-a40`、FlashInfer #4401 overlay、空闲 A40。
+
+- GranuleKV 单元回归：163 passed。
+- 合成 28 层双请求持续生命周期：280 次层执行，含 1/16/17/33 token 追加、
+  完整摘要核验、尾页 H2D、关闭/取消；最大绝对误差 0.00051403，全部资源归还。
+  证据：`experiments/sparse_session_20261203_v2/result.json`。
+- 真实 Qwen2.5-7B-Instruct、1K/32、B1/B2：原生对照 PASS；明确全块选择的
+  Sparse 路径输出 token 与原生完全相同。逐层 FP32 参考容差 atol/rtol 均为 0.002。
+  证据：`experiments/sparse_serving_20261203_native/result.json`、
+  `experiments/sparse_serving_20261203_full_v2/result.json`。
+- 真正 Sparse（测试 budget=1，用于强制有限驻留和换入，不修改生产默认32）：
+  严格 busy/idle/页所有权检查启用，B1/B2 2604 次请求层执行，SSD→GPU
+  79,790,080 bytes，最大绝对误差 0.006336（较大输出仍满足上述组合容差）。
+  `experiments/sparse_serving_20261203_sparse_v2/result.json`。
+- 生命周期扩展：非对齐1023 token交接、3072 token分块Prefill、只生成1 token、
+  运行中Abort、容量仅容纳一个请求时等待后重入、超限原生ValueError响应均PASS。
+  `experiments/sparse_serving_20261203_lifecycle_v4/result.json`。
+  早期v1/v2为测试注入API错误；v3为预期ValueError未捕获，不计入通过证据。
+- 原有 Dense 1K/32 populate/cold/hot 模拟 SSD 回归 PASS、clean_shutdown=true：
+  `experiments/sparse_transition_dense_regression_20261203/result.json`。
+
+本检查点没有原始 SSD 写入。真实49盘1K/32及8K/512、B1/B2仍待独立验收。
+未实现异步预测预取、GPU/CPU混合目的地调度或生产动态Mix切换，不能据此宣称
+原始GPU_CPU完整链路或Strata复现完成。所有新增状态和策略保留在GranuleKV目录，
+后续Strata可以调度相同的每层计划与就绪事件，不改原生前缀/分块语义。
