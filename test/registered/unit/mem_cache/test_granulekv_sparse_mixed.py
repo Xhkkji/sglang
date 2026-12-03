@@ -125,3 +125,33 @@ def test_step_change_cannot_publish_old_cpu_or_gpu_completion():
     with pytest.raises(RuntimeError,match='stale'):
         t.progress(group)
     assert all(l.tickets for l in lease.ledgers) and not events
+
+
+def test_cpu_complement_does_not_reserve_gpu_or_automatically_copy_h2d():
+    _,_,lease,runtime,keys,t,events=setup()
+    ledger = lease.ledgers[1]
+    key = keys[1]
+    ledger.pages[key].host_ready = False
+    assert ledger.pages[key].gpu_slot is None
+    group = t.submit([(0,keys[0]),(1,key)],'r',host_only=[(1,key)])
+    runtime.calls[0][-1].set_result(True)
+    assert t.progress(group,wait=True)
+    assert ledger.pages[key].host_ready
+    assert not ledger.pages[key].gpu_ready and ledger.pages[key].gpu_slot is None
+    assert not events and t.stats['mixed_submissions'] == 1
+
+
+def test_gpu_partial_completion_preserves_cpu_destination_until_full_done():
+    _,_,lease,runtime,keys,t,events=setup()
+    group=t.submit([(0,keys[0]),(1,keys[0])],'r',host_only=[(1,keys[0])])
+    future=runtime.calls[0][-1]
+    future.gpu_ready=True
+    future.host_ready=False
+    t.wait_gpu(group)
+    assert lease.ledgers[0].pages[keys[0]].gpu_ready
+    cpu=lease.ledgers[1].pages[keys[0]]
+    assert not cpu.host_ready and cpu.pending.operation is Transfer.SSD_CPU
+    assert not group.done and group in t.active and not future.done()
+    future.set_result(True)
+    assert t.progress(group)
+    assert cpu.host_ready and cpu.pending is None and not events

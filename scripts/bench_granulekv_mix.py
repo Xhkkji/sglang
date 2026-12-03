@@ -92,6 +92,16 @@ def worker(args):
                         assert report['stats'].get('oracle_ssd_pages',0) > 0
                     samples.append(dict(batch=batch,outputs=outputs,report=report))
                 assert samples[0]['outputs']['output_ids'] == samples[1]['outputs'][0]['output_ids']
+                if args.hot:
+                    before = control('hot')
+                    outputs = engine.generate(input_ids=[ids,ids],sampling_params=dict(
+                        temperature=0,max_new_tokens=args.output,ignore_eos=True))
+                    report = control('status')
+                    for field in ('mixed_ssd_gpu_pages','mixed_ssd_cpu_pages'):
+                        assert report['stats'].get(field,0) == before['stats'].get(field,0), 'hot history reread SSD'
+                    assert report['stats']['mixed_h2d_pages'] > before['stats']['mixed_h2d_pages']
+                    assert [v['output_ids'] for v in outputs] == [v['output_ids'] for v in samples[-1]['outputs']]
+                    samples.append(dict(batch=2,cache='hot',outputs=outputs,report=report))
                 result['cases'][-1]['restores'] = samples
         result['status'] = 'PASS'
     finally:
@@ -108,6 +118,7 @@ def main():
     parser.add_argument('--tokens', type=int, nargs='+', default=[1024,8192])
     parser.add_argument('--output',type=int,default=18)
     parser.add_argument('--validate',action='store_true')
+    parser.add_argument('--hot',action='store_true')
     parser.add_argument('--worker', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
     args.run = args.run.resolve()
@@ -159,7 +170,8 @@ def main():
         with (args.run/'console.log').open('x') as log:
             completed = subprocess.run([str(PYTHON),str(Path(__file__).resolve()),'--worker',
                 '--run',str(args.run),'--stage',args.stage,'--tokens',*map(str,args.tokens),
-                '--output',str(args.output),*(['--validate'] if args.validate else [])],
+                '--output',str(args.output),*(['--validate'] if args.validate else []),
+                *(['--hot'] if args.hot else [])],
                 cwd=REPO,env=env,stdout=log,stderr=subprocess.STDOUT)
         (args.run/'exit.json').write_text(json.dumps(dict(exit_code=completed.returncode))+'\n')
     finally:

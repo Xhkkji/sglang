@@ -193,11 +193,12 @@ class SparseEngineCoordinator:
             if resource is None:
                 self.stats['waits'] += 1
                 break
-            # Until window Mix lands, direct SSD restoration is a correctness
-            # gate over the same shared directory, not a separate producer.
+            from functools import partial
+            from .sparse_mix_policy import VllmMixPrefetch
             from .sparse_placement import FixedLayerPlacement
             session = SparseSession(resource,self.pool,self.host,self.runtime,self.config,
-                selector=self.selector,placement=FixedLayerPlacement(frozenset(range(self.pool.layer_num))))
+                selector=self.selector,placement=FixedLayerPlacement(frozenset(range(self.pool.layer_num))),
+                prefetch_factory=partial(VllmMixPrefetch,manager=self.resources))
             session.restore_prefix(record,history)
             self.sessions[req.rid],self.requests[req.rid] = session,req
             self.backends[req.rid] = GranuleKVSparseBackend(session,session.state,session.plan_layer)

@@ -48,22 +48,24 @@ class Layout:
                     raise ValueError("GranuleKV requires contiguous NHD K/V tensors")
                 storage = tensor.untyped_storage()
                 pointer, length = storage.data_ptr(), storage.nbytes()
-                if pointer % DMA_ALIGN or length % DMA_ALIGN:
+                if not hasattr(io, "region") and (pointer % DMA_ALIGN or length % DMA_ALIGN):
                     raise ValueError(
                         f"KV allocation is not 64KiB aligned/sized: {pointer=:#x}, {length=}"
                     )
                 identity = (pointer, length)
                 if identity not in registered:
-                    registered[identity] = Region(
-                        pointer, length, io.register_cuda_region(pointer, length)
-                    )
+                    if hasattr(io, "region"):
+                        rid, offset = io.region(pointer, length)
+                        registered[identity] = Region(pointer-offset, length+offset, rid)
+                    else:
+                        registered[identity] = Region(pointer, length, io.register_cuda_region(pointer, length))
                 region = registered[identity]
                 stride = tensor.stride(0) * tensor.element_size()
                 size = page_size * stride
                 if size % ALIGN:
                     raise ValueError("KV page component is not 4KiB aligned")
                 parts.append(
-                    (region, tensor.data_ptr() - pointer, stride, size, tensor.shape[0])
+                    (region, tensor.data_ptr() - region.pointer, stride, size, tensor.shape[0])
                 )
             self.regions.append(parts)
             self.layer_bytes.append(sum(p[3] for p in parts))
@@ -120,7 +122,11 @@ class HostLayout(Layout):
         pointer, size = storage.data_ptr(), storage.nbytes()
         if pointer % ALIGN or size % ALIGN:
             raise ValueError("Host backing must be 4KiB aligned and sized")
-        region = Region(pointer, size, io.register_host_region(pointer, size))
+        if hasattr(io, "region"):
+            rid, offset = io.region(pointer, size)
+            region = Region(pointer-offset, size+offset, rid)
+        else:
+            region = Region(pointer, size, io.register_host_region(pointer, size))
         self.pool = host_pool
         self.page_size = gpu_layout.page_size
         self.layers = gpu_layout.layers
@@ -131,7 +137,7 @@ class HostLayout(Layout):
                 stride = part.stride(0) * part.element_size()
                 length = self.page_size * stride
                 parts.append(
-                    (region, part.data_ptr() - pointer, stride, length, part.shape[0])
+                    (region, part.data_ptr() - region.pointer, stride, length, part.shape[0])
                 )
             self.regions.append(parts)
             self.layer_bytes.append(sum(p[3] for p in parts))

@@ -86,6 +86,9 @@ class SparseSession:
 
     def _predict_prefetch(self, layer, previous, immutable):
         if previous is None:
+            if getattr(self.resources, 'shared', False):
+                from .sparse_mix_policy import initial_prediction
+                return initial_prediction(immutable,self.selector.config)
             return ()
         if previous.history_tokens // 16 == immutable:
             self.prefetch.stats['feedback_reuses'] += 1
@@ -232,7 +235,10 @@ class SparseSession:
         if self.phase is Phase.RUNNING and not cancelled:
             raise RuntimeError('Sparse step has not completed every layer')
         if self.prefetch is not None:
-            self.prefetch.drain()
+            if hasattr(self.prefetch, 'close'):
+                self.prefetch.close()
+            else:
+                self.prefetch.drain()
         if self.mixed_transport is not None:
             self.mixed_transport.drain()
         ledgers = self.resources.gpu.ledgers

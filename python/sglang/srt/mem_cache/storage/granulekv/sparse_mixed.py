@@ -5,6 +5,7 @@ readiness. Unknown completion retains the group and every physical reservation.
 The caller reserves all destinations before submit and releases after wait.
 """
 
+import time
 from collections import Counter
 from dataclasses import dataclass, field
 
@@ -24,6 +25,9 @@ class MixedRestore:
     done: bool = False
     gpu_hits: int = 0
     cpu_hits: int = 0
+    host_only: frozenset = frozenset()
+    gpu_published: bool = False
+    gpu_io_tickets: list = field(default_factory=list)
 
 
 class MixedSparseTransport:
@@ -51,7 +55,8 @@ class MixedSparseTransport:
                     or ticket.ledger_identity is not ledger.identity
                     or page.epoch != ticket.epoch or page.gpu_slot != ticket.gpu_slot
                     or page.host_slot != ticket.host_slot
-                    or self.owner not in page.owners or not page.reservations):
+                    or self.owner not in page.owners
+                    or (ticket.operation is not Transfer.SSD_CPU and not page.reservations)):
                 raise RuntimeError('stale mixed Sparse ticket or unreserved destination')
 
     def _h2d(self, group, pages):
@@ -66,22 +71,25 @@ class MixedSparseTransport:
         group.completions.append(self.submit_h2d(tickets))
         self.stats['h2d_pages'] += len(tickets)
 
-    def submit(self, pages, rid, *, speculative=False):
+    def submit(self, pages, rid, *, speculative=False, host_only=()):
         self._check()
         pages = tuple(pages)
+        host_only = frozenset(host_only)
         if len(set(pages)) != len(pages):
             raise ValueError('duplicate mixed restore page/layer')
         sources = []
         for layer, key in pages:
             ledger = self.lease.ledgers[layer]
             page = ledger.pages[key]
-            if self.owner not in page.owners or not page.reservations:
+            only_host = (layer,key) in host_only
+            if self.owner not in page.owners or (not only_host and not page.reservations):
                 raise RuntimeError('mixed restore requires owned reserved destinations')
-            source = self.placement.source(layer, ledger, key)
+            source = ('gpu' if page.host_ready else 'ssd_cpu') if only_host else self.placement.source(layer, ledger, key)
             if source not in ('gpu', 'cpu', 'ssd_gpu', 'ssd_cpu'):
                 raise RuntimeError('mixed restore lacks completed backing')
             sources.append((layer, key, source))
         group = MixedRestore(self.owner, self.request.step)
+        group.host_only = host_only
         self.active.append(group)
         try:
             reads, cpu = [], []
@@ -111,6 +119,46 @@ class MixedSparseTransport:
             self.failed = True
             raise
 
+    def wait_gpu(self, group):
+        """vLLM mixed readiness: GPU predictions may precede the CPU complement.
+
+        Only host-only requests may remain outstanding at this boundary. The
+        group and CPU tickets stay live until full completion; actual CPU misses
+        still use progress(wait=True) before their H2D.
+        """
+        self._check(group)
+        if group.done or group.gpu_published:
+            return
+        if any(t.operation is Transfer.SSD_CPU and (layer,t.key) not in group.host_only
+               for layer,t in group.io_tickets):
+            self.progress(group, wait=True)
+            return
+        if group.future is not None:
+            while not getattr(group.future, 'gpu_ready', group.future.done()):
+                if group.future.done():
+                    group.future.result()
+                    break
+                self.runtime.check()
+                time.sleep(.0005)
+            if group.future.done():
+                group.future.result()
+        tickets = [(layer,t) for layer,t in group.io_tickets if t.operation is Transfer.SSD_GPU]
+        self._preflight(tickets)
+        for layer,ticket in tickets:
+            self.lease.ledgers[layer].complete(ticket, success=True)
+        group.gpu_io_tickets.extend(tickets)
+        group.io_tickets = [(layer,t) for layer,t in group.io_tickets if t.operation is not Transfer.SSD_GPU]
+        for completion in group.completions:
+            completion.finish_event.synchronize()
+        self._preflight(group.h2d_tickets)
+        for layer,ticket in group.h2d_tickets:
+            self.lease.ledgers[layer].complete(ticket, success=True)
+            self.runtime.stats['history_h2d_bytes'] += self.runtime.gpu.layer_bytes[layer]
+        self.stats['completed_h2d_pages'] += len(group.h2d_tickets)
+        group.h2d_tickets.clear()
+        group.completions.clear()
+        group.gpu_published = True
+
     def progress(self, group, *, wait=False):
         self._check(group)
         if group.done:
@@ -128,7 +176,7 @@ class MixedSparseTransport:
                 group.io_done = True
                 # SSD_CPU must be acknowledged before H2D can acquire its ticket.
                 self._h2d(group, [(layer, t.key) for layer, t in group.io_tickets
-                                  if t.operation is Transfer.SSD_CPU])
+                                  if t.operation is Transfer.SSD_CPU and (layer,t.key) not in group.host_only])
             if not wait and any(not c.finish_event.query() for c in group.completions):
                 return False
             for completion in group.completions:

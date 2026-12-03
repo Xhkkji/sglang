@@ -2,7 +2,8 @@
 
 目标：对齐 vLLM `82816c75c` 与交接 release 的两阶段实验，至 32K。
 仅在 `xhk/GranuleKV-sglang-cache-linker` 修改，阶段验收后中文提交、推送。
-GranuleKV 核心不改；仅真实 49 盘的已批准 2 GiB，不用模拟 SSD 验收。
+GranuleKV 原生 IO/内核不改；允许必要的 daemon 区域协议适配。
+仅真实 49 盘的已批准 2 GiB，不用模拟 SSD 验收。
 
 ## 已验证：准备边界
 
@@ -45,3 +46,76 @@ FP32因果Attention参考、40437页独立真实SSD读取与实际GPU历史字�
 
 此阶段先用真实SSD→GPU纠错验证共享目录；窗口CPU补集和批量Attention仍未
 接入，因此不是完整Mix性能验收，不得把本轮计时作为性能。
+
+## 已验证：独立 daemon 异步 IO 与窗口 Mix（2026-12-04）
+
+配套 GranuleKV 提交 `7ebaa2c`，参考 vLLM GPU_CPU 分支 `82816c75c`。
+当前正式链路为：SGLang 分配页/维护引用 → GranuleKVClient.submit →
+独立 daemon → 原有 BlockTransferExecutor 流式补充 → resident CQ →
+status 的 GPU/CPU 分别就绪 → complete 回收请求槽。
+推理进程只查询共享状态，不再调用原生 CQ poll。
+
+daemon 拥有 GPU/CPU 原始分配及 DMA 注册，SGLang 通过 CUDA IPC 和 host mmap
+导入 Tensor 视图；页分配、共享前缀、淘汰、请求结束及尾页生命周期仍在引擎侧。
+新 `registered_regions_v1` 路径传入区域布局和 SSD 边界，不使用旧 daemon
+默认的 SSD 尾部空间。唯一允许的盘仍是 `0000:49:00.0` /
+`PHAO235601Q31P9EGN`，字节区间 `[4096, 2147487744)`。
+原生分支保留原来的分配和缓存路径；没有增加用户策略开关。
+
+窗口策略集中在 `sparse_mix_policy.py`：window4/lead1，预测并集直接读入 GPU，
+历史补集读入 CPU；真实 Q 选块后按需 H2D/补取，用上一步反馈更新预测。
+GPU 部分就绪可先消费预测页，CPU 补集未完成时继续保留请求和目的页引用；
+需要 CPU 页时等待对应完成，退出时排空整个请求。此策略替代正式共享恢复
+路径的奇偶层划分，但目前每个请求仍分别执行 Attention。
+
+真实验收证据（目录均相对 `llm-inference`）：
+
+| 证据目录 | 配置及结果 |
+| --- | --- |
+| `experiments/daemon_alignment_20261204_v2` | CPU 写回及同一请求混合 GPU/CPU 读取各 1200 descriptors，超过 pool1024；两个并发逻辑读取；逐字节一致，观察到 GPU 先就绪，DMA 正常关闭 |
+| `experiments/mix_daemon_real_20261204_v2` | Qwen2.5-7B-Instruct FP16，A40 GPU0，page16，context16384，GPU40048 slots，host8GiB；1K/8K，输出2，cold B1/B2、hot B2；累计560次逐层 FP32参考和67393页真实SSD独立读取校验，输出一致，退出码0 |
+| `experiments/native_daemon_regression_20261204` | 原生1024输入/32输出/B1，PASS，clean_shutdown=true |
+| `experiments/dense_daemon_regression_20261204` | 相同配置的真实SSD Dense与上述原生参考按既有验收规则比较，PASS，clean_shutdown=true |
+
+Mix 每次先原生 Prefill、完整页写回 SSD、清 GPU/CPU 驻留，再正式恢复；
+只重算16-token尾部。hot serving 不增加历史SSD读取，CPU→GPU补取继续发生；
+诊断 oracle 本身仍读SSD。以上均为正确性门禁，不能作为性能数据。
+8K 在新链路未复现旧停滞，不据此断言旧 CUDA 卡住的唯一根因。
+
+133项 Sparse CPU测试、GranuleKV区域适配15项测试通过。旧vLLM connector
+11项测试经隔离包引导通过（加载实际connector代码）；完整vLLM测试收集因
+当前conda缺少cachetools未执行，不代表完整vLLM引擎回归。
+
+### 本机构建与复现
+
+指针到 Tensor 桥的 C++ 源码复制自上述 vLLM 提交的
+`vllm/granulekv/native/torch_ipc_tensor_bridge.cpp`，独立构建，不修改vLLM。
+在 SGLang 根目录执行：
+
+```bash
+MAX_JOBS=2 CXX=/usr/bin/g++-13 /home/xhk/miniconda3/envs/sglang-strata-a40/bin/python \
+  python/sglang/srt/mem_cache/storage/granulekv/native/setup.py build_ext \
+  --build-lib /home/xhk/llm-inference/dependencies/sglang-granulekv-torch-bridge \
+  --build-temp /home/xhk/llm-inference/dependencies/sglang-granulekv-torch-bridge/build
+```
+
+Mix 验收使用 `scripts/bench_granulekv_mix.py --run <新目录> --stage restore
+--tokens 1024 8192 --output 2 --hot --validate`，先检查目标 GPU 空闲及49盘身份。
+脚本管理本次私有MPS、审核过的2GiB配置及FlashInfer修复overlay。
+单独IO门禁入口为 `test/manual/granulekv/run_daemon_io_gate.py`，同样要求
+审核后的配置、用户conda、私有MPS与关闭回执路径；不要脱离这些条件直接运行。
+
+控制文件和CPU共享分配使用 `/dev/shm/granulekv-daemon-*`，证据日志写入实验目录。
+本机 ext4 文件 mmap 的 cudaHostRegister 曾失败，tmpfs 注册已实测通过；
+启动前检查容量。CPU注册只由connector解除，避免HostKVCache重复解除注册。
+正常退出需先排空请求、同步引擎使用、关闭IPC导入，再通知daemon关闭DMA并释放
+所有者；必须取得daemon及引擎关闭回执。大host文件由daemon清理，小控制记录保留。
+
+初始化失败和未知DMA完成状态仍采取保留所有者、停止验收的方式，不自动杀daemon、
+切驱动或释放目的页。异常恢复未穷尽验证；不得将故障隔离操作算作正常关闭。
+旧停滞进程已在确认仅49控制器禁用后结束，单独留有故障清理记录。
+本轮正常测试结束后模块引用计数为0、自有MPS停止，49继续绑定BaM。
+
+后续回到原计划：每层真正批量Attention → 冻结正文32K/512 B1/B2 cold/hot
+与容量验收 → 排除oracle的正式性能口径 → Strata策略接入。
+本提交不声称完成这些阶段，不扩大SSD区间，也不新增调度策略。

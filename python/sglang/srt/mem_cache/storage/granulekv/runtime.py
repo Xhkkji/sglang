@@ -1,6 +1,6 @@
 """Engine-owned CPU writeback and policy-directed restoration.
 
-Only this worker invokes GranuleKVIO. Callers own allocation/lease lifetimes;
+Only this worker submits and queries the independent GranuleKV client. Callers own allocation/lease lifetimes;
 Future completion is the boundary after which those owners may be released.
 """
 
@@ -11,14 +11,13 @@ import time
 from concurrent.futures import Future
 from dataclasses import dataclass, field
 from pathlib import Path
-from queue import PriorityQueue
+from queue import PriorityQueue, Empty
 from threading import Thread
 
 import torch
 
 from .config import load_config, verify_bound_device
 from .layout import HostLayout, Layout, mixed_descriptors
-from .ownership import claim_device
 from .policy import GranuleKVPolicy
 from .store import BlockStore
 
@@ -68,7 +67,8 @@ class GranuleKVRuntime:
             history_h2d_bytes=0,
             host_restores=0,
         )
-        self.claim = claim_device()
+        self.connector = pool.granulekv_daemon
+        self.active_reads = []
         self.thread = Thread(target=self._worker, name="granulekv-io", daemon=True)
         _ACTIVE.append(self)
         self.thread.start()
@@ -80,7 +80,6 @@ class GranuleKVRuntime:
             if self.thread.is_alive() or not self.dma_closed:
                 _QUARANTINE.append(self)
             else:
-                self.claim.close()
                 _ACTIVE.remove(self)
             raise
 
@@ -96,31 +95,38 @@ class GranuleKVRuntime:
         io = None
         try:
             torch.cuda.set_device(self.pool.k_buffer[0].device)
-            from granulekv.io import GranuleKVIO
-
-            io = GranuleKVIO(
-                ssd_list=(0,),
-                request_capacity=1024,
-                region_capacity=2 * self.pool.layer_num + 1,
-                queue_depth=64,
-                num_queues=2,
-            )
+            io = self.connector
             self.io = io
-            io.set_allowed_range(self.config["ssd_offset"], self.config["ssd_bytes"])
             self.gpu = Layout(self.pool, self.page_size, io)
             self.host = HostLayout(self.host_pool, self.gpu, io)
             self.store = self.store_factory(self.config["ssd_bytes"] // self.gpu.page_bytes)
             self.stream = torch.cuda.Stream()
+            io.start()
             self.initialized.set_result(None)
             while True:
-                _, _, kind, args, future = self.tasks.get()
+                self._poll_reads()
+                try:
+                    _, _, kind, args, future = self.tasks.get(timeout=.001)
+                except Empty:
+                    continue
                 try:
                     if kind == "close":
+                        self._barrier()
                         break
                     try:
                         self.check()
-                        result = getattr(self, "_" + kind)(*args)
-                        future.set_result(result)
+                        if kind == "sparse_read":
+                            descriptors, events = args
+                            for event in events:
+                                event.synchronize()
+                            while not io.client.available_request_slots:
+                                self._poll_reads()
+                                time.sleep(.0005)
+                            handle = io.submit(descriptors)
+                            self.active_reads.append((handle, future, descriptors))
+                        else:
+                            result = getattr(self, "_" + kind)(*args)
+                            future.set_result(result)
                     except BaseException as exc:
                         self.fatal = exc
                         future.set_exception(exc)
@@ -128,6 +134,9 @@ class GranuleKVRuntime:
                     self.tasks.task_done()
         except BaseException as exc:
             self.fatal = exc
+            for _, pending, _ in self.active_reads:
+                if not pending.done():
+                    pending.set_exception(exc)
             if not self.initialized.done():
                 self.initialized.set_exception(exc)
         finally:
@@ -147,6 +156,7 @@ class GranuleKVRuntime:
     def _submit(self, kind, *args, priority=0):
         self.check()
         future = Future()
+        future.gpu_ready = future.host_ready = False
         # No Future.cancel(): a canceled caller cannot revoke already submitted DMA.
         future.set_running_or_notify_cancel()
         self.tasks.put((priority, next(self.sequence), kind, args, future))
@@ -157,31 +167,34 @@ class GranuleKVRuntime:
         for op, region in zip(descriptors["operations"], descriptors["region_ids"]):
             if op not in (0, 1) or (op == 1 and region != host_region):
                 raise ValueError("SSD writes must originate in CPU memory")
-        for start in range(0, len(descriptors["operations"]), self.io.request_capacity):
-            batch = {
-                key: values[start : start + self.io.request_capacity]
-                for key, values in descriptors.items()
-            }
-            handle = self.io.submit(**batch, stream=self.stream)
-            deadline = time.monotonic() + 30
-            while handle not in self.io.progress():
-                if time.monotonic() >= deadline:
-                    raise TimeoutError("GranuleKV I/O exceeded 30 seconds")
-                time.sleep(0.0005)
-            self.io.finish(handle)
-            for op, region, size in zip(
-                batch["operations"], batch["region_ids"], batch["lengths"]
-            ):
-                is_host = region == self.host.regions[0][0][0].region_id
-                if op == 1 and not is_host:
-                    raise RuntimeError("SSD writes must originate in CPU memory")
-                self.stats[
-                    (
-                        "cpu_write_bytes"
-                        if op
-                        else "cpu_read_bytes" if is_host else "gpu_read_bytes"
-                    )
-                ] += size
+        while not self.connector.client.available_request_slots:
+            self._poll_reads()
+            time.sleep(.0005)
+        handle = self.connector.submit(descriptors)
+        while not self.connector.status(handle).ready:
+            self._poll_reads()
+            time.sleep(.0005)
+        self.connector.client.complete(handle)
+        self._record_io(descriptors)
+
+    def _record_io(self, descriptors):
+        host_region = self.host.regions[0][0][0].region_id
+        for op, region, size in zip(descriptors["operations"], descriptors["region_ids"], descriptors["lengths"]):
+            self.stats["cpu_write_bytes" if op else "cpu_read_bytes" if region == host_region else "gpu_read_bytes"] += size
+
+    def _poll_reads(self):
+        remaining = []
+        for handle, future, descriptors in self.active_reads:
+            status = self.connector.status(handle)
+            future.gpu_ready = status.gpu_ready
+            future.host_ready = status.host_ready
+            if status.ready:
+                self.connector.client.complete(handle)
+                self._record_io(descriptors)
+                future.set_result(True)
+            else:
+                remaining.append((handle, future, descriptors))
+        self.active_reads = remaining
 
     def write_async(self, keys, host_indices):
         self.check()
@@ -317,6 +330,9 @@ class GranuleKVRuntime:
         self.stats["host_restores"] += 1
 
     def _barrier(self):
+        while self.active_reads:
+            self._poll_reads()
+            time.sleep(.0005)
         return None
 
     def drain(self):
@@ -341,6 +357,5 @@ class GranuleKVRuntime:
                 "GranuleKV cannot establish DMA quiescence; retain owners"
             ) from self.fatal
         self.closed = True
-        self.claim.close()
         if self in _ACTIVE:
             _ACTIVE.remove(self)

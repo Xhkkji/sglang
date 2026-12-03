@@ -2152,24 +2152,21 @@ class MHATokenToKVPool(KVCache):
                     ]
                 else:
                     k_shape, v_shape = self._kv_buffer_shapes()
-                    allocate = torch.zeros
                     if (
                         get_context().is_config_namespace_published("memory")
                         and get_memory().cache_io_backend == "granulekv"
                     ):
-                        from sglang.srt.mem_cache.storage.granulekv.allocation import (
-                            aligned_zeros,
-                        )
-
-                        allocate = aligned_zeros
-                    self.k_buffer = [
-                        allocate(k_shape, dtype=self.store_dtype, device=self.device)
-                        for _ in range(self.layer_num)
-                    ]
-                    self.v_buffer = [
-                        allocate(v_shape, dtype=self.store_dtype, device=self.device)
-                        for _ in range(self.layer_num)
-                    ]
+                        from sglang.srt.mem_cache.storage.granulekv.daemon_connector import DaemonConnector
+                        self.granulekv_daemon = DaemonConnector(
+                            [k_shape]*self.layer_num + [v_shape]*self.layer_num,
+                            self.store_dtype, self.device)
+                        self.k_buffer = self.granulekv_daemon.gpu_tensors[:self.layer_num]
+                        self.v_buffer = self.granulekv_daemon.gpu_tensors[self.layer_num:]
+                    else:
+                        self.k_buffer = [torch.zeros(k_shape, dtype=self.store_dtype, device=self.device)
+                                         for _ in range(self.layer_num)]
+                        self.v_buffer = [torch.zeros(v_shape, dtype=self.store_dtype, device=self.device)
+                                         for _ in range(self.layer_num)]
 
     # -- post-capture VA backing (opt-in; overridable per layout) --------------
 
