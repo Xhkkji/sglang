@@ -315,6 +315,10 @@ class SchedulerBatchResultProcessor:
                 if req.inflight_middle_chunks <= 0:
                     req.time_stats.set_prefill_finished_time()
 
+                    sparse = getattr(self.tree_cache, "granulekv_sparse", None)
+                    if sparse is not None:
+                        sparse.capture_populate(req)
+
                     if req.beam_group is not None:
                         # The relay point already replaced the sampled-token
                         # append; the group owns all finish semantics.

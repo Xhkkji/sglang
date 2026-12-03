@@ -28,6 +28,9 @@ class SparseEngineCoordinator:
         self.requests = {}
         self.generation = 0
         self.stats = Counter()
+        self.prefix_catalog = None
+        self.experiment_phase = 'legacy'
+        self.preserve_prefix_on_reset = False
 
     def reserved_gpu_tokens(self):
         return sum(len(resource.gpu.indices) for resource in self.resources.active.values())
@@ -53,6 +56,12 @@ class SparseEngineCoordinator:
             return True
 
     def _admit(self, req):
+        if self.experiment_phase == 'populate':
+            if req.sampling_params.max_new_tokens != 1:
+                raise RequestExceedsSparseCapacity('populate requires max_new_tokens=1; output is not a formal sample')
+            return True
+        if self.experiment_phase == 'cold':
+            raise RequestExceedsSparseCapacity('SSD prefix is prepared; Sparse restore admission is not attached yet')
         if req.rid in self.sessions:
             return True
         prompt = len(req.origin_input_ids)
@@ -88,6 +97,8 @@ class SparseEngineCoordinator:
         return True
 
     def handoff(self, req):
+        if self.experiment_phase == 'populate':
+            return
         session = self.sessions[req.rid]
         if session.phase is not Phase.RESERVED or req.inflight_middle_chunks > 0:
             raise RuntimeError('Sparse handoff requires completed native Prefill')
@@ -109,6 +120,13 @@ class SparseEngineCoordinator:
         req.skip_radix_cache_insert = True
         req.granulekv_sparse_owner = self
         self.stats['handoffs'] += 1
+
+    def capture_populate(self, req):
+        if self.experiment_phase != 'populate' or req.to_finish is not None:
+            return
+        row = self.tree.req_to_token_pool.req_to_token[req.kv.req_pool_idx]
+        self.prefix_catalog.populate(req, self.pool, row[:req.kv.kv_committed_len])
+        self.stats['populate_requests'] += 1
 
     def prepare_decode(self, batch):
         for req, length in zip(batch.reqs, batch.seq_lens_cpu.tolist()):
@@ -160,7 +178,14 @@ class SparseEngineCoordinator:
         if (self.sessions or self.requests or self.resources.active
                 or self.resources.quarantine):
             raise RuntimeError('cannot reset active or quarantined Sparse resources')
-        self.runtime.reset()
+        if self.preserve_prefix_on_reset:
+            if self.prefix_catalog is None or self.prefix_catalog.failed_staging:
+                raise RuntimeError('cannot preserve an incomplete SSD prefix')
+            self.runtime.drain()
+        else:
+            if self.prefix_catalog is not None:
+                self.prefix_catalog.reset()
+            self.runtime.reset()
 
     def close(self):
         """Drain requests before runtime close; the caller owns host destruction."""

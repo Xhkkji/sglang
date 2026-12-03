@@ -4936,6 +4936,49 @@ class Scheduler(
     def save_sharded_model(self, **kwargs):
         self.weight_updater.save_sharded_model(kwargs)
 
+    def granulekv_experiment(self, action, report_path=None):
+        """Idle-only experiment boundaries; never alter native flush semantics."""
+        sparse = getattr(self.tree_cache, "granulekv_sparse", None)
+        if sparse is None or sparse.prefix_catalog is None:
+            raise RuntimeError("experiment control requires GranuleKV Mix")
+        if not self.is_fully_idle() or sparse.sessions or sparse.resources.active:
+            raise RuntimeError("experiment boundary requires an idle engine")
+        sparse.runtime.drain()
+        checked = 0
+        if action == "populate":
+            if sparse.prefix_catalog.failed_staging:
+                raise RuntimeError("previous populate has unknown DMA state")
+            sparse.experiment_phase = "populate"
+        elif action == "cold":
+            if not sparse.prefix_catalog.records:
+                raise RuntimeError("cold restore requires a committed SSD prefix")
+            sparse.preserve_prefix_on_reset = True
+            try:
+                if not self.flush_cache(empty_cache=False):
+                    raise RuntimeError("cold boundary failed to clear native KV")
+            finally:
+                sparse.preserve_prefix_on_reset = False
+            sparse.experiment_phase = "cold"
+        elif action == "verify":
+            if sparse.experiment_phase != "cold":
+                raise RuntimeError("readback requires a cleared cold boundary")
+            checked = sparse.prefix_catalog.verify()
+        elif action != "status":
+            raise ValueError(f"unknown GranuleKV experiment action: {action}")
+        if report_path is not None:
+            import json
+            from pathlib import Path
+
+            report = dict(phase=sparse.experiment_phase, catalog=sparse.prefix_catalog.report(),
+                          gpu_free=self.token_to_kv_pool_allocator.available_size(),
+                          gpu_size=sparse.pool.size,
+                          host_free=self.tree_cache.host_pool_group.available_size(),
+                          host_size=sparse.host.size,
+                          sparse_reserved_gpu_tokens=sparse.reserved_gpu_tokens(),
+                          stats=dict(sparse.stats), io=dict(sparse.runtime.stats),
+                          verified_pages=checked)
+            Path(report_path).write_text(json.dumps(report, indent=2) + "\n")
+
     def handle_rpc_request(self, recv_req: RpcReqInput):
         # Handle RPC requests
         logger.info(

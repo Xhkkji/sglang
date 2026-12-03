@@ -1,0 +1,151 @@
+"""Real-SSD experiment driver. Uses the production factory, never mock IO.
+
+The populate gate deliberately does not report inference performance. Later
+serving gates use the same scheduler control channel and engine instance.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import tempfile
+import time
+
+REPO = Path(__file__).resolve().parents[1]
+ROOT = REPO.parent
+PYTHON = ROOT.parent / 'miniconda3/envs/sglang-strata-a40/bin/python'
+CONFIG = ROOT / 'experiments/ssd49_range_audit_20261201/granulekv-local.reviewed.json'
+IDENTITY = dict(bdf='0000:49:00.0', serial='PHAO235601Q31P9EGN', ssd_offset=4096, ssd_bytes=2147483648)
+
+
+def worker(args):
+    import sglang as sgl
+
+    run = args.run
+    result = dict(status='FAIL', stage=args.stage, real_ssd=True, cases=[])
+    source = ROOT / 'experiments/strata_a40_20261128_071856/inputs.jsonl'
+    rows = [json.loads(line) for line in source.read_text().splitlines()]
+    result['performance_eligible'] = False
+    engine = None
+    try:
+        engine = sgl.Engine(model_path=str(ROOT/'models/Qwen2.5-7B-Instruct'), dtype='float16',
+            context_length=16384, max_total_tokens=40048, max_running_requests=2,
+            page_size=16, mem_fraction_static=.80, random_seed=42,
+            attention_backend='flashinfer', cache_io_backend='granulekv',
+            disable_cuda_graph=True, disable_overlap_schedule=True,
+            enable_mixed_chunk=False, chunked_prefill_size=1024,
+            enable_hierarchical_cache=True, hicache_size=8,
+            hicache_mem_layout='layer_first', hicache_io_backend='kernel',
+            hicache_host_memory_mode='cache', hicache_write_policy='write_through')
+        for count in args.tokens:
+            ids = next(row['input_ids'][:count] for row in rows if len(row['input_ids']) >= count)
+            assert engine.flush_cache()
+            def control(action):
+                path = run / f'{count}-{action}.json'
+                deadline = time.monotonic() + 120
+                while True:
+                    try:
+                        engine.collective_rpc('granulekv_experiment', action=action, report_path=str(path))
+                        break
+                    except AssertionError as error:
+                        # HTTP/Engine output can precede the scheduler's final
+                        # batch and HiCache acknowledgements. Let it progress;
+                        # never weaken the idle/IO gate inside the scheduler.
+                        if 'requires an idle engine' not in str(error) or time.monotonic() >= deadline:
+                            raise
+                        time.sleep(.05)
+                return json.loads(path.read_text())
+            control('populate')
+            engine.generate(input_ids=ids, sampling_params=dict(temperature=0,max_new_tokens=1,ignore_eos=True))
+            populated = control('status')
+            assert populated['sparse_reserved_gpu_tokens'] == 0
+            assert populated['catalog']['pages'] == count//16
+            assert populated['io']['cpu_write_bytes'] > 0
+            cold = control('cold')
+            assert cold['gpu_free'] == cold['gpu_size']
+            assert cold['host_free'] == cold['host_size']
+            assert cold['catalog']['retained_kv_payload_bytes'] == 0
+            verified = control('verify')
+            assert verified['verified_pages'] == count//16
+            assert verified['io']['cpu_read_bytes'] > cold['io']['cpu_read_bytes']
+            assert verified['gpu_free'] == cold['gpu_free']
+            assert verified['host_free'] == cold['host_free']
+            result['cases'].append(dict(tokens=count,populated=populated,cold=cold,verified=verified))
+        result['status'] = 'PASS'
+    finally:
+        if engine is not None:
+            engine.shutdown()
+        (run/'result.json').write_text(json.dumps(result,indent=2)+'\n')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--run', type=Path, required=True)
+    parser.add_argument('--gpu', default='GPU-c71993c2-1a63-2462-2d0c-33c8bf79108c')
+    parser.add_argument('--stage', choices=['populate'], default='populate')
+    parser.add_argument('--tokens', type=int, nargs='+', default=[1024,8192])
+    parser.add_argument('--worker', action='store_true', help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    args.run = args.run.resolve()
+    if args.worker:
+        if os.environ.get('SGLANG_GRANULEKV_CONFIG') != str(CONFIG):
+            raise RuntimeError('worker requires the reviewed real-SSD configuration')
+        return worker(args)
+    assert Path(sys.executable).resolve() == PYTHON.resolve(), 'use the dedicated conda Python'
+    assert json.loads(CONFIG.read_text()) == IDENTITY
+    assert args.gpu.startswith('GPU-') and ',' not in args.gpu
+    clients = subprocess.check_output(['nvidia-smi','--query-compute-apps=gpu_uuid,pid',
+                                       '--format=csv,noheader'],text=True)
+    assert args.gpu not in clients, 'selected GPU is occupied; do not stop its clients'
+    assert Path('/sys/module/libnvm/refcnt').read_text().strip() == '0'
+    for name in ('sglang','GranuleKV'):
+        branch = subprocess.check_output(['git','branch','--show-current'],cwd=ROOT/name,text=True).strip()
+        assert branch == 'xhk/GranuleKV-sglang-cache-linker'
+    before = subprocess.check_output(['sudo','-n','/usr/local/sbin/granulekv-bam-g202','status'],text=True)
+    status = json.loads(before)
+    assert status['allowed_bdf'] == IDENTITY['bdf']
+    assert status['receipt']['identity']['serial'] == IDENTITY['serial']
+    assert status['drivers'][IDENTITY['bdf']] == 'libnvm helper'
+    assert all(v == 'nvme' for k,v in status['drivers'].items() if k != IDENTITY['bdf'])
+    args.run.mkdir(parents=True,exist_ok=False)
+    (args.run/'driver-before.json').write_text(before)
+    (args.run/'sglang.patch').write_bytes(subprocess.check_output(['git','diff','--binary'],cwd=REPO))
+    mps = Path(tempfile.mkdtemp(prefix='xhk-mix-reproduction-'))
+    env = dict(os.environ, SGLANG_GRANULEKV_CONFIG=str(CONFIG), SGLANG_GRANULEKV_POLICY='mix',
+        CUDA_VISIBLE_DEVICES=args.gpu, VLLM_GRANULEKV_SERVICE_LIFETIME='io_active',
+        CUDA_MPS_PIPE_DIRECTORY=str(mps/'pipe'),CUDA_MPS_LOG_DIRECTORY=str(mps/'log'),
+        SGLANG_GRANULEKV_CLOSED_RECEIPT=str(args.run/'dma-closed.json'),
+        SGLANG_UNIFIED_RADIX_TREE_CORE_BACKEND='python', SGLANG_BUILD_RUST_EXTS='none',
+        HF_HUB_OFFLINE='1',TRANSFORMERS_OFFLINE='1')
+    env['PYTHONPATH'] = str(REPO/'python')+':'+str(ROOT/'GranuleKV/gids_module')
+    dependency = runpy.run_path(str(REPO/'scripts/dependencies/flashinfer-4401/runtime.py'))['configure'](env)
+    toolkit = PYTHON.parent.parent/'lib/python3.11/site-packages/nvidia/cu13'
+    env.update(CUDA_HOME=str(toolkit),CC='/usr/bin/gcc-13',CXX='/usr/bin/g++-13',NVCC_CCBIN='/usr/bin/g++-13',
+               PATH=str(PYTHON.parent)+':'+str(toolkit/'bin')+':'+env['PATH'])
+    (args.run/'deployment.json').write_text(json.dumps(dict(gpu=args.gpu,storage=IDENTITY,dependency=dependency,
+        mps=str(mps),python=str(PYTHON)),indent=2)+'\n')
+    helper = ROOT/'GranuleKV/.agents/skills/granulekv-bam-bringup/scripts/mps_control.py'
+    common = ['--pipe',env['CUDA_MPS_PIPE_DIRECTORY'],'--log',env['CUDA_MPS_LOG_DIRECTORY'],'--gpu-uuid',args.gpu]
+    subprocess.run([str(PYTHON),str(helper),'start',*common],env=env,check=True)
+    try:
+        with (args.run/'console.log').open('x') as log:
+            completed = subprocess.run([str(PYTHON),str(Path(__file__).resolve()),'--worker',
+                '--run',str(args.run),'--stage',args.stage,'--tokens',*map(str,args.tokens)],
+                cwd=REPO,env=env,stdout=log,stderr=subprocess.STDOUT)
+        (args.run/'exit.json').write_text(json.dumps(dict(exit_code=completed.returncode))+'\n')
+    finally:
+        if (args.run/'dma-closed.json').exists():
+            subprocess.run([str(PYTHON),str(helper),'stop',*common],env=env,check=True)
+        else:
+            print('DMA close unconfirmed: retain owned MPS and stop hardware work',flush=True)
+    after = subprocess.check_output(['sudo','-n','/usr/local/sbin/granulekv-bam-g202','status'],text=True)
+    (args.run/'driver-after.json').write_text(after)
+    assert json.loads(after) == status
+    assert Path('/sys/module/libnvm/refcnt').read_text().strip() == '0'
+    raise SystemExit(completed.returncode)
+
+
+if __name__ == '__main__':
+    main()

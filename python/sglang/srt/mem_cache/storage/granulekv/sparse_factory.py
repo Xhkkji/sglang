@@ -58,6 +58,11 @@ def attach_to_hicache(cache, model_runner, server_args, *, config=None, selector
         coordinator = SparseEngineCoordinator(cache, resources, pool, host, runtime, config,
             selector=selector, prefetch_factory=LayerWindowPrefetcher,
             placement=FixedLayerPlacement(frozenset(range(0,pool.layer_num,2))))
+        from .sparse_prefix import SparsePrefixCatalog
+        import json
+        coordinator.prefix_catalog = SparsePrefixCatalog(cache, runtime, json.dumps(
+            dict(model=args.model_path, config=model_runner.model_config.hf_config.to_dict(),
+                 dtype=str(pool.k_buffer[0].dtype), layout='nhd', page_size=16), sort_keys=True))
         backend = SparseDispatchBackend(model_runner.attn_backend, coordinator)
     except BaseException:
         runtime.close()
