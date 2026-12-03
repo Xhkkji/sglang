@@ -24,15 +24,17 @@ class WindowTransfer:
     tickets: list = field(default_factory=list)
     future: object = None
     completed: bool = False
+    mixed: object = None
 
 
 class LayerWindowPrefetcher:
-    def __init__(self, request, lease, runtime, keys, rid, config, ready_event, *, prediction=None):
+    def __init__(self, request, lease, runtime, keys, rid, config, ready_event, *, prediction=None, mixed_transport=None):
         self.request, self.lease, self.runtime = request, lease, runtime
         self.keys, self.rid, self.config = keys, rid, config
         self.ready_event = ready_event
         self.predictor = SparseSelector(config)
         self.prediction = prediction
+        self.mixed_transport = mixed_transport
         self.previous = {}
         self.windows = {}
         self.armed = set()
@@ -69,7 +71,7 @@ class LayerWindowPrefetcher:
         batch = WindowTransfer(self.owner, self.step)
         self.windows[start] = batch  # Retain partial setup on unknown errors.
         self.armed.add(start)
-        reads = []
+        reads, mixed_pages = [], []
         immutable = self.request.history_tokens // self.config.page_size
         try:
             for layer in range(start, min(start + self.config.window_layers, self.request.layers)):
@@ -102,16 +104,25 @@ class LayerWindowPrefetcher:
                     if ledger.pages[key].gpu_ready:
                         self.stats['resident_predictions'] += 1
                         continue
+                    if self.mixed_transport is not None:
+                        mixed_pages.append((layer, key))
+                        continue
                     ticket = ledger.begin_transfer(key, Transfer.SSD_GPU)
                     batch.tickets.append((layer, ticket))
                     reads.append(SparseRead(key.storage_key, layer, gpu_page=ticket.gpu_slot))
-            if reads:
+            if mixed_pages:
+                batch.mixed = self.mixed_transport.submit(mixed_pages, self.rid, speculative=True)
+                batch.future = batch.mixed.future
+                batch.tickets = batch.mixed.io_tickets
+                self.stats['submitted_pages'] += len(batch.tickets)
+                self.stats['submitted_windows'] += int(batch.future is not None)
+            elif reads:
                 batch.future = self.runtime.read_sparse_async(
                     self.rid, reads, [self.ready_event()], speculative=True)
                 self.stats['submitted_windows'] += 1
                 self.stats['submitted_pages'] += len(reads)
-                live = sum(len(w.reservations) for w in self.windows.values())
-                self.stats['max_reserved_layers'] = max(self.stats['max_reserved_layers'], live)
+            live = sum(len(w.reservations) for w in self.windows.values())
+            self.stats['max_reserved_layers'] = max(self.stats['max_reserved_layers'], live)
         except BaseException:
             self.failed = True
             raise
@@ -123,6 +134,10 @@ class LayerWindowPrefetcher:
         if batch.completed:
             return
         try:
+            if batch.mixed is not None:
+                self.mixed_transport.progress(batch.mixed, wait=True)
+                batch.completed = True
+                return
             if batch.future is not None:
                 self.stats['ready_windows_at_wait'] += int(batch.future.done())
                 started = perf_counter()
@@ -153,6 +168,12 @@ class LayerWindowPrefetcher:
         start = layer // self.config.window_layers * self.config.window_layers
         self._arm_through(start + self.config.lead_windows * self.config.window_layers)
         batch = self.windows[start]
+        # Advance ready SSD_CPU windows to H2D ahead of their consumer layer.
+        # No completion callback mutates engine ownership from an I/O thread.
+        if self.mixed_transport is not None:
+            for window in self.windows.values():
+                if window.mixed is not None:
+                    self.mixed_transport.progress(window.mixed)
         self._complete(batch)
         predicted = set(batch.predictions.get(layer, ()))
         actual_history = set(actual.history)

@@ -55,14 +55,36 @@ class SynchronousSparseExecutor:
         self.transport = L2TransferEngine('kernel')
         self.source_policy = source_policy
         self.failed = False
+        self.mixed_transport = None
 
     def _event(self):
         event = torch.cuda.Event()
         event.record(torch.cuda.current_stream(self.pool.k_buffer[0].device))
         return event
 
-    def _restore(self, layer, ledger, keys, rid):
+    def submit_h2d(self, tickets):
+        """Reuse native L2 streams/kernels; the caller owns readiness tickets."""
         from sglang.srt.mem_cache.l2_transfer import L2Transfer
+
+        by_layer = {}
+        for layer, ticket in tickets:
+            by_layer.setdefault(layer, []).append(ticket)
+        device = self.pool.k_buffer[0].device
+        transfers = []
+        for layer, group in by_layer.items():
+            host_indices = torch.tensor([t.host_slot * 16 + i for t in group for i in range(16)],
+                                        dtype=torch.int64, device=device)
+            gpu_indices = torch.tensor([t.gpu_slot * 16 + i for t in group for i in range(16)],
+                                       dtype=torch.int64, device=device)
+            transfers.append(L2Transfer(self.host, self.pool, host_indices, gpu_indices,
+                                        layer_mapper=lambda _, layer=layer: layer))
+        return self.transport.submit_host_to_device(transfers, layer_num=1)
+
+    def _restore(self, layer, ledger, keys, rid):
+        if self.mixed_transport is not None:
+            group = self.mixed_transport.submit([(layer, key) for key in keys], rid)
+            self.mixed_transport.progress(group, wait=True)
+            return group.gpu_hits, group.cpu_hits, len(group.io_tickets)
 
         cpu, ssd, hits = [], [], 0
         # Validate every source before mutating readiness.
@@ -80,14 +102,7 @@ class SynchronousSparseExecutor:
             else:
                 ssd.append(ledger.begin_transfer(key, Transfer.SSD_GPU))
         if cpu:
-            device = self.pool.k_buffer[0].device
-            host_indices = torch.tensor([t.host_slot * 16 + i for t in cpu for i in range(16)],
-                                        dtype=torch.int64, device=device)
-            gpu_indices = torch.tensor([t.gpu_slot * 16 + i for t in cpu for i in range(16)],
-                                       dtype=torch.int64, device=device)
-            completion = self.transport.submit_host_to_device(
-                [L2Transfer(self.host, self.pool, host_indices, gpu_indices,
-                            layer_mapper=lambda _: layer)], layer_num=1)
+            completion = self.submit_h2d([(layer, ticket) for ticket in cpu])
             acknowledge(ledger, cpu, completion.finish_event.synchronize)
             if self.runtime is not None:
                 self.runtime.stats['history_h2d_bytes'] += len(cpu) * self.runtime.gpu.layer_bytes[layer]

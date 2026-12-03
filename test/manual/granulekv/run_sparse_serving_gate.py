@@ -49,6 +49,8 @@ if __name__ == '__main__':
         (root/'experiments/strata_a40_20261128_071856/inputs.jsonl').read_text().splitlines()
         if len(json.loads(row)['input_ids'])>=tokens)
     result = dict(status='FAIL', real_model=True, raw_ssd_io=REAL,
+                  mixed=os.environ.get('GRANULEKV_TEST_MIXED') == '1',
+                  cold_cpu=os.environ.get('GRANULEKV_TEST_COLD_CPU') == '1',
                   prefetch=os.environ.get('GRANULEKV_TEST_PREFETCH') == '1',
                   forced_eviction=os.environ.get('GRANULEKV_TEST_EVICT_PREDICTIONS') == '1',
                   production_mix_enabled=False, input_tokens=tokens, output_tokens=output,
@@ -69,7 +71,8 @@ if __name__ == '__main__':
             if not NATIVE:
                 engine.collective_rpc('granulekv_sparse_serving_report')
                 data=json.loads((run/'worker.json').read_text())
-                assert data['layer_checks']>0 and data['io']['gpu_read_bytes']>0
+                assert data['layer_checks']>0
+                assert data['io']['gpu_read_bytes']>0 or data['stats'].get('mixed_h2d_pages',0)>0
             result['cases'].append(dict(batch=batch,report=data,generated=generated))
         if not NATIVE and os.environ.get('GRANULEKV_TEST_LIFECYCLE') == '1':
             # Nonaligned handoff plus chunked native Prefill, early finish,
@@ -103,7 +106,16 @@ if __name__ == '__main__':
             engine.collective_rpc('granulekv_sparse_serving_configure')
             result['lifecycle']=extra
         if not NATIVE:
-            if result['prefetch'] and result['forced_eviction']:
+            if result['mixed']:
+                stats=result['cases'][-1]['report']['stats']
+                assert stats['mixed_h2d_pages']>0
+                if result['cold_cpu']:
+                    assert stats['mixed_ssd_gpu_pages']>0 and stats['mixed_ssd_cpu_pages']>0
+                    assert stats['mixed_mixed_submissions']>0
+                else:
+                    assert stats['mixed_cpu_hits']>0
+                    assert stats.get('mixed_ssd_gpu_pages',0)==stats.get('mixed_ssd_cpu_pages',0)==0
+            if result['prefetch'] and result['forced_eviction'] and (not result['mixed'] or result['cold_cpu']):
                 stats=result['cases'][-1]['report']['stats']
                 assert stats['prefetch_submitted_pages']>0 and stats['prefetch_transferred_hits']>0
                 assert stats['prefetch_transferred_extras']>0 and stats['ssd_reads']>0

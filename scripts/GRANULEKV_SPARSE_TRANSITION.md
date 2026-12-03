@@ -101,6 +101,6 @@ Qwen2.5-7B-Instruct FP16/page16，8192输入、512输出，分别执行B1和B2�
 不支持原生重算式撤回、混合Extend/Decode批次、CUDA graph和PD分离。
 
 接下来返回原计划：基于相同PageKey/owner/generation、逐层选集与完成票据接入
-层级预测预取，再增加GPU/CPU混合目的地与计算结果合并；动态Mix正确性验收后才
+层级预测预取，再增加GPU/CPU混合目的地与CPU缓存/H2D（Attention仍在GPU）；动态Mix正确性验收后才
 接生产总开关。Strata只复用层级传输/调度接口，不能把Sparse部分选集当作原生
 完整层或完整前缀就绪。此处不继续扩展同步过渡功能，不宣称GPU_CPU Mix或Strata已复现。

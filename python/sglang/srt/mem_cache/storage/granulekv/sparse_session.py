@@ -36,7 +36,7 @@ def ssd_history_source(ledger, key):
 
 
 class SparseSession:
-    def __init__(self, resources, pool, host_pool, runtime, config, *, selector=None, prefetch_factory=None):
+    def __init__(self, resources, pool, host_pool, runtime, config, *, selector=None, prefetch_factory=None, placement=None):
         if runtime.store is not resources.manager.store:
             raise ValueError('Sparse session and resource lease use different SSD stores')
         admission = resources.manager.admission
@@ -56,6 +56,14 @@ class SparseSession:
         self.selector = selector or SparseSelector(config)
         self.executor = SynchronousSparseExecutor(
             pool, host_pool, resources.gpu, runtime, source_policy=ssd_history_source)
+        self.mixed_transport = None
+        if placement is not None:
+            from .sparse_mixed import MixedSparseTransport
+
+            self.mixed_transport = MixedSparseTransport(
+                self.state, resources.gpu, runtime, placement,
+                self.executor.submit_h2d, self.executor._event)
+            self.executor.mixed_transport = self.mixed_transport
         self.max_query_tokens = resources.manager.admission.max_query_tokens
         # Fixed allocation before handoff; no full-history K/V fetch for scoring.
         self.summaries = torch.empty(
@@ -71,7 +79,9 @@ class SparseSession:
             if prefetch_factory is not None else None)
         self.prefetch = (prefetch_factory(self.state, resources.gpu, runtime, resources.keys,
                                          resources.rid, config, self.executor._event,
-                                         prediction=self._predict_prefetch)
+                                         prediction=self._predict_prefetch,
+                                         **({"mixed_transport": self.mixed_transport}
+                                            if self.mixed_transport is not None else {}))
                          if prefetch_factory is not None else None)
 
     def _predict_prefetch(self, layer, previous, immutable):
@@ -212,6 +222,8 @@ class SparseSession:
             raise RuntimeError('Sparse step has not completed every layer')
         if self.prefetch is not None:
             self.prefetch.drain()
+        if self.mixed_transport is not None:
+            self.mixed_transport.drain()
         ledgers = self.resources.gpu.ledgers
         if any(l.tickets or l.reservations for l in ledgers):
             raise RuntimeError('Sparse request still has in-flight work')

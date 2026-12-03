@@ -48,8 +48,12 @@ def install():
         selector = AllBlocks() if os.environ['GRANULEKV_TEST_MODE']=='all_blocks' else None
         from sglang.srt.mem_cache.storage.granulekv.sparse_prefetch import LayerWindowPrefetcher
         prefetch_factory = LayerWindowPrefetcher if os.environ.get('GRANULEKV_TEST_PREFETCH') == '1' else None
+        from sglang.srt.mem_cache.storage.granulekv.sparse_placement import FixedLayerPlacement
+        mixed = os.environ.get('GRANULEKV_TEST_MIXED') == '1'
+        # Fixed alternating layers exercise both destinations in each window.
+        placement = FixedLayerPlacement(frozenset(range(0,28,2))) if mixed else None
         coordinator = SparseEngineCoordinator(self.tree_cache, resources, pool, host, runtime, config,
-                                               selector=selector, prefetch_factory=prefetch_factory)
+                                               selector=selector, prefetch_factory=prefetch_factory, placement=placement)
         # Test-only memory pressure: evict clean completed immutable replicas
         # between steps, before any next-step ticket exists. This exercises actual
         # prefetch transport without altering production replacement policy.
@@ -62,10 +66,35 @@ def install():
                         assert not ledger.tickets and not ledger.reservations
                         for page in ledger.pages.values():
                             if page.valid_tokens == 16 and page.gpu_slot is not None:
-                                assert page.ssd_ready and page.host_ready and not page.dirty
+                                assert page.ssd_ready and not page.dirty
                                 assert not page.pending and not page.readers and not page.reservations
                                 ledger.free.append(page.gpu_slot)
                                 page.gpu_slot, page.gpu_ready = None, False
+                    if os.environ.get('GRANULEKV_TEST_COLD_CPU') == '1':
+                        assert mixed
+                        n = session.state.history_tokens//16*16
+                        idx = session.resources.indices[:n]
+                        # Independent byte oracle before poisoning cold CPU destinations.
+                        # Reuse the previous oracle for still-invalid complete pages.
+                        oracle = []
+                        for l, ledger in enumerate(session.resources.gpu.ledgers):
+                            copies = [buffer[l][idx].clone() for buffer in (host.k_buffer,host.v_buffer)]
+                            old = getattr(session, 'test_oracle', None)
+                            if old is not None:
+                                old_n, old_layers = old
+                                for copy, previous in zip(copies,old_layers[l]):
+                                    copy[:old_n].copy_(previous)
+                            oracle.append(copies)
+                            for page in ledger.pages.values():
+                                if page.valid_tokens == 16:
+                                    assert page.ssd_ready and not page.pending and not page.readers
+                                    page.host_ready = False
+                                    # Poison both destination classes. GPU-only reads must
+                                    # not rely on this invalid host replica either.
+                                    sl = slice(page.host_slot*16,(page.host_slot+1)*16)
+                                    host.k_buffer[l][sl].fill_(float('nan'))
+                                    host.v_buffer[l][sl].fill_(float('nan'))
+                        session.test_oracle = n, oracle
                 original_begin(session, count)
             SparseSession.begin = cold_begin
         self.tree_cache.granulekv_sparse = coordinator
@@ -76,6 +105,15 @@ def install():
         self.sparse_gate_readback = 0
         import hashlib
         self.sparse_gate_selection_digest = hashlib.sha256()
+        def expected_host(session, layer, which, count):
+            buffer = (host.k_buffer, host.v_buffer)[which]
+            value = buffer[layer][session.resources.indices[:count]].clone()
+            oracle = getattr(session, 'test_oracle', None)
+            if oracle is not None:
+                n, layers = oracle
+                n = min(n,count)
+                value[:n].copy_(layers[layer][which][:n])
+            return value
         original_release = coordinator.release
         def release_checked(req):
             session = coordinator.sessions.get(req.rid)
@@ -87,8 +125,8 @@ def install():
                 assert all(runtime.read_host(keys, dest))
                 src = session.resources.indices[:count*16]
                 for l in range(28):
-                    assert torch.equal(host.k_buffer[l][dest],host.k_buffer[l][src])
-                    assert torch.equal(host.v_buffer[l][dest],host.v_buffer[l][src])
+                    assert torch.equal(host.k_buffer[l][dest],expected_host(session,l,0,count*16))
+                    assert torch.equal(host.v_buffer[l][dest],expected_host(session,l,1,count*16))
                 host.free(dest)
                 self.sparse_gate_readback += count
             return original_release(req)
@@ -119,8 +157,8 @@ def install():
                 positions = torch.tensor([t for p in plan.selection.attention
                     for t in range(p*16, min(history+1, p*16+16))], device=q.device)
                 indices = session.resources.indices[:history]
-                old_k = host.k_buffer[layer.layer_id][indices].to(q.device)
-                old_v = host.v_buffer[layer.layer_id][indices].to(q.device)
+                old_k = expected_host(session,layer.layer_id,0,history).to(q.device)
+                old_v = expected_host(session,layer.layer_id,1,history).to(q.device)
                 all_k = torch.cat((old_k, k[i:i+1].reshape(1,4,128)))
                 all_v = torch.cat((old_v, v[i:i+1].reshape(1,4,128)))
                 keys = all_k[positions].float().repeat_interleave(7,1)
@@ -139,9 +177,9 @@ def install():
                 for logical, physical in zip(view.logical_pages, view.physical_pages):
                     n = min(16, view.history_tokens + view.query_tokens - logical*16)
                     host_indices = session.resources.indices[logical*16:logical*16+n]
-                    for device_buffer, host_buffer in ((pool.k_buffer,host.k_buffer),(pool.v_buffer,host.v_buffer)):
+                    for which, device_buffer in enumerate((pool.k_buffer,pool.v_buffer)):
                         assert torch.equal(device_buffer[layer.layer_id][physical*16:physical*16+n].cpu(),
-                                           host_buffer[layer.layer_id][host_indices])
+                                           expected_host(session,layer.layer_id,which,view.history_tokens+view.query_tokens)[logical*16:logical*16+n])
             self.sparse_gate_errors.append(float((out.float()-reference).abs().max()))
             return out
         mr.attn_backend.forward = checked
