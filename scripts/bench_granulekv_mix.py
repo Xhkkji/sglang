@@ -23,6 +23,9 @@ IDENTITY = dict(bdf='0000:49:00.0', serial='PHAO235601Q31P9EGN', ssd_offset=4096
 if os.environ.get('GRANULEKV_SHARED_ORACLE') == '1':
     runpy.run_path(str(REPO/'test/manual/granulekv/sparse_shared_validation.py'))['install']()
 
+if os.environ.get('GRANULEKV_PRESSURE_GATE') == '1':
+    runpy.run_path(str(REPO/'test/manual/granulekv/sparse_pressure_validation.py'))['install']()
+
 
 def worker(args):
     import sglang as sgl
@@ -42,6 +45,8 @@ def worker(args):
     try:
         performance = (runpy.run_path(str(REPO/'test/manual/granulekv/mix_performance.py'))
                        if args.stage == 'performance' else None)
+        host_gb = (runpy.run_path(str(REPO/'test/manual/granulekv/mix_performance.py'))['HOST_GB']
+                   if args.pressure else performance['HOST_GB'] if performance else 8)
         engine = sgl.Engine(model_path=str(ROOT/'models/Qwen2.5-7B-Instruct'), dtype='float16',
             context_length=context, json_model_override_args=json.dumps(model_override),
             max_total_tokens=40048, max_running_requests=2,
@@ -49,7 +54,7 @@ def worker(args):
             attention_backend='flashinfer', cache_io_backend='granulekv',
             disable_cuda_graph=True, disable_overlap_schedule=True,
             enable_mixed_chunk=False, chunked_prefill_size=1024,
-            enable_hierarchical_cache=True, hicache_size=performance['HOST_GB'] if performance else 8,
+            enable_hierarchical_cache=True, hicache_size=host_gb,
             incremental_streaming_output=False, stream_interval=1,
             hicache_mem_layout='layer_first', hicache_io_backend='kernel',
             hicache_host_memory_mode='cache', hicache_write_policy='write_through')
@@ -60,7 +65,8 @@ def worker(args):
                 assert len(ids) == count
                 assert hashlib.sha256(json.dumps(ids,separators=(',',':')).encode()).hexdigest() == expected_hash
                 # Approved region must cover populate plus two private tails.
-                assert (count//16 + 2*((args.output+31)//16))*917504 <= IDENTITY['ssd_bytes']
+                bodies = 2 if args.pressure else 1
+                assert (bodies*count//16 + 2*((args.output+31)//16))*917504 <= IDENTITY['ssd_bytes']
             else:
                 ids = next(row['input_ids'][:count] for row in rows if len(row['input_ids']) >= count)
             assert engine.flush_cache()
@@ -98,7 +104,11 @@ def worker(args):
                 input_sha256=hashlib.sha256(json.dumps(ids,separators=(',',':')).encode()).hexdigest()))
             if performance:
                 result['cases'][-1]['performance'] = performance['run'](engine, control, ids, run)
-            if args.stage == 'restore':
+            if args.pressure:
+                helper = runpy.run_path(str(REPO/'test/manual/granulekv/mix_pressure.py'))
+                result['cases'][-1]['pressure'] = helper['run'](
+                    engine, control, ids, rows, run, args.output, args.validate)
+            elif args.stage == 'restore':
                 samples = []
                 for batch in (1,2):
                     control('cold')
@@ -157,6 +167,8 @@ def worker(args):
         try:
             if engine is not None:
                 engine.shutdown()
+            if args.pressure and result['status'] == 'PASS':
+                assert (run/'dma-closed.json').exists(), 'missing normal DMA close receipt'
             if args.stage == 'performance' and result['status'] == 'PASS':
                 assert (run/'dma-closed.json').exists(), 'missing normal DMA close receipt'
                 result['performance_eligible'] = True
@@ -176,8 +188,14 @@ def main():
     parser.add_argument('--output',type=int,default=18)
     parser.add_argument('--validate',action='store_true')
     parser.add_argument('--hot',action='store_true')
+    parser.add_argument('--pressure',action='store_true',help='diagnostic B1/965 and distinct-document B2/1930 pressure gate')
     parser.add_argument('--worker', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.pressure and (args.stage != 'restore' or args.tokens != [32768] or not args.hot
+                         or args.output not in (18,512) or args.validate != (args.output == 18)):
+        parser.error('pressure requires restore, tokens32768, hot, and either output18+validate or output512 without validate')
+    if os.environ.get('GRANULEKV_PRESSURE_GATE') == '1' and not args.pressure:
+        parser.error('pressure environment requires explicit --pressure')
     if args.stage == 'performance' and (args.tokens != [32768] or args.output != 512
                                        or args.validate or args.hot):
         parser.error('performance requires --tokens 32768 --output 512 without --validate/--hot; runs both cache states')
@@ -207,6 +225,20 @@ def main():
     args.run.mkdir(parents=True,exist_ok=False)
     (args.run/'driver-before.json').write_text(before)
     (args.run/'sglang.patch').write_bytes(subprocess.check_output(['git','diff','--binary'],cwd=REPO))
+    if args.pressure:
+        # Include uncommitted/new helpers as well as the tracked patch, so the
+        # exact workload and observer remain reviewable after later edits.
+        sources = args.run/'pressure-sources'
+        sources.mkdir()
+        manifest = {}
+        for relative in ('scripts/bench_granulekv_mix.py',
+                         'test/manual/granulekv/mix_pressure.py',
+                         'test/manual/granulekv/sparse_pressure_validation.py',
+                         'test/manual/granulekv/mix_performance.py'):
+            data = (REPO/relative).read_bytes()
+            (sources/Path(relative).name).write_bytes(data)
+            manifest[relative] = hashlib.sha256(data).hexdigest()
+        (sources/'sha256.json').write_text(json.dumps(manifest,indent=2)+'\n')
     mps = Path(tempfile.mkdtemp(prefix='xhk-mix-reproduction-'))
     env = dict(os.environ, SGLANG_GRANULEKV_CONFIG=str(CONFIG), SGLANG_GRANULEKV_POLICY='mix',
         CUDA_VISIBLE_DEVICES=args.gpu, VLLM_GRANULEKV_SERVICE_LIFETIME='io_active',
@@ -217,6 +249,8 @@ def main():
     env['PYTHONPATH'] = str(REPO/'python')+':'+str(ROOT/'GranuleKV/gids_module')
     if args.validate:
         env['GRANULEKV_SHARED_ORACLE'] = '1'
+    if args.pressure:
+        env['GRANULEKV_PRESSURE_GATE'] = '1'
     env.update(SGLANG_ENABLE_STRICT_MEM_CHECK_DURING_BUSY='1',
                SGLANG_ENABLE_STRICT_MEM_CHECK_DURING_IDLE='1',SGLANG_CHECK_KV_PAGE_INVARIANTS='1')
     dependency = runpy.run_path(str(REPO/'scripts/dependencies/flashinfer-4401/runtime.py'))['configure'](env)
@@ -233,6 +267,7 @@ def main():
             completed = subprocess.run([str(PYTHON),str(Path(__file__).resolve()),'--worker',
                 '--run',str(args.run),'--stage',args.stage,'--tokens',*map(str,args.tokens),
                 '--output',str(args.output),*(['--validate'] if args.validate else []),
+                *(['--pressure'] if args.pressure else []),
                 *(['--hot'] if args.hot else [])],
                 cwd=REPO,env=env,stdout=log,stderr=subprocess.STDOUT)
         (args.run/'exit.json').write_text(json.dumps(dict(exit_code=completed.returncode))+'\n')
