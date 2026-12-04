@@ -170,13 +170,11 @@ class SparseEngineCoordinator:
             req.init_next_round_input()
             keys = self.prefix_catalog.keys(req.origin_input_ids,extra_key=req.extra_key,cache_salt=req.cache_salt)
             limit = req._compute_max_prefix_len(len(req.origin_input_ids))//16*16
-            candidates = [r for r in self.prefix_catalog.records.values()
-                          if r.keys[:min(len(r.keys),len(keys))] == keys[:min(len(r.keys),len(keys))]]
-            if not candidates or not keys:
+            match = self.prefix_catalog.match_restore(keys, limit)
+            if match is None:
                 reject(req,'formal Sparse restore requires a populated matching SSD prefix')
                 continue
-            record = max(candidates,key=lambda r:min(r.tokens,limit))
-            history = min(record.tokens,limit)
+            record, history = match
             tail = len(req.origin_input_ids)-history
             if tail > self.resources.admission.max_query_tokens:
                 reject(req,'Sparse restore suffix exceeds the supported 1024-token Extend')

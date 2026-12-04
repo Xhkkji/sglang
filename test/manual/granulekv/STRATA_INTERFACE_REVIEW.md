@@ -24,7 +24,7 @@
 完整Sparse池能否申请；quarantine、未知populate staging、pending页均拒绝提案。
 `propose_batch`把这些约束接入纯策略，返回候选/保留队列，不调用try_acquire。
 
-这些接口在 CPU 上验证，**尚未注入 scheduler/factory，默认 Mix 不变**。
+这些接口在 CPU 上验证，**未启用实际调度策略，默认 Mix 不变**。
 不是 Strata 全部接入或性能验收；没有新增生产开关，没有修改 GranuleKV 核心。
 没有把“只读元数据”说成真实SSD验收。GPU/CPU放置仍由现有 `MixWindowPlan`
 和 `VllmMixPrefetch` 决定；批次选择与逐层取块是不同策略层。
@@ -89,9 +89,9 @@
 
 下一阶段顺序：
 
-1. 候选adapter与影子提案已完成CPU验收；下一步连接实验scheduler观察点，比较
-   真实准入/释放和来源统计。用已有prefix结果，限制候选窗口，不在每层decode
-   重建全队列。此观察连接和真实模型验证尚未完成，不改变默认执行。
+1. 候选adapter与影子提案、实验scheduler观察点均已完成CPU验收；下一步运行
+   真实模型观察准入/释放和来源统计。观察只扫描队列前64个候选，仅在restore
+   批次准备处执行，不在每层decode重建全队列，不改变默认执行。
 2. 成本与候选正确后，在独立实验入口注入balanced batch，真实B1/B2/共享及不同
    前缀/容量不足/取消门禁后，再决定默认接入。尚未实现上述scheduler注入。
 3. 再处理in-flight依赖和bubble filling；可继续现有异步IO，不重写GranuleKV。
@@ -102,3 +102,25 @@ CPU验收：27项策略和18项适配测试通过，包括原ledger快照无副�
 队列的无丢失/无重复/FIFO性质。适配测试使用真实SparseBlockStore/LayerResidency
 类，验证目录失效/丢租约、各级容量不足、活动请求、pending完成前后状态和无分配/
 无pin副作用。这不是模型输出或加速结果。
+
+## 实验观察连接（同日继续完成）
+
+新增 `test/manual/granulekv/strata_shadow.py`，通过实验runner的
+`--strata-shadow`显式安装观察器。只允许restore阶段，拒绝污染performance阶段。
+观察器读取待运行队列、原生`_compute_max_prefix_len`及同一catalog匹配函数，
+输出 `strata-shadow.jsonl`：候选、提案、真实batch、是否相同、逐请求/批次来源
+计数、容量快照、观察耗时。保留真实batch返回值，提案不同也不改队列。
+
+为避免复制匹配规则，仅把原`prepare_restore_batch`中的catalog匹配原样抽成
+`SparsePrefixCatalog.match_restore`，原路径与观察器共用；没有更改token/page
+规则或匹配结果。20组固定随机种子、400个案例对照原内联逻辑，记录选择完全一致。
+另3项观察器测试覆盖：无请求初始化/分配副作用、unsupported只记录不自行拒绝、
+提案不同仍返回原batch。此前已完成的45项纯策略/adapter测试保持通过。
+
+影子模式没有加载/计算成本标定，`loading_bound`固定false，只观察容量和bundle
+顺序，明确标记`calibrated=false`；不能将其当作balanced batch已改善性能。
+GPU空闲后的短压力门禁可追加 `--strata-shadow` 合并收集观察，测试入口仍使用
+真实SSD。默认脚本和生产factory没有启用此观察器；两个产品开关不变。
+
+后续用真实候选与服务trace标定成本，验证实际排序及取消/排空，再接delay-hit/
+bubble filling。当前没有为追进度编造A40阈值或移除层级完成屏障。

@@ -89,6 +89,19 @@ class SparsePrefixCatalog:
         self.failed_staging.pop()
         return record
 
+    def match_restore(self, keys, limit):
+        """Existing complete-page restore matching, shared with shadow observers.
+
+        Caller supplies the native request prefix limit rounded to page16.
+        This only inspects the catalog: no new radix semantics or SSD pin.
+        """
+        candidates = [r for r in self.records.values()
+                      if r.keys[:min(len(r.keys),len(keys))] == keys[:min(len(r.keys),len(keys))]]
+        if not candidates or not keys:
+            return None
+        record = max(candidates, key=lambda r: min(r.tokens, limit))
+        return record, min(record.tokens, limit)
+
     def verify(self):
         """Explicit diagnostic: real SSD readback after all KV caches are clear."""
         if self.failed_staging:

@@ -26,6 +26,9 @@ if os.environ.get('GRANULEKV_SHARED_ORACLE') == '1':
 if os.environ.get('GRANULEKV_PRESSURE_GATE') == '1':
     runpy.run_path(str(REPO/'test/manual/granulekv/sparse_pressure_validation.py'))['install']()
 
+if os.environ.get('GRANULEKV_STRATA_SHADOW'):
+    runpy.run_path(str(REPO/'test/manual/granulekv/strata_shadow.py'))['install']()
+
 
 def worker(args):
     import sglang as sgl
@@ -189,6 +192,7 @@ def main():
     parser.add_argument('--validate',action='store_true')
     parser.add_argument('--hot',action='store_true')
     parser.add_argument('--pressure',action='store_true',help='diagnostic B1/965 and distinct-document B2/1930 pressure gate')
+    parser.add_argument('--strata-shadow',action='store_true',help='record read-only Strata queue proposals; keep actual Mix order')
     parser.add_argument('--worker', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.pressure and (args.stage != 'restore' or args.tokens != [32768] or not args.hot
@@ -196,6 +200,10 @@ def main():
         parser.error('pressure requires restore, tokens32768, hot, and either output18+validate or output512 without validate')
     if os.environ.get('GRANULEKV_PRESSURE_GATE') == '1' and not args.pressure:
         parser.error('pressure environment requires explicit --pressure')
+    if args.strata_shadow and args.stage != 'restore':
+        parser.error('Strata shadow is diagnostic and requires restore stage')
+    if os.environ.get('GRANULEKV_STRATA_SHADOW') and not args.strata_shadow:
+        parser.error('Strata shadow environment requires explicit --strata-shadow')
     if args.stage == 'performance' and (args.tokens != [32768] or args.output != 512
                                        or args.validate or args.hot):
         parser.error('performance requires --tokens 32768 --output 512 without --validate/--hot; runs both cache states')
@@ -239,6 +247,20 @@ def main():
             (sources/Path(relative).name).write_bytes(data)
             manifest[relative] = hashlib.sha256(data).hexdigest()
         (sources/'sha256.json').write_text(json.dumps(manifest,indent=2)+'\n')
+    if args.strata_shadow:
+        sources = args.run/'strata-sources'
+        sources.mkdir()
+        manifest = {}
+        for relative in ('test/manual/granulekv/strata_shadow.py',
+                         'python/sglang/srt/mem_cache/storage/granulekv/strata_adapter.py',
+                         'python/sglang/srt/mem_cache/storage/granulekv/strata_policy.py',
+                         'python/sglang/srt/mem_cache/storage/granulekv/sparse_prefix.py',
+                         'python/sglang/srt/mem_cache/storage/granulekv/sparse_engine.py',
+                         'scripts/bench_granulekv_mix.py'):
+            data = (REPO/relative).read_bytes()
+            (sources/Path(relative).name).write_bytes(data)
+            manifest[relative] = hashlib.sha256(data).hexdigest()
+        (sources/'sha256.json').write_text(json.dumps(manifest,indent=2)+'\n')
     mps = Path(tempfile.mkdtemp(prefix='xhk-mix-reproduction-'))
     env = dict(os.environ, SGLANG_GRANULEKV_CONFIG=str(CONFIG), SGLANG_GRANULEKV_POLICY='mix',
         CUDA_VISIBLE_DEVICES=args.gpu, VLLM_GRANULEKV_SERVICE_LIFETIME='io_active',
@@ -251,6 +273,8 @@ def main():
         env['GRANULEKV_SHARED_ORACLE'] = '1'
     if args.pressure:
         env['GRANULEKV_PRESSURE_GATE'] = '1'
+    if args.strata_shadow:
+        env['GRANULEKV_STRATA_SHADOW'] = str(args.run/'strata-shadow.jsonl')
     env.update(SGLANG_ENABLE_STRICT_MEM_CHECK_DURING_BUSY='1',
                SGLANG_ENABLE_STRICT_MEM_CHECK_DURING_IDLE='1',SGLANG_CHECK_KV_PAGE_INVARIANTS='1')
     dependency = runpy.run_path(str(REPO/'scripts/dependencies/flashinfer-4401/runtime.py'))['configure'](env)
@@ -268,6 +292,7 @@ def main():
                 '--run',str(args.run),'--stage',args.stage,'--tokens',*map(str,args.tokens),
                 '--output',str(args.output),*(['--validate'] if args.validate else []),
                 *(['--pressure'] if args.pressure else []),
+                *(['--strata-shadow'] if args.strata_shadow else []),
                 *(['--hot'] if args.hot else [])],
                 cwd=REPO,env=env,stdout=log,stderr=subprocess.STDOUT)
         (args.run/'exit.json').write_text(json.dumps(dict(exit_code=completed.returncode))+'\n')
