@@ -1,5 +1,25 @@
 # g202：SGLang / GranuleKV 双链路
 
+## 2026-12-04：当前允许SSD范围扩大为42GiB
+
+已按用户要求完整核验旧SPDK专家权重的剩余区域，后续实验默认使用49盘
+`[4096,45097160704)`，长度45097156608字节（42GiB）。本机配置为
+`/home/xhk/llm-inference/granulekv-local.json`；`run_cache_backend`默认读取它，
+`bench_granulekv_mix.py`也指向该配置。若shell曾设置`SGLANG_GRANULEKV_CONFIG`
+为旧文件，显式改指向此文件即可；不新增产品策略开关。
+
+配置层拒绝盘头及此范围外的地址，daemon传递同一明确范围；GranuleKV已有64位
+offset/length和descriptor边界检查继续生效，无IO内核或BaM构建改动。
+旧2GiB历史配置/验收脚本保留不改，可作为合法子区间复现；下文2GiB均为历史记录。
+数据来源、完整只读核验与限制见
+`../experiments/ssd49_full_weights_audit_20261204/README.md`。
+本次新增40GiB只读核验，没有在新范围写入数据，也没有声称大范围GPU DMA或
+128K模型验收通过。盘头及42GiB以外未知内容不覆盖；49保持BaM、保护盘不动。
+
+当前Mix主链路进度以[test/manual/granulekv/MIX_REPRODUCTION.md](../test/manual/granulekv/MIX_REPRODUCTION.md)
+为准：共享前缀恢复、窗口混合异步IO、真实B2 Attention及冻结32K/512冷热计时已通过；
+1930页压力门禁待空闲GPU验收，不能把后文较早的固定层实现描述当成最新状态。
+
 ## 2026-12-03 最新接线：固定层GPU_CPU Sparse Mix验收完成
 
 Mix正式factory已串接请求级Sparse：原生Prefill → 私有资源交接 →

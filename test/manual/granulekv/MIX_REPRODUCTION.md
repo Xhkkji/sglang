@@ -1,5 +1,11 @@
 # GPU_CPU Mix 复现进度（2026-12-03）
 
+2026-12-04范围更新：用户已授权将后续实验扩大到经完整来源核验的42GiB，
+当前runner读取`/home/xhk/llm-inference/granulekv-local.json`，范围
+`[4096,45097160704)`。下文2GiB限制和成绩是当时的历史验收条件，保留不改。
+新增范围只读审计已通过；尚未在新范围运行GPU写读/模型门禁。详情见
+[当前部署说明](../../../scripts/GRANULEKV.md)。
+
 目标：对齐 vLLM `82816c75c` 与交接 release 的两阶段实验，至 32K。
 仅在 `xhk/GranuleKV-sglang-cache-linker` 修改，阶段验收后中文提交、推送。
 GranuleKV 原生 IO/内核不改；允许必要的 daemon 区域协议适配。

@@ -39,8 +39,8 @@ class DaemonConnector:
         from granulekv.client import GranuleKVClient
         self.config = load_config()
         verify_bound_device(self.config)
-        if (self.config['ssd_offset'], self.config['ssd_bytes']) != (4096, 2147483648):
-            raise ValueError('SGLang daemon requires the approved 49-disk 2GiB range')
+        # load_config enforces the reviewed corpus boundary for both Dense and
+        # Mix. Pass the explicitly configured subrange unchanged to the daemon.
         self.wrapper = bridge()
         self.claim = claim_device()
         self.closed = False

@@ -17,8 +17,8 @@ import time
 REPO = Path(__file__).resolve().parents[1]
 ROOT = REPO.parent
 PYTHON = ROOT.parent / 'miniconda3/envs/sglang-strata-a40/bin/python'
-CONFIG = ROOT / 'experiments/ssd49_range_audit_20261201/granulekv-local.reviewed.json'
-IDENTITY = dict(bdf='0000:49:00.0', serial='PHAO235601Q31P9EGN', ssd_offset=4096, ssd_bytes=2147483648)
+CONFIG = ROOT / 'granulekv-local.json'
+IDENTITY = dict(bdf='0000:49:00.0', serial='PHAO235601Q31P9EGN', ssd_offset=4096, ssd_bytes=45097156608)
 
 if os.environ.get('GRANULEKV_SHARED_ORACLE') == '1':
     runpy.run_path(str(REPO/'test/manual/granulekv/sparse_shared_validation.py'))['install']()
