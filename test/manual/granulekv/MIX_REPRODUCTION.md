@@ -157,3 +157,26 @@ B2/512输出保守66私有页共2114页，仍在2GiB内；原生Prefill32768 tok
 证据`../experiments/mix_batch_32k_gate_20261204/`：输出2，cold B1/B2、hot B2、
 不同尾部32767/32769输入的B1/B2对照均通过；504次逐层参考、124893页真实SSD
 校验，9个请求正常释放，DMA正常关闭。只证明32K短门禁，512持续输出尚未验收。
+
+## 工作集成员查询优化（2026-12-04）
+
+之前的`mix_batch_32k_512_20261204`后来正常完成：cold B1/B2、hot B2均输出512，
+结果PASS、5请求释放且DMA正常关闭。但请求e2e分别约3023.21/6092.27/6068.96秒，
+远超旧实验1800秒服务门限；属于完成性检查，不是性能验收成功。
+用户提供的py-spy栈位于reserve_working_set的候选列表，IO线程在等队列。
+
+参考vLLM `82816c75c` 的 `vllm/worker/worker.py::_reserve_gpu_slots`：
+必需块使用set，空闲slot不足时才构造淘汰候选。SGLang只做对应的局部优化：
+保留tuple分配顺序，复用key_set做成员查询；空闲slot足够时跳过全局扫描。
+原有LRU、pending/readers/reservations/dirty/backing保护和容量失败原子性不变。
+不新增缓存目录，不更改IO或选块策略；_allocate_gpu的淘汰实现保持原样。
+
+167项Sparse单测通过；其中30组固定随机场景对照旧实现的页映射、分配顺序、
+LRU同龄候选及失败无副作用，并覆盖在途传输、reader、reservation、脏页、缺少
+backing的保护。完整预留/释放CPU小测：2048历史页、900命中页、20次重复，
+从180.67ms降到1.04ms。该局部小测不代表端到端加速比例。
+
+真实验收`../experiments/mix_set_32k_gate_20261204/`：冻结32K正文、输出18，
+cold B1/B2、hot B2，以及32767/32769不同尾部B1/B2对照均PASS。
+4536次逐层FP32参考、1116377页真实SSD独立校验通过，9请求全部释放，
+退出码0、引擎及daemon均正常关闭DMA、49保持BaM。

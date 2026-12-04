@@ -167,17 +167,21 @@ class LayerResidency:
         """
         self._check()
         keys = tuple(keys)
-        if not keys or len(set(keys)) != len(keys):
+        key_set = set(keys)
+        if not keys or len(key_set) != len(keys):
             raise ValueError("working set must contain unique pages")
         if any(not self.pages[key].owners for key in keys):
             raise RuntimeError("working set needs live page owners")
         needed = sum(self.pages[key].gpu_slot is None for key in keys)
-        victims = [page for key, page in self.pages.items()
-                   if key not in keys and page.gpu_slot is not None
-                   and not page.pending and not page.readers and not page.reservations
-                   and not page.dirty and (page.host_ready or page.ssd_ready)]
-        if needed > len(self.free) + len(victims):
-            raise CapacityError("actual working set exceeds safely available slots")
+        # Keep tuple order for allocation and publication, use hashing only for
+        # membership. A hit/free-slot reservation needs no global victim scan.
+        if needed > len(self.free):
+            victims = [page for key, page in self.pages.items()
+                       if key not in key_set and page.gpu_slot is not None
+                       and not page.pending and not page.readers and not page.reservations
+                       and not page.dirty and (page.host_ready or page.ssd_ready)]
+            if needed > len(self.free) + len(victims):
+                raise CapacityError("actual working set exceeds safely available slots")
         self.clock += 1
         reservation = self.clock
         for key in keys:
