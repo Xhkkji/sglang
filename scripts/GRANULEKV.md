@@ -1,5 +1,17 @@
 # g202：SGLang / GranuleKV 双链路
 
+## 2026-12-05：当前两级启动入口与Strata审查
+
+总开关组织为 `sglang --policy native/strata` 和
+`granulekv --policy dense/mixsparse_strata`。Strata两条路线尚未接通实际调度，
+目前仅支持`--dry-run`查看缺口，正式启动会明确拒绝；不会把原生或Mix冒称Strata。
+旧`native`和显式`granulekv --policy mix`保留；裸`granulekv`现在默认Dense。
+可用`--gpu GPU-…`选择空闲GPU，原模型/命令配置保留。
+完整调用链、上游实现/PR审查、A40实验口径与缺口以
+[Strata基线与路线说明](STRATA_BASELINE_AND_ROUTES.md)为准。
+下文各日期条目保留历史证据，其“默认mix/没有Strata开关/固定GPU0”等说明
+不再代表当前总入口。最新共享恢复仍走Mix bench的Engine/RPC，未改成旧HTTP链路。
+
 ## 2026-12-04：当前允许SSD范围扩大为42GiB
 
 已按用户要求完整核验旧SPDK专家权重的剩余区域，后续实验默认使用49盘

@@ -13,6 +13,11 @@ from sglang.srt.mem_cache.storage.granulekv.strata_policy import (
 )
 
 
+def test_native_and_granulekv_share_one_backend_independent_algorithm():
+    from sglang.srt.managers.strata_policy import balanced_batch as common
+    assert balanced_batch is common
+
+
 def test_snapshot_is_read_only_and_shared_cost_is_not_per_request():
     ledger = LayerResidency(range(3))
     owner = Owner('first', 1)

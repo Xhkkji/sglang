@@ -1,5 +1,12 @@
 # Strata 与现有 Mix 的接口核对（2026-12-05）
 
+同日后续：用户将目标明确为A40上复现Strata并与GranuleKV并行接入。
+最新上游审查（`95fd43809d`）、OSDI正式版核对、两级路线与PR判断见
+[Strata基线与路线说明](../../../scripts/STRATA_BASELINE_AND_ROUTES.md)。
+`balanced_batch`现已原样抽到`sglang.srt.managers.strata_policy`，旧GranuleKV
+路径兼容导出；原生适配无需依赖Sparse生命周期。仅整理入口和代码归属，未启用
+实际调度。下文“两个开关不变/没有Strata入口”等为此前阶段记录。
+
 ## 结论与本轮交付
 
 现有 vLLM GPU_CPU 主链路已经迁移到 SGLang：原生 Prefill → 全历史写 SSD →

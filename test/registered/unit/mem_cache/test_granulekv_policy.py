@@ -105,8 +105,9 @@ def test_launcher_defaults_and_policy_validation():
     spec = importlib.util.spec_from_file_location("cache_launcher_policy_test", path)
     launcher = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(launcher)
-    assert vars(launcher.parse_args([])) == {"mode": "native", "policy": None}
-    assert launcher.parse_args(["granulekv"]).policy == "mix"
+    default = launcher.parse_args([])
+    assert (default.mode, default.policy) == ('sglang', 'native')
+    assert launcher.parse_args(["granulekv"]).policy == "dense"
     assert launcher.parse_args(["granulekv", "--policy", "dense"]).policy == "dense"
     with pytest.raises(SystemExit):
         launcher.parse_args(["native", "--policy", "dense"])

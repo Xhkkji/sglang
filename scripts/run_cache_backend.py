@@ -1,4 +1,9 @@
-"""Select native (default) or granulekv, with a dense/mix GranuleKV policy."""
+"""Select sglang native/strata or granulekv dense/mixsparse_strata.
+
+Strata routes are declared but cannot execute until scheduling is integrated.
+Use --dry-run to inspect readiness without importing CUDA or touching devices.
+Historical native and granulekv --policy mix commands remain available.
+"""
 
 import argparse
 import json
@@ -19,8 +24,58 @@ GPU = "GPU-c71993c2-1a63-2462-2d0c-33c8bf79108c"
 BRANCH = "xhk/GranuleKV-sglang-cache-linker"
 BAM_WRAPPER = "/usr/local/sbin/granulekv-bam-g202"
 
+ROUTES = {
+    ('sglang', 'native'): dict(ready=True, backend='native', io_policy=None,
+        scheduler='sglang', attention='full', missing=[]),
+    ('sglang', 'strata'): dict(ready=False, backend='native', io_policy=None,
+        scheduler='strata', attention='full', missing=[
+            'native HiCache Strata adapter and calibrated balanced-batch scheduling',
+            'in-flight delay-hit lifecycle and load-stall bubble filling',
+            'A40 model correctness and baseline workload validation']),
+    ('granulekv', 'dense'): dict(ready=True, backend='granulekv', io_policy='dense',
+        scheduler='sglang', attention='full', missing=[]),
+    ('granulekv', 'mixsparse_strata'): dict(ready=False, backend='granulekv', io_policy='mix',
+        scheduler='strata', attention='sparse', missing=[
+            'active Strata scheduling; current shadow hook only observes',
+            'shared Mix runtime integration and model/lifecycle validation']),
+    # Compatibility route for the previously accepted implementation. Never
+    # relabel it as Strata or discard its benchmark entry points.
+    ('granulekv', 'mix'): dict(ready=True, backend='granulekv', io_policy='mix',
+        scheduler='sglang', attention='sparse', missing=[]),
+}
+
+
+def resolve_route(mode, policy=None):
+    if mode == 'native':
+        if policy is not None:
+            raise ValueError('legacy native alias takes no --policy; use sglang --policy native/strata')
+        mode, policy = 'sglang', 'native'
+    elif policy is None:
+        policy = 'native' if mode == 'sglang' else 'dense'
+    try:
+        route = ROUTES[(mode, policy)]
+    except KeyError:
+        raise ValueError(f'unsupported route: {mode}/{policy}') from None
+    return dict(mode=mode, policy=policy, **route)
+
+
+def route_environment(environment, route):
+    env = environment.copy()
+    # Diagnostics must not leak from a preceding experiment into a baseline.
+    for key in ('GRANULEKV_STRATA_SHADOW', 'GRANULEKV_PRESSURE_GATE',
+                'GRANULEKV_SHARED_ORACLE', 'SGLANG_GRANULEKV_POLICY'):
+        env.pop(key, None)
+    if route['io_policy'] is not None:
+        env['SGLANG_GRANULEKV_POLICY'] = route['io_policy']
+    return env
+
 
 def build_command(mode, policy=None):
+    route = resolve_route(mode, policy)
+    if not route['ready']:
+        raise ValueError(f"{route['mode']}/{route['policy']} is not implemented: "
+                         + '; '.join(route['missing']))
+    mode, policy = route['backend'], route['io_policy']
     command = [
         str(PYTHON),
         "-m",
@@ -78,7 +133,7 @@ def build_command(mode, policy=None):
         ]
     else:
         raise ValueError(mode)
-    if mode == 'granulekv' and (policy or 'mix') == 'mix':
+    if mode == 'granulekv' and policy == 'mix':
         command[command.index('--max-total-tokens') + 1] = '40048'
         command += ['--disable-cuda-graph', '--disable-overlap-schedule',
                     '--attention-backend', 'flashinfer', '--chunked-prefill-size', '1024']
@@ -88,22 +143,38 @@ def build_command(mode, policy=None):
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "mode", choices=["native", "granulekv"], nargs="?", default="native"
+        "mode", choices=["sglang", "granulekv", "native"], nargs="?", default="sglang",
+        help="top-level backend; native is the historical alias for sglang/native",
     )
-    parser.add_argument("--policy", choices=["dense", "mix"])
+    parser.add_argument("--policy", choices=["native", "strata", "dense", "mixsparse_strata", "mix"],
+        help="sglang: native/strata; granulekv: dense/mixsparse_strata (mix retains the old path)")
+    parser.add_argument('--gpu', default=GPU, help='GPU UUID; existing GPU clients are never stopped')
+    parser.add_argument('--dry-run', action='store_true', help='show route/readiness and runnable command without hardware access')
     args = parser.parse_args(argv)
-    if args.mode == "native" and args.policy is not None:
-        parser.error("--policy requires granulekv mode")
-    if args.mode == "granulekv" and args.policy is None:
-        args.policy = "mix"
+    try:
+        route = resolve_route(args.mode, args.policy)
+    except ValueError as error:
+        parser.error(str(error))
+    args.mode, args.policy = route['mode'], route['policy']
+    if not args.gpu.startswith('GPU-') or ',' in args.gpu:
+        parser.error('--gpu must be one GPU UUID')
     return args
 
 
 def main():
     args = parse_args()
+    route = resolve_route(args.mode, args.policy)
+    if args.dry_run:
+        print(json.dumps(dict(route=route, gpu=args.gpu,
+            command=build_command(args.mode,args.policy) if route['ready'] else None),indent=2))
+        return
+    if not route['ready']:
+        raise SystemExit(f"{args.mode}/{args.policy} is not implemented: "
+                         + '; '.join(route['missing']))
+    command = build_command(args.mode, args.policy)
     # Both native and GranuleKV use the same validated dependency repair.
     # Keep the original conda installation intact for historical reproduction.
-    dependency_env = os.environ.copy()
+    dependency_env = route_environment(os.environ, route)
     dependency = runpy.run_path(
         str(REPO / 'scripts/dependencies/flashinfer-4401/runtime.py')
     )['configure'](dependency_env)
@@ -118,8 +189,8 @@ def main():
         ["nvidia-smi", "--query-compute-apps=gpu_uuid,pid", "--format=csv,noheader"],
         text=True,
     )
-    if GPU in clients:
-        raise SystemExit("GPU0 is occupied; no existing process will be stopped")
+    if args.gpu in clients:
+        raise SystemExit(f"{args.gpu} is occupied; no existing process will be stopped")
     with socket.socket() as sock:
         if sock.connect_ex(("127.0.0.1", 30000)) == 0:
             raise SystemExit("Port 30000 is already occupied")
@@ -135,18 +206,16 @@ def main():
             "cache_"
             + args.mode
             + "_"
+            + args.policy
+            + "_"
             + datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%Y%m%d_%H%M%S_%f")
         )
     )
     run.mkdir(parents=True)
     env = dependency_env
-    if args.mode == "granulekv":
-        env["SGLANG_GRANULEKV_POLICY"] = args.policy
-    else:
-        env.pop("SGLANG_GRANULEKV_POLICY", None)
     toolkit = PYTHON.parent.parent / "lib/python3.11/site-packages/nvidia/cu13"
     env.update(
-        CUDA_VISIBLE_DEVICES=GPU,
+        CUDA_VISIBLE_DEVICES=args.gpu,
         CUDA_HOME=str(toolkit),
         CC="/usr/bin/gcc-13",
         CXX="/usr/bin/g++-13",
@@ -161,7 +230,6 @@ def main():
         + ":"
         + env.get("PATH", ""),
     )
-    command = build_command(args.mode, args.policy)
     (run / "command.json").write_text(json.dumps(command, indent=2) + "\n")
     for repo in repos:
         (run / (repo.name + ".patch")).write_bytes(
@@ -175,7 +243,8 @@ def main():
             dict(
                 mode=args.mode,
                 policy=args.policy,
-                gpu=GPU,
+                gpu=args.gpu,
+                route=route,
                 python=str(PYTHON),
                 storage=cfg,
                 flashinfer=dependency,
@@ -196,7 +265,7 @@ def main():
         "--log",
         str(run / "mps-log"),
         "--gpu-uuid",
-        GPU,
+        args.gpu,
     ]
 
     def stop(_sig, _frame):
