@@ -40,6 +40,8 @@ def worker(args):
     result['model_override'] = model_override
     engine = None
     try:
+        performance = (runpy.run_path(str(REPO/'test/manual/granulekv/mix_performance.py'))
+                       if args.stage == 'performance' else None)
         engine = sgl.Engine(model_path=str(ROOT/'models/Qwen2.5-7B-Instruct'), dtype='float16',
             context_length=context, json_model_override_args=json.dumps(model_override),
             max_total_tokens=40048, max_running_requests=2,
@@ -47,7 +49,8 @@ def worker(args):
             attention_backend='flashinfer', cache_io_backend='granulekv',
             disable_cuda_graph=True, disable_overlap_schedule=True,
             enable_mixed_chunk=False, chunked_prefill_size=1024,
-            enable_hierarchical_cache=True, hicache_size=8,
+            enable_hierarchical_cache=True, hicache_size=performance['HOST_GB'] if performance else 8,
+            incremental_streaming_output=False, stream_interval=1,
             hicache_mem_layout='layer_first', hicache_io_backend='kernel',
             hicache_host_memory_mode='cache', hicache_write_policy='write_through')
         for count in args.tokens:
@@ -93,6 +96,8 @@ def worker(args):
             assert verified['host_free'] == cold['host_free']
             result['cases'].append(dict(tokens=count,populated=populated,cold=cold,verified=verified,
                 input_sha256=hashlib.sha256(json.dumps(ids,separators=(',',':')).encode()).hexdigest()))
+            if performance:
+                result['cases'][-1]['performance'] = performance['run'](engine, control, ids, run)
             if args.stage == 'restore':
                 samples = []
                 for batch in (1,2):
@@ -149,22 +154,35 @@ def worker(args):
                         input_tokens=list(map(len,prompts)),outputs=outputs,reference_ids=independent,report=report)
         result['status'] = 'PASS'
     finally:
-        if engine is not None:
-            engine.shutdown()
-        (run/'result.json').write_text(json.dumps(result,indent=2)+'\n')
+        try:
+            if engine is not None:
+                engine.shutdown()
+            if args.stage == 'performance' and result['status'] == 'PASS':
+                assert (run/'dma-closed.json').exists(), 'missing normal DMA close receipt'
+                result['performance_eligible'] = True
+        except BaseException as error:
+            result.update(status='FAIL', performance_eligible=False, close_error=repr(error))
+            raise
+        finally:
+            (run/'result.json').write_text(json.dumps(result,indent=2)+'\n')
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--run', type=Path, required=True)
     parser.add_argument('--gpu', default='GPU-c71993c2-1a63-2462-2d0c-33c8bf79108c')
-    parser.add_argument('--stage', choices=['populate','restore'], default='populate')
+    parser.add_argument('--stage', choices=['populate','restore','performance'], default='populate')
     parser.add_argument('--tokens', type=int, nargs='+', default=[1024,8192])
     parser.add_argument('--output',type=int,default=18)
     parser.add_argument('--validate',action='store_true')
     parser.add_argument('--hot',action='store_true')
     parser.add_argument('--worker', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.stage == 'performance' and (args.tokens != [32768] or args.output != 512
+                                       or args.validate or args.hot):
+        parser.error('performance requires --tokens 32768 --output 512 without --validate/--hot; runs both cache states')
+    if args.stage == 'performance' and os.environ.get('GRANULEKV_SHARED_ORACLE') == '1':
+        parser.error('performance must not enable GRANULEKV_SHARED_ORACLE')
     args.run = args.run.resolve()
     if args.worker:
         if os.environ.get('SGLANG_GRANULEKV_CONFIG') != str(CONFIG):

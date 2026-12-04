@@ -199,3 +199,61 @@ cold B1/B2、hot B2，以及32767/32769不同尾部B1/B2对照均PASS。
 对照证据为实验目录`before-after.json`，本轮未改计时工具。
 下一步回到原计划的正式性能口径：补hot B1、统一服务计时与写回排空边界，
 核对CPU容量与旧runner配置差异，再分析分项开销和接入Strata策略；不再扩展本次局部优化。
+
+## CPU工程审查与正式32K/512计时（2026-12-04）
+
+[CPU_ENGINEERING_REVIEW.md](CPU_ENGINEERING_REVIEW.md)逐项对照vLLM的成员查询、
+backing分类、在途轮询、共享映射与清理优化，并记录未完全对齐的部分。
+本阶段只增加独立实验计时/验收工具；生产Sparse、Dense、原生SGLang和
+GranuleKV实现均未修改。新增的performance是实验阶段，不是新的产品策略开关。
+原有native/granulekv与dense/mix两个开关保持原样。
+
+复现命令（必须使用新目录，runner自动检查GPU空闲、分支与49盘身份）：
+
+```bash
+/home/xhk/miniconda3/envs/sglang-strata-a40/bin/python scripts/bench_granulekv_mix.py \
+  --run /home/xhk/llm-inference/experiments/<新目录> \
+  --stage performance --tokens 32768 --output 512
+```
+
+证据：`../experiments/mix_formal_32k_512_20261204/`，包含result、分阶段progress、
+acceptance-summary、源码副本/哈希、驱动前后状态、DMA关闭回执与console日志。
+SGLang生产基线`c038515a8a`，GranuleKV `7ebaa2c`。固定模型、正文hash与上述
+32K门禁相同，FP16、page16、window4/lead1、每头预算32、Sparse GPU2135页，
+原生总池40048 tokens，context33296、eager、无overlap、chunk1024、TP1，GPU0 A40。
+CPU明确对齐旧vLLM的8200页：按原生HiCache上取整规则传入7.523074048十进制GB，
+实际检查host_size=131200 tokens。之前hicache_size=8得到8720页，不能混称8GiB。
+
+计时从Engine提交到全部流式输出及idle/status RPC排空结束，包含必要写回、
+请求释放和前端消费；不是HTTP网络计时。populate、真实SSD回读校验、预热不计入。
+先做一次B2/2-token非计时预热；各cold样本先清CPU/GPU，保留已提交SSD正文；
+同一batch数的完整512-token cold样本兼作hot预热，hot开始前清GPU、保留CPU。
+这满足full512 same-count热身条件，但没有另跑一份独立hot warmup，应与旧runner
+区别记录。逐层oracle/profiler关闭，严格内存/页不变量检查保留；1800秒总门限、
+120秒无输出进展门限。每组一次，不宣称稳定倍数。
+
+| 场景 | 服务秒（含写回排空） | TTFT秒（B2取较大值） | 总输出tokens/s |
+| --- | ---: | ---: | ---: |
+| cold B1 | 96.532 | 8.353 | 5.304 |
+| hot B1 | 88.884 | 0.581 | 5.760 |
+| cold B2 | 167.509 | 9.728 | 6.113 |
+| hot B2 | 160.369 | 1.008 | 6.385 |
+
+四组全部PASS，六个正式请求各512输出，与此前`mix_set_32k_512_20261204`
+完整输出逐token一致；输出紧凑JSON的SHA256为
+`9a1281fac12f51f3c80f2ffbabe46fde10d1cac9059ba7419648f5898082cbbb`。
+每组14336次Attention调用，B2每组14336次均为双请求，未退回两次B1。
+cold B1与B2各读取1008个SSD→GPU层页、56308个SSD→CPU层页，确认共享历史
+没有因两个请求翻倍；hot两组这两类新增读取均为0，H2D仍发生。
+各组请求完整释放；含非计时B2预热共8个请求释放、57400次batch调用、86128次
+请求层计算。退出码0、引擎/daemon正常关闭、模块refcnt=0、自有MPS停止；
+49仍为BaM，其他盘状态与测试前一致，未扩大2GiB范围。
+
+计时/验收工具10项CPU测试通过，覆盖写回排空计入服务时间、B2交错流、容量换算、
+缺失终态/短输出/增量误读拒绝，以及假B2、未释放、oracle污染、hot重复SSD读取
+不能通过验收。它们不模拟SSD；SSD正确性来自此前独立读回与本次真实设备运行。
+
+至此本文件原计划1–5项在冻结32K、B1/B2范围完成。本次没有验证128K、更多并发、
+小CPU预算淘汰或HTTP网络性能；A40结果不直接与旧V100S作算法加速比。
+Strata的实际策略尚未接入：下一阶段复用既有plan/prepare/finish和搬运边界，
+适配窗口/时机/放置决策，生命周期继续由引擎维护；不改变已验收Mix基线。
