@@ -23,6 +23,14 @@ ROUTES = (
 
 
 def matrix(args):
+    if (
+        not args.seeds
+        or len(set(args.seeds)) != len(args.seeds)
+        or not args.rate_factors
+        or len(set(args.rate_factors)) != len(args.rate_factors)
+        or any(not math.isfinite(f) or f <= 0 for f in args.rate_factors)
+    ):
+        raise ValueError("choose distinct seeds and positive finite rate factors")
     manifest = json.loads((args.pilot / "manifest.json").read_text())
     summary = json.loads((args.pilot / "summary.json").read_text())
     if (
@@ -40,8 +48,13 @@ def matrix(args):
     source = manifest["server"]
     model = source[source.index("--model-path") + 1]
     gpu_tokens = source[source.index("--max-total-tokens") + 1]
+    routes = (
+        ROUTES
+        if args.comparison == "all"
+        else (("native", "kernel-hicache"), ("strata", "none"))
+    )
     rows = []
-    for seed in (42, 43, 44):
+    for seed in args.seeds:
         trace_path = args.trace_dir / f"trace-{seed}.json"
         trace = json.loads(trace_path.read_text())
         requests = (
@@ -53,9 +66,9 @@ def matrix(args):
             args.num_prompts != -1 and len(requests) != args.num_prompts
         ):
             raise ValueError("invalid matrix request count")
-        for factor in (0.25, 0.5, 0.75, 1, 1.25):
-            for route, ablation in ROUTES:
-                name = f"{route}-{ablation}-seed{seed}-rate{factor:g}"
+        for factor in args.rate_factors:
+            for route, ablation in routes:
+                name = f"{route}-{ablation}-seed{seed}-rate{factor}"
                 command = [
                     sys.executable,
                     str(Path(__file__).with_name("run_experiment.py")),
@@ -110,7 +123,17 @@ def main():
     p.add_argument("--gpu", required=True)
     p.add_argument("--port", type=int, default=30000)
     p.add_argument("--num-prompts", type=int, default=-1)
-    p.add_argument("--host-gb", type=float, default=128)
+    p.add_argument("--seeds", type=int, nargs="+", default=[42, 43, 44])
+    p.add_argument(
+        "--rate-factors", type=float, nargs="+", default=[0.25, 0.5, 0.75, 1, 1.25]
+    )
+    p.add_argument(
+        "--comparison",
+        choices=("all", "scheduling"),
+        default="all",
+        help="scheduling compares only page1/kernel native and full Strata",
+    )
+    p.add_argument("--host-gb", type=int, default=128)
     p.add_argument("--load-compute-ratio", type=float, default=87)
     p.add_argument("--execute", action="store_true")
     args = p.parse_args()

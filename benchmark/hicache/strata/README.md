@@ -318,3 +318,23 @@ Slow arrival points can take many hours even without engine work, so report the
 planned duration and sample count rather than silently accelerating the trace.
 Execution stops at a failed point and preserves evidence; there is no automatic
 retry, forced GPU cleanup or background git push.
+`--comparison scheduling` restricts the matrix to native page1/kernel HiCache
+versus full Strata (30 runs), leaving all rates/seeds/budgets unchanged. This is
+the direct scheduling comparison; it does not substitute for the other controls
+or claim that the full mechanism ablation matrix has run.
+
+For a short trend check, restrict the same entry to one seed, two rates and
+32 requests per route. This is four runs, with unchanged model/cache settings:
+
+```bash
+python benchmark/hicache/strata/run_matrix.py \
+  --pilot /results/native-pilot --trace-dir /results/loogle-qwen7b \
+  --gpu GPU-<idle-device-uuid> --output /results/short-curve \
+  --comparison scheduling --num-prompts 32 --seeds 42 --rate-factors 0.5 1.25
+```
+
+Inspect the printed plan, then add `--execute`. This checks load-dependent
+trends; it does not establish seed variance or full-cohort accuracy. The full
+90-run grid is an expanded local experiment design, not a mandatory paper
+reproduction requirement. See [the local A40 pilot](A40_PILOT.md) for completed
+results and limits.

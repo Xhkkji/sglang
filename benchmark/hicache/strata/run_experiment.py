@@ -1,7 +1,7 @@
 """Matched native/Strata LooGLE runs on one idle GPU; no diagnostic patches.
 
 The default prints commands. --execute creates a new evidence directory, owns
-one server, replays the frozen trace, and terminates only that server's group.
+one server, replays the frozen trace, and drains that server and its CUDA workers.
 Run with the same Python environment used to install this SGLang checkout.
 """
 
@@ -11,7 +11,6 @@ import json
 import math
 import os
 from pathlib import Path
-import signal
 import socket
 import subprocess
 import sys
@@ -45,7 +44,12 @@ def parser():
     )
     p.add_argument("--max-concurrency", type=int, default=128)
     p.add_argument("--gpu-tokens", type=int, default=65536)
-    p.add_argument("--host-gb", type=float, default=128, help="Decimal GB, not GiB")
+    p.add_argument(
+        "--host-gb",
+        type=int,
+        default=128,
+        help="Integer decimal GB, as required by HiCache",
+    )
     p.add_argument("--load-compute-ratio", type=float, default=87)
     p.add_argument("--startup-timeout", type=float, default=600)
     p.add_argument("--benchmark-timeout", type=float, default=14400)
@@ -224,6 +228,24 @@ def summarize(result):
     }
 
 
+def wait_owned_gpu_release(owned_pids, timeout=60):
+    """HTTP parent exit can precede CUDA child teardown; wait, never kill."""
+    deadline = time.monotonic() + timeout
+    while True:
+        output = subprocess.check_output(
+            ["nvidia-smi", "--query-compute-apps=pid", "--format=csv,noheader,nounits"],
+            text=True,
+        )
+        active = {
+            int(line.strip()) for line in output.splitlines() if line.strip().isdigit()
+        }
+        if not active.intersection(owned_pids):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(1)
+
+
 def execute(args, server_cmd, client_cmd, manifest):
     gpu = check_idle_gpu(args.gpu)
     # Refuse an existing service even if its GPU is different.
@@ -310,10 +332,29 @@ def execute(args, server_cmd, client_cmd, manifest):
         raise
     finally:
         if process is not None and process.poll() is None:
-            os.killpg(process.pid, signal.SIGTERM)
+            import psutil
+
+            try:
+                owned_pids = {process.pid} | {
+                    p.pid for p in psutil.Process(process.pid).children(recursive=True)
+                }
+            except psutil.NoSuchProcess:
+                owned_pids = {process.pid}
+            try:
+                # Let the HTTP supervisor drain and retire its own workers.
+                # Signalling workers simultaneously looks like a child crash
+                # to that supervisor and triggers its crash-diagnostic path.
+                process.terminate()
+            except ProcessLookupError:
+                pass  # The owned parent may exit between poll and signal.
             try:
                 process.wait(timeout=60)
-                manifest["server_shutdown"] = "terminated"
+                manifest["server_exit_code"] = process.returncode
+                manifest["server_shutdown"] = (
+                    "terminated"
+                    if wait_owned_gpu_release(owned_pids)
+                    else "pending owned CUDA children; inspect before reusing GPU"
+                )
             except subprocess.TimeoutExpired:
                 manifest["server_shutdown"] = (
                     "pending; inspect owned process before reusing GPU"

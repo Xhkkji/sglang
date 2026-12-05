@@ -74,6 +74,27 @@ def test_controls_select_expected_io_and_incremental_mechanisms():
     assert "--enable-strata-bubble-filling" not in delay
 
 
+def test_explicit_host_budget_keeps_upstream_integer_cli_contract():
+    parsed = recipe.parser().parse_args(
+        [
+            "--route",
+            "strata",
+            "--model",
+            "/model",
+            "--trace",
+            "/trace.json",
+            "--output",
+            "/new-output",
+            "--gpu",
+            "GPU-test",
+            "--host-gb",
+            "8",
+        ]
+    )
+    server, _ = recipe.commands(parsed, 1)
+    assert server[server.index("--hicache-size") + 1] == "8"
+
+
 @pytest.mark.parametrize(
     "route,ablation", [("native", "no-bubble"), ("strata", "memcpy-hicache")]
 )
@@ -98,6 +119,15 @@ def test_failed_requests_remain_visible_in_summary():
     assert summary["errors"] == ["failed"]
     assert summary["host_hit_tokens"] == 12
     assert summary["ttft_with_client_queue"]["mean_s"] == 0.3
+
+
+def test_shutdown_waits_only_for_its_owned_gpu_children(monkeypatch):
+    rows = iter(["101\n999\n", "999\n"])
+    monkeypatch.setattr(recipe.subprocess, "check_output", lambda *a, **kw: next(rows))
+    monkeypatch.setattr(recipe.time, "sleep", lambda _: None)
+    assert recipe.wait_owned_gpu_release({100, 101})
+    monkeypatch.setattr(recipe.subprocess, "check_output", lambda *a, **kw: "101\n")
+    assert not recipe.wait_owned_gpu_release({101}, timeout=0)
 
 
 def test_matrix_uses_achieved_native_rate_and_inherits_shared_budgets(tmp_path):
@@ -138,6 +168,9 @@ def test_matrix_uses_achieved_native_rate_and_inherits_shared_budgets(tmp_path):
         host_gb=128,
         load_compute_ratio=87,
         output=tmp_path / "matrix",
+        comparison="all",
+        seeds=[42, 43, 44],
+        rate_factors=[0.25, 0.5, 0.75, 1, 1.25],
     )
     rows = matrix.matrix(params)
     assert len(rows) == 90 and len({r["name"] for r in rows}) == 90
@@ -146,6 +179,18 @@ def test_matrix_uses_achieved_native_rate_and_inherits_shared_budgets(tmp_path):
         command = row["command"]
         assert float(command[command.index("--rate") + 1]) == 0.2 * row["rate_factor"]
         assert command[command.index("--gpu-tokens") + 1] == "65536"
+    params.comparison = "scheduling"
+    limited = matrix.matrix(params)
+    assert len(limited) == 30
+    assert all(
+        r["name"].startswith(("native-kernel-hicache", "strata-none")) for r in limited
+    )
+    params.seeds, params.rate_factors = [42], [0.5, 1.25]
+    assert len(matrix.matrix(params)) == 4
+    params.rate_factors = [0]
+    with pytest.raises(ValueError, match="positive finite"):
+        matrix.matrix(params)
+    params.rate_factors = [0.5, 1.25]
     manifest["status"] = "failed"
     (tmp_path / "manifest.json").write_text(json.dumps(manifest))
     with pytest.raises(ValueError, match="fully completed"):
