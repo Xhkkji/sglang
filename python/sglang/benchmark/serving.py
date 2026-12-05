@@ -2352,6 +2352,7 @@ def cli_main():
         type=str,
         default="sharegpt",
         choices=[
+            "frozen-prefix",
             "agentic-trace",
             "sharegpt",
             "custom",
