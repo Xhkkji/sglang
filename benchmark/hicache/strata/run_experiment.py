@@ -1,0 +1,354 @@
+"""Matched native/Strata LooGLE runs on one idle GPU; no diagnostic patches.
+
+The default prints commands. --execute creates a new evidence directory, owns
+one server, replays the frozen trace, and terminates only that server's group.
+Run with the same Python environment used to install this SGLang checkout.
+"""
+
+import argparse
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import signal
+import socket
+import subprocess
+import sys
+import time
+from urllib.request import urlopen
+
+
+def parser():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--route", choices=("native", "strata"), required=True)
+    p.add_argument(
+        "--ablation",
+        choices=(
+            "none",
+            "memcpy-hicache",
+            "kernel-hicache",
+            "balanced-only",
+            "no-bubble",
+        ),
+        default="none",
+        help="Experiment controls, not additional product routes",
+    )
+    p.add_argument("--model", required=True)
+    p.add_argument("--trace", type=Path, required=True)
+    p.add_argument("--output", type=Path, required=True)
+    p.add_argument("--gpu", required=True, help="An idle GPU UUID, never an index")
+    p.add_argument("--port", type=int, default=30000)
+    p.add_argument("--num-prompts", type=int, default=64)
+    p.add_argument(
+        "--rate", type=float, default=1, help="Requested Poisson rate in req/s"
+    )
+    p.add_argument("--max-concurrency", type=int, default=128)
+    p.add_argument("--gpu-tokens", type=int, default=65536)
+    p.add_argument("--host-gb", type=float, default=128, help="Decimal GB, not GiB")
+    p.add_argument("--load-compute-ratio", type=float, default=87)
+    p.add_argument("--startup-timeout", type=float, default=600)
+    p.add_argument("--benchmark-timeout", type=float, default=14400)
+    p.add_argument("--execute", action="store_true")
+    return p
+
+
+def commands(args, trace_rate):
+    native = args.route == "native"
+    allowed = (
+        {"none", "memcpy-hicache", "kernel-hicache"}
+        if native
+        else {"none", "balanced-only", "no-bubble"}
+    )
+    if args.ablation not in allowed:
+        raise ValueError("ablation does not belong to the selected route")
+    if not args.gpu.startswith("GPU-"):
+        raise ValueError("select an idle device by GPU UUID")
+    for value in (args.rate, trace_rate, args.host_gb, args.load_compute_ratio):
+        if not math.isfinite(value) or value <= 0:
+            raise ValueError("rates, host budget and calibrated ratio must be positive")
+    if args.num_prompts != -1 and args.num_prompts <= 0:
+        raise ValueError("num-prompts must be positive or -1")
+    if args.gpu_tokens < 32768 or args.max_concurrency < 1:
+        raise ValueError(
+            "full-document recipe requires >=32768 GPU tokens and concurrency >=1"
+        )
+    memcpy = args.ablation == "memcpy-hicache"
+    server = [
+        sys.executable,
+        "-m",
+        "sglang.launch_server",
+        "--model-path",
+        args.model,
+        "--dtype",
+        "float16",
+        "--context-length",
+        "32768",
+        "--tp-size",
+        "1",
+        "--max-total-tokens",
+        str(args.gpu_tokens),
+        "--max-running-requests",
+        "16",
+        "--chunked-prefill-size",
+        "1024",
+        "--attention-backend",
+        "flashinfer",
+        "--page-size",
+        "32" if memcpy else "1",
+        "--mem-fraction-static",
+        "0.80",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        str(args.port),
+        "--random-seed",
+        "42",
+        "--disable-decode-cuda-graph",
+        "--disable-prefill-cuda-graph",
+        "--disable-overlap-schedule",
+        "--enable-cache-report",
+    ]
+    if not native or args.ablation != "none":
+        server += [
+            "--enable-hierarchical-cache",
+            "--hicache-size",
+            str(args.host_gb),
+            "--hicache-mem-layout",
+            "layer_first" if memcpy else "page_first",
+            "--hicache-io-backend",
+            "direct" if memcpy else "kernel",
+            "--hicache-write-policy",
+            "write_through",
+        ]
+    if not native:
+        server += [
+            "--schedule-policy",
+            "strata-balanced",
+            "--strata-load-compute-ratio",
+            str(args.load_compute_ratio),
+        ]
+        if args.ablation != "balanced-only":
+            server += ["--strata-delay-hit-threshold", "100"]
+        if args.ablation == "none":
+            server += ["--enable-strata-bubble-filling"]
+    client = [
+        sys.executable,
+        "-m",
+        "sglang.benchmark.serving",
+        "--backend",
+        "sglang",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        str(args.port),
+        "--model",
+        args.model,
+        "--dataset-name",
+        "frozen-prefix",
+        "--dataset-path",
+        str(args.trace.resolve()),
+        "--num-prompts",
+        str(args.num_prompts),
+        "--use-trace-timestamps",
+        "--mooncake-slowdown-factor",
+        str(trace_rate / args.rate),
+        "--max-concurrency",
+        str(args.max_concurrency),
+        "--warmup-requests",
+        "1",
+        "--flush-cache",
+        "--cache-report",
+        "--output-details",
+        "--output-file",
+        str(args.output.resolve() / "requests.jsonl"),
+    ]
+    return server, client
+
+
+def check_idle_gpu(uuid):
+    devices = subprocess.check_output(
+        [
+            "nvidia-smi",
+            "--query-gpu=uuid,name,memory.used,memory.total",
+            "--format=csv,noheader,nounits",
+        ],
+        text=True,
+    )
+    rows = [r for r in devices.splitlines() if r.split(",")[0].strip() == uuid]
+    if len(rows) != 1:
+        raise RuntimeError("GPU UUID not found")
+    processes = subprocess.check_output(
+        [
+            "nvidia-smi",
+            "--query-compute-apps=gpu_uuid,pid,process_name,used_memory",
+            "--format=csv,noheader",
+        ],
+        text=True,
+    )
+    if any(r.split(",")[0].strip() == uuid for r in processes.splitlines()):
+        raise RuntimeError("selected GPU has a compute process; leave it untouched")
+    if float(rows[0].split(",")[2]) > 64:
+        raise RuntimeError(
+            "selected GPU has unexplained memory use; leave it untouched"
+        )
+    return rows[0]
+
+
+def summarize(result):
+    import statistics
+
+    def latency(values):
+        values = sorted(x for x in values if x is not None)
+        return (
+            {
+                "mean_s": statistics.mean(values),
+                "p99_s": values[max(0, math.ceil(0.99 * len(values)) - 1)],
+            }
+            if values
+            else None
+        )
+
+    return {
+        "completed": result["completed"],
+        "duration_s": result["duration"],
+        "request_throughput": result["request_throughput"],
+        "output_throughput": result["output_throughput"],
+        "http_ttft": latency(result["ttfts"]),
+        "ttft_with_client_queue": latency(result["ttfts_with_client_queue"]),
+        "client_queue_wait": latency(result["client_queue_waits"]),
+        "host_hit_tokens": sum(
+            (x or {}).get("host", 0) for x in result.get("cached_tokens_details", [])
+        ),
+        "errors": [error for error in result["errors"] if error],
+    }
+
+
+def execute(args, server_cmd, client_cmd, manifest):
+    gpu = check_idle_gpu(args.gpu)
+    # Refuse an existing service even if its GPU is different.
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", args.port))
+    args.output.mkdir(parents=True, exist_ok=False)
+    env = os.environ.copy()
+    env.update(
+        CUDA_VISIBLE_DEVICES=args.gpu, SGLANG_UNIFIED_RADIX_TREE_CORE_BACKEND="python"
+    )
+    # Test delays and forced load serialization invalidate measured overlap.
+    forbidden = [k for k in env if k.startswith("SGLANG_TEST_")]
+    if forbidden:
+        raise RuntimeError(f"remove diagnostic environment variables: {forbidden}")
+    root = Path(__file__).resolve().parents[3]
+    manifest.update(
+        gpu=gpu,
+        runner_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+        git_head=subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=root, text=True
+        ).strip(),
+        git_status=subprocess.check_output(
+            ["git", "status", "--short"], cwd=root, text=True
+        ),
+        environment={
+            k: v
+            for k, v in env.items()
+            if k.startswith("SGLANG_") or k in ("CC", "CXX", "CUDA_HOME")
+        },
+    )
+    manifest_path = args.output / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest, indent=2))
+    process = None
+    try:
+        with (args.output / "server.log").open("w") as log:
+            process = subprocess.Popen(
+                server_cmd,
+                env=env,
+                cwd=root,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+        manifest["server_pid"] = process.pid
+        manifest_path.write_text(json.dumps(manifest, indent=2))
+        deadline = time.monotonic() + args.startup_timeout
+        while True:
+            if process.poll() is not None:
+                raise RuntimeError("owned server exited; inspect server.log")
+            try:
+                with urlopen(
+                    f"http://127.0.0.1:{args.port}/server_info", timeout=2
+                ) as response:
+                    info = json.load(response)
+                (args.output / "server-info.json").write_text(
+                    json.dumps(info, indent=2)
+                )
+                break
+            except (OSError, ValueError):
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("server startup timed out")
+                time.sleep(1)
+        with (args.output / "client.log").open("w") as log:
+            subprocess.run(
+                client_cmd,
+                env={**env, "CUDA_VISIBLE_DEVICES": ""},
+                cwd=root,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                check=True,
+                timeout=args.benchmark_timeout,
+            )
+        rows = (args.output / "requests.jsonl").read_text().splitlines()
+        if len(rows) != 1:
+            raise RuntimeError("expected exactly one benchmark result")
+        summary = summarize(json.loads(rows[0]))
+        (args.output / "summary.json").write_text(json.dumps(summary, indent=2))
+        if summary["errors"] or summary["completed"] != manifest["expected_requests"]:
+            raise RuntimeError("incomplete replay; do not treat this point as accepted")
+        manifest["status"] = "completed"
+        print(json.dumps(summary, indent=2), flush=True)
+    except BaseException as error:
+        manifest.update(status="failed", error=repr(error))
+        raise
+    finally:
+        if process is not None and process.poll() is None:
+            os.killpg(process.pid, signal.SIGTERM)
+            try:
+                process.wait(timeout=60)
+                manifest["server_shutdown"] = "terminated"
+            except subprocess.TimeoutExpired:
+                manifest["server_shutdown"] = (
+                    "pending; inspect owned process before reusing GPU"
+                )
+        manifest_path.write_text(json.dumps(manifest, indent=2))
+
+
+def main():
+    args = parser().parse_args()
+    trace = json.loads(args.trace.read_text())
+    server, client = commands(args, trace["request_rate"])
+    count = len(trace["requests"])
+    if args.num_prompts > count:
+        raise ValueError("requested more rows than the frozen trace")
+    manifest = dict(
+        route=args.route,
+        ablation=args.ablation,
+        server=server,
+        client=client,
+        trace_sha256=hashlib.sha256(args.trace.read_bytes()).hexdigest(),
+        expected_requests=count if args.num_prompts == -1 else args.num_prompts,
+        requested_rate=args.rate,
+        nominal_host_budget_bytes=(
+            0
+            if args.route == "native" and args.ablation == "none"
+            else int(args.host_gb * 1e9)
+        ),
+        timing="unpatched HTTP; client queue reported separately",
+        status="planned",
+    )
+    if args.execute:
+        execute(args, server, client, manifest)
+    else:
+        print(json.dumps(manifest, indent=2))
+
+
+if __name__ == "__main__":
+    main()

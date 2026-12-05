@@ -251,3 +251,70 @@ follow-up raw logits were identical; decode maximum absolute delta was 0.078125
 and passed the unchanged combined absolute/relative criterion. Greedy argmax
 matched at every compared position. This is initial shape coverage, not a
 general claim of bitwise batch invariance.
+
+## Matched HTTP experiment entry
+
+`run_experiment.py` keeps the product choice at `--route native|strata`.
+The optional `--ablation` is only an experiment control:
+
+| Route | Ablation | Enabled mechanisms |
+| --- | --- | --- |
+| native | none (default) | original GPU radix cache, no HiCache |
+| native | memcpy-hicache | native FCFS, page32/direct/layer_first |
+| native | kernel-hicache | native FCFS, page1/kernel/page_first |
+| strata | balanced-only | kernel HiCache + balanced admission |
+| strata | no-bubble | kernel HiCache + balanced admission + delay-hit |
+| strata | none (default) | kernel HiCache + balanced admission + delay-hit + bubble filling |
+
+All use the same FP16/TP1 model, context32768, GPU token budget65536,
+max-running16, chunk1024, mem-fraction0.80 and disabled overlap/CUDA graphs.
+Host-enabled routes use 128 decimal GB and write_through. This intentionally
+matched initial configuration is not the fully tuned upstream native server.
+The page32 direct control preserves the paper's choice; use page1/kernel native
+to isolate scheduling effects from both IO and page-size changes. Ratio87 is
+the initial local A40 calibration, not a claim of optimal scheduling at B16.
+
+```bash
+python benchmark/hicache/strata/run_experiment.py \
+  --route strata --model /models/Qwen2.5-7B-Instruct \
+  --trace /results/loogle-qwen7b/trace-42.json \
+  --gpu GPU-<idle-device-uuid> --port 30000 \
+  --num-prompts 64 --rate 1 --output /results/strata-pilot
+```
+
+The default prints the exact commands; add `--execute` to run. Use the installed
+checkout's Python and existing compiler/CUDA environment. The runner refuses a
+busy GPU, occupied port or existing output directory, records the GPU UUID, git
+revision/status, trace digest, configuration and relevant environment, and owns
+only its newly launched local server. It invokes the ordinary unpatched server
+and existing HTTP client; it does not load GranuleKV or touch SSDs/drivers/MPS.
+After warmup the client flushes the native cache, then replays the frozen trace.
+Trace-rate scaling uses `trace.request_rate / requested_rate`, without resampling.
+
+`manifest.json`, `server-info.json`, `server.log`, `client.log`, `requests.jsonl`
+and `summary.json` retain configuration, lifecycle and results. Every request
+must complete without client errors; a partial result is marked failed. The
+summary reports HTTP TTFT and TTFT including client semaphore wait separately,
+plus achieved throughput and real host-hit tokens. No synchronized diagnostic
+server is used. Successful HTTP replay is not by itself a semantic QA accuracy
+or broad model-numerical proof.
+
+First run the same 64 rows/seed/rate through the three native controls and full
+Strata. Use the native pilot's achieved completion rate to set subsequent common
+arrival points at 0.25/0.5/0.75/1/1.25 times that rate; preserve all common budgets
+and do not call an overloaded requested rate achieved throughput. Repeat matched
+traces for seeds42/43/44, then balanced-only and no-bubble ablations. Use
+`--num-prompts -1` for full filtered-cohort runs. The pilot and reduced-cohort
+curves must remain labeled separately from full 2206-query measurements.
+
+`run_matrix.py --pilot /results/native-pilot --trace-dir /results/loogle-qwen7b
+--gpu GPU-<uuid> --output /results/matrix` expands those six recipes, three seeds
+and five relative rates into 90 serial runs. It reads the **achieved** original
+native throughput, inherits that pilot's model/GPU token/client concurrency
+budgets, and requires a fully successful pilot. Default output is a plan with
+the sum of trace arrival spans; it does not start servers. Add `--execute` to
+execute the matrix, or `--num-prompts 64` for explicitly reduced-cohort curves.
+Slow arrival points can take many hours even without engine work, so report the
+planned duration and sample count rather than silently accelerating the trace.
+Execution stops at a failed point and preserves evidence; there is no automatic
+retry, forced GPU cleanup or background git push.

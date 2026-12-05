@@ -1,0 +1,152 @@
+"""The reproducibility boundary: matching budgets and isolated policy selection."""
+
+import importlib.util
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[4]
+spec = importlib.util.spec_from_file_location(
+    "run_strata_experiment", ROOT / "benchmark/hicache/strata/run_experiment.py"
+)
+recipe = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(recipe)
+
+
+def args(route="native", ablation="none"):
+    return recipe.parser().parse_args(
+        [
+            "--route",
+            route,
+            "--ablation",
+            ablation,
+            "--model",
+            "/model",
+            "--trace",
+            "/trace.json",
+            "--output",
+            "/new-output",
+            "--gpu",
+            "GPU-test",
+            "--rate",
+            "0.5",
+        ]
+    )
+
+
+def test_native_and_strata_share_hardware_and_workload_budgets():
+    native, nc = recipe.commands(args(), 1)
+    strata, sc = recipe.commands(args("strata"), 1)
+    for option in (
+        "--dtype",
+        "--context-length",
+        "--max-total-tokens",
+        "--max-running-requests",
+        "--chunked-prefill-size",
+        "--attention-backend",
+        "--mem-fraction-static",
+        "--tp-size",
+    ):
+        assert native[native.index(option) + 1] == strata[strata.index(option) + 1]
+    assert nc == sc
+    assert nc[nc.index("--mooncake-slowdown-factor") + 1] == "2.0"
+    assert "--enable-hierarchical-cache" not in native
+    assert "--schedule-policy" not in native
+    assert "--enable-strata-bubble-filling" in strata
+    assert strata[strata.index("--strata-delay-hit-threshold") + 1] == "100"
+    assert "--hicache-storage-backend" not in strata
+
+
+def test_controls_select_expected_io_and_incremental_mechanisms():
+    memcpy, _ = recipe.commands(args(ablation="memcpy-hicache"), 1)
+    kernel, _ = recipe.commands(args(ablation="kernel-hicache"), 1)
+    balanced, _ = recipe.commands(args("strata", "balanced-only"), 1)
+    delay, _ = recipe.commands(args("strata", "no-bubble"), 1)
+    assert memcpy[memcpy.index("--page-size") + 1] == "32"
+    assert memcpy[memcpy.index("--hicache-io-backend") + 1] == "direct"
+    assert kernel[kernel.index("--page-size") + 1] == "1"
+    assert kernel[kernel.index("--hicache-io-backend") + 1] == "kernel"
+    assert "--schedule-policy" not in kernel
+    assert "--strata-delay-hit-threshold" not in balanced
+    assert "--strata-delay-hit-threshold" in delay
+    assert "--enable-strata-bubble-filling" not in delay
+
+
+@pytest.mark.parametrize(
+    "route,ablation", [("native", "no-bubble"), ("strata", "memcpy-hicache")]
+)
+def test_reject_mislabeled_routes(route, ablation):
+    with pytest.raises(ValueError, match="does not belong"):
+        recipe.commands(args(route, ablation), 1)
+
+
+def test_failed_requests_remain_visible_in_summary():
+    result = dict(
+        completed=1,
+        duration=2,
+        request_throughput=0.5,
+        output_throughput=1,
+        ttfts=[0.1, 0],
+        ttfts_with_client_queue=[0.3, None],
+        client_queue_waits=[0.2, 0],
+        cached_tokens_details=[{"host": 12}, None],
+        errors=["", "failed"],
+    )
+    summary = recipe.summarize(result)
+    assert summary["errors"] == ["failed"]
+    assert summary["host_hit_tokens"] == 12
+    assert summary["ttft_with_client_queue"]["mean_s"] == 0.3
+
+
+def test_matrix_uses_achieved_native_rate_and_inherits_shared_budgets(tmp_path):
+    spec = importlib.util.spec_from_file_location(
+        "run_strata_matrix", ROOT / "benchmark/hicache/strata/run_matrix.py"
+    )
+    matrix = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(matrix)
+    server, client = recipe.commands(args(), 1)
+    manifest = dict(
+        status="completed",
+        route="native",
+        ablation="none",
+        expected_requests=2,
+        server=server,
+        client=client,
+        requested_rate=1,
+    )
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+    (tmp_path / "summary.json").write_text(
+        json.dumps(dict(errors=[], completed=2, request_throughput=0.2))
+    )
+    for seed in (42, 43, 44):
+        (tmp_path / f"trace-{seed}.json").write_text(
+            json.dumps(
+                dict(
+                    request_rate=1,
+                    requests=[dict(timestamp_ms=0), dict(timestamp_ms=1000)],
+                )
+            )
+        )
+    params = SimpleNamespace(
+        pilot=tmp_path,
+        trace_dir=tmp_path,
+        num_prompts=2,
+        gpu="GPU-test",
+        port=30000,
+        host_gb=128,
+        load_compute_ratio=87,
+        output=tmp_path / "matrix",
+    )
+    rows = matrix.matrix(params)
+    assert len(rows) == 90 and len({r["name"] for r in rows}) == 90
+    assert rows[0]["minimum_arrival_span_s"] == 20
+    for row in rows:
+        command = row["command"]
+        assert float(command[command.index("--rate") + 1]) == 0.2 * row["rate_factor"]
+        assert command[command.index("--gpu-tokens") + 1] == "65536"
+    manifest["status"] = "failed"
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match="fully completed"):
+        matrix.matrix(params)
