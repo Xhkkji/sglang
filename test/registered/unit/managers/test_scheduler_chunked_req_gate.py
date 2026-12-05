@@ -18,6 +18,7 @@ maybe_stub_sgl_kernel()
 from sglang.srt.managers.req import Req, ReqKvInfo
 from sglang.srt.managers.schedule_batch import NextBatchPlan
 from sglang.srt.managers.scheduler import Scheduler
+from sglang.srt.managers.strata_bubble import PrefillHold
 from sglang.srt.managers.scheduler_components.request_list import (
     IndexedReqList,
     KeyedReqList,
@@ -159,6 +160,27 @@ class TestStashGatePreservesPrefix(CustomTestCase):
         s.tree_cache.checkpoint.assert_called_once_with(
             req, up_to=self.POST_RESET_FILL_LEN
         )
+
+    def test_retained_unexecuted_chunk_is_neither_published_nor_aborted_early(self):
+        s, req = self._build(fill_len=self.POST_RESET_FILL_LEN)
+        s.strata_prefill_hold = PrefillHold()
+        s.strata_prefill_hold.retain(
+            SimpleNamespace(reqs=[req], hicache_consumer_index=0)
+        )
+        s.tree_cache.is_load_back_event_done = MagicMock(return_value=False)
+        s._pending_chunked_abort_req = req
+
+        class ReachedSelection(Exception):
+            pass
+
+        s.strata_prefill_hold.choose = MagicMock(side_effect=ReachedSelection)
+        with self.assertRaises(ReachedSelection):
+            Scheduler.get_next_batch_to_run(
+                s, running_batch=s.running_batch, last_batch=None
+            )
+        self.assertEqual(req.prefix_len, self.INITIAL_PREFIX_LEN)
+        self.assertIs(s._pending_chunked_abort_req, req)
+        s.tree_cache.checkpoint.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -537,6 +537,9 @@ class Scheduler(
 ):
     """A scheduler that manages a tensor parallel GPU worker."""
 
+    # No retained-batch state on native/default scheduler instances.
+    strata_prefill_hold = None
+
     # Logical-to-physical KV capacity ratio; defaults to 1 before pool init.
     kv_shard_widening: int = 1
     # Set by maybe_init_rust_server; a watchdog timeout reads it to dump. A
@@ -1497,6 +1500,10 @@ class Scheduler(
         # holder takes them: the running batch at the merge, the PD transfer
         # queue, HiSparse staging, or a requeue.
         self.prefill_launched_reqs = KeyedReqList(ListKind.PREFILL_LAUNCHED)
+        if self.server_args.enable_strata_bubble_filling:
+            from sglang.srt.managers.strata_bubble import PrefillHold
+
+            self.strata_prefill_hold = PrefillHold()
         # The current forward batch
         self.cur_batch_for_debug: Optional[ScheduleBatch] = None
         # The last forward batch
@@ -4655,6 +4662,12 @@ class Scheduler(
         Mirrors ``handle_bootstrap_failure``.
         """
         req = self._pending_chunked_abort_req
+        if self.strata_prefill_hold is not None and self.strata_prefill_hold.contains(
+            req
+        ):
+            # Prepared rows may still be written by H2D. Execute/drain the
+            # retained batch before the normal abort path can retire them.
+            return
         if req is None or req.pp_linker_verdict_pending:
             # A held chunk still owns the forward rows its verdict reports on.
             return
@@ -4776,6 +4789,10 @@ class Scheduler(
             # at prefix_len: it computed no new KV, so nothing to stash.
             if (
                 not self.chunked_req.pp_linker_verdict_pending
+                and not (
+                    self.strata_prefill_hold is not None
+                    and self.strata_prefill_hold.contains(self.chunked_req)
+                )
                 and self.chunked_req.extend_end > self.chunked_req.prefix_len
             ):
                 self.stash_chunked_request(self.chunked_req)
@@ -4840,7 +4857,16 @@ class Scheduler(
         if self._elastic_scale_down_in_transition():
             return NextBatchPlan(batch_to_run=None, running_batch=running_batch)
 
-        if self.dllm_config is not None:
+        if (
+            self.strata_prefill_hold is not None
+            and self.strata_prefill_hold.batch is not None
+        ):
+            # Do not create a second prefill or reuse its completion counter.
+            new_batch = self.strata_prefill_hold.choose(
+                self.tree_cache.is_load_back_event_done,
+                lambda: self._strata_can_fill_with_decode(running_batch),
+            )
+        elif self.dllm_config is not None:
             new_batch = self.get_new_batch_dllm(running_batch, staged)
         elif self._should_defer_prefill(running_batch):
             new_batch = None
@@ -4849,6 +4875,22 @@ class Scheduler(
             prefill_plan = self.get_new_batch_prefill(running_batch)
             new_batch = prefill_plan.batch_to_run
             running_batch = prefill_plan.running_batch
+
+            if (
+                self.strata_prefill_hold is not None
+                and new_batch is not None
+                and new_batch.hicache_consumer_index >= 0
+                and not self.tree_cache.is_load_back_event_done(
+                    new_batch.hicache_consumer_index
+                )
+                and self._strata_can_fill_with_decode(running_batch)
+            ):
+                self.strata_prefill_hold.retain(new_batch)
+                logger.debug(
+                    "Strata retains prefill for load event %s",
+                    new_batch.hicache_consumer_index,
+                )
+                new_batch = None
 
         need_mlp_sync = self.require_mlp_sync
         if (
@@ -4897,6 +4939,16 @@ class Scheduler(
             set_schedule_time_batch(ret)
 
         return NextBatchPlan(batch_to_run=ret, running_batch=running_batch)
+
+    def _strata_can_fill_with_decode(self, running_batch):
+        # Normal capacity checks protect held prefill allocations. Never retract
+        # another request just to fill a loading bubble.
+        return (
+            not running_batch.is_empty()
+            and not running_batch.is_prefill_only
+            and not self._reqs_finishing_inflight(running_batch)
+            and running_batch.check_decode_mem()
+        )
 
     def get_num_allocatable_reqs(
         self,
@@ -5250,7 +5302,7 @@ class Scheduler(
             if bounded_active
             else self.waiting_queue
         )
-        if self.server_args.schedule_policy == "strata-balanced":
+        if get_schedule().schedule_policy == "strata-balanced":
             from sglang.srt.managers.strata_hicache import native_admission_order
 
             candidates = native_admission_order(
@@ -5261,9 +5313,9 @@ class Scheduler(
                 # cannot. Use the native round-input match, including its
                 # logprob/tail cap, before taking Strata's read-only snapshot.
                 lambda req: req.init_next_round_input(self.tree_cache, cow_mamba=False),
-                self.server_args.strata_load_compute_ratio,
+                get_schedule().strata_load_compute_ratio,
                 inflight=(*self.prefill_launched_reqs, *self.chunked_reqs),
-                delay_hit_threshold=self.server_args.strata_delay_hit_threshold,
+                delay_hit_threshold=get_schedule().strata_delay_hit_threshold,
                 reorder=self.waiting_queue.reorder,
             )
         for req in candidates:
@@ -6719,6 +6771,11 @@ class Scheduler(
     def is_fully_idle(
         self, for_health_check=False, ignore_waiting=False, ignore_idle_batches=False
     ) -> bool:
+        if (
+            self.strata_prefill_hold is not None
+            and self.strata_prefill_hold.batch is not None
+        ):
+            return False
         # Health check piggybacks on running requests in process_output.
         # Only running_batch + waiting_queue guarantee active GPU processing;
         # disagg queues (bootstrap/prealloc/transfer) may have items without
@@ -7153,6 +7210,11 @@ class Scheduler(
             inflight_batches = [self.running_batch, self.last_batch]
         else:
             inflight_batches = [*self.running_mbs, *self.mbs]
+        if (
+            self.strata_prefill_hold is not None
+            and self.strata_prefill_hold.batch is not None
+        ):
+            inflight_batches.append(self.strata_prefill_hold.batch)
         if self.enable_continuous_input_polling and self.result_queue:
             # Polling can run intake before the newest queued batch becomes last_batch.
             inflight_batches.extend(batch for batch, _ in self.result_queue)

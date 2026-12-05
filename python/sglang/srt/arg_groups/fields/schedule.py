@@ -132,6 +132,10 @@ class Schedule(msgspec.Struct):
         Optional[int],
         "Experimental Strata delay-hit threshold in tokens beyond the native ready prefix. None leaves delay-hit disabled for the balanced-only ablation; the paper uses 100.",
     ] = None
+    enable_strata_bubble_filling: A[
+        bool,
+        "Experimental Strata: run independent decode while one prepared prefill's native HiCache load is pending. Requires normal non-overlap scheduling and disabled CUDA graphs.",
+    ] = False
     shortest_prefill_aging_factor: A[
         float,
         "With --schedule-policy shortest-prefill-first, each prefill token processed while a request waits lowers its rank by this many tokens, bounding its wait to about its uncached length divided by the factor, in processed tokens. 0 disables aging.",

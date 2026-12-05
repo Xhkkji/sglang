@@ -2,7 +2,7 @@
 
 This work uses a frozen upstream revision, not the GranuleKV integration tree.
 The current checkpoint supplies input preparation, trace replay, IO measurements
-and an explicitly experimental balanced-batch stage. It does **not** claim a
+and experimental balanced-batch, delay-hit and bubble-filling mechanisms. It does **not** claim a
 completed paper reproduction. Full-model experiments use native HiCache paths.
 
 ## Prepare a dataset once
@@ -90,8 +90,9 @@ HiCache write policy is write_through and size starts at `--hicache-size 128`.
 The upstream allocator interprets this as **128 decimal GB** (119.21 GiB), not
 128 GiB. Keep the actual byte budget in reports. This CPU cache is scaled from
 the paper; it is not the paper's 1 TB configuration. No SSD or driver switch is
-needed. The complete Strata route remains unavailable pending the lifecycle gates
-below; the balanced-batch stage has its own explicit experimental policy.
+needed. The experimental Strata route combines kernel IO, balanced admission,
+delay-hit and bubble filling. Performance acceptance remains separate from the
+initial lifecycle and numerical gates below.
 
 ## IO and attention interference
 
@@ -119,8 +120,8 @@ results must not be used as full-model scheduling calibration by themselves.
 
 1. Extend numerical coverage beyond the completed single-rank native/direct/kernel
    smoke, actual host restore and controlled balanced-batch cases.
-2. Retained-prefill/decode bubble filling; delay-hit has passed its initial
-   same-prefix, in-flight and leader-cancellation lifecycle checks.
+2. Broaden the completed initial delay-hit and retained-prefill/bubble lifecycle
+   checks to the matched larger-budget workload.
 3. Broaden the initial local model cost calibration across batch shapes.
 4. Matched LooGLE rate sweep and mechanism ablations; quality and lifecycle gates
    precede claims of speedup. Pending GPU gates remain explicit.
@@ -208,6 +209,45 @@ separation, short incidental prefixes and ready host bundles.
 The initial real-model gate ran three complete LooGLE questions sharing one
 document, then cancelled an in-flight leader while two followers waited. The
 followers completed, cache flush succeeded, and a subsequent request completed.
-This does not yet include retained-prefill/bubble cancellation or final rate
-curves. The transient tree is rebuilt per pass for clear lifetime boundaries;
+Retained-prefill/bubble cancellation is covered separately below; final rate
+curves remain pending. The transient tree is rebuilt per pass for clear lifetime boundaries;
 larger-queue CPU profiling remains part of the performance acceptance.
+
+### Retained-prefill bubble filling
+
+Add `--enable-strata-bubble-filling` to the balanced/delay-hit recipe. This first
+implementation requires independent decode, disabled prefill/decode CUDA graphs
+and non-overlap scheduler mode. It retains at most one already-prepared native
+prefill batch while its **real** HiCache completion event is pending. Independent
+decode runs only when native capacity checks allow it. When the load completes,
+or no independent decode fits, the retained prefill resumes with its original
+per-layer waits intact. No second prefill can reuse its completion counter.
+
+Native request lists, allocations and locks remain authoritative. A retained
+unexecuted chunk cannot be checkpointed or retired by cancellation; it is visible
+to abort handling and prevents an idle/flush decision. After execution/drain,
+normal native result and abort handling release it. The default native scheduler
+has no retained-batch object and uses its original selection path.
+
+The initial A40/Qwen7B/FP16 gate used 32768 GPU tokens, 8 decimal GB host cache,
+page1/kernel IO, chunk1024 and real LooGLE host restore concurrent with a 96-token
+independent decode. Normal completion, held-chunk cancellation, drain, flush and
+follow-up requests passed. CPU/native scheduler regression: 61 tests and eight
+subtests passed. A diagnostic CUDA-event sample measured 37.01 ms H2D and
+34.98 ms overlap with decode; another retained batch had zero device overlap
+because H2D completed before decode reached the GPU. Retention alone therefore
+does not prove actual overlap or a throughput improvement.
+
+`probe_server.py` records real load/decode intervals and per-request raw logits
+when launched with `STRATA_PROBE_OUTPUT=/new/results/logits.jsonl`. It deliberately
+synchronizes and copies logits to CPU, so **never use its HTTP times as serving
+performance**. Capture top16 to compare fixed reference top8 token IDs: a tie at
+the eighth position can change the returned token set without a numerical error.
+The existing raw-logit tolerance stays `atol=0.03, rtol=0.01`; the stricter,
+separate cold-vs-host logprob finding above is not reclassified by this gate.
+The matched native reference passed for all eight restored output positions,
+96 independent decode positions, and eight follow-up positions. Restored and
+follow-up raw logits were identical; decode maximum absolute delta was 0.078125
+and passed the unchanged combined absolute/relative criterion. Greedy argmax
+matched at every compared position. This is initial shape coverage, not a
+general claim of bitwise batch invariance.

@@ -443,6 +443,16 @@ def check_server_args(server_args: Any):
     validate_buckets_rule("--generation-tokens-buckets", cfg.generation_tokens_buckets)
 
     # Check scheduling policy
+    if cfg.enable_strata_bubble_filling:
+        assert cfg.schedule_policy == "strata-balanced", (
+            "Bubble filling requires strata-balanced"
+        )
+        assert not cfg.enable_mixed_chunk, (
+            "Bubble filling requires independent decode batches"
+        )
+        assert cfg.disable_prefill_cuda_graph and cfg.disable_decode_cuda_graph, (
+            "Initial bubble-filling validation requires disabled prefill/decode CUDA graphs"
+        )
     if cfg.strata_delay_hit_threshold is not None:
         assert (
             cfg.schedule_policy == "strata-balanced"
