@@ -1,0 +1,57 @@
+{
+  "model": "Qwen2.5-7B-Instruct",
+  "gpu": "A40",
+  "dtype": "float16",
+  "seed": 42,
+  "requests_per_run": 32,
+  "gpu_token_budget": 65536,
+  "nominal_host_bytes": 128000000000,
+  "p99_method": "nearest rank",
+  "native_control": "page1/kernel HiCache",
+  "results": [
+    {
+      "route": "native",
+      "rate": 0.12911475065668232,
+      "factor": 0.5,
+      "duration": 214.08571774605662,
+      "throughput": 0.14947283890258217,
+      "mean_ttft": 4.436389410489937,
+      "p99_ttft": 8.809636914171278,
+      "host_tokens": 79126,
+      "text_matches": 32
+    },
+    {
+      "route": "strata",
+      "rate": 0.12911475065668232,
+      "factor": 0.5,
+      "duration": 214.08593775797635,
+      "throughput": 0.149472685292277,
+      "mean_ttft": 4.410652844060678,
+      "p99_ttft": 9.217508863657713,
+      "host_tokens": 79126,
+      "text_matches": 32
+    },
+    {
+      "route": "native",
+      "rate": 0.3227868766417058,
+      "factor": 1.25,
+      "duration": 106.01049834024161,
+      "throughput": 0.3018568962603659,
+      "mean_ttft": 18.44120936919353,
+      "p99_ttft": 26.096852804534137,
+      "host_tokens": 66978,
+      "text_matches": 32
+    },
+    {
+      "route": "strata",
+      "rate": 0.3227868766417058,
+      "factor": 1.25,
+      "duration": 106.53389694634825,
+      "throughput": 0.3003738802131268,
+      "mean_ttft": 18.2000953516108,
+      "p99_ttft": 26.488881240598857,
+      "host_tokens": 59808,
+      "text_matches": 32
+    }
+  ]
+}
