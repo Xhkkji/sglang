@@ -109,6 +109,7 @@ class RequestFuncOutput:
     error: str = ""
     output_len: int = 0
     start_time: float = 0.0
+    client_queue_wait: float = 0.0  # Seconds waiting for the concurrency semaphore
     cached_tokens: int = 0
     cached_tokens_details: Optional[Dict[str, Any]] = None
     spec_accept_length: float = 0.0
@@ -1448,8 +1449,17 @@ async def benchmark(
     async def limited_request_func(request_func_input, pbar):
         if semaphore is None:
             return await request_func(request_func_input=request_func_input, pbar=pbar)
+        queued_at = time.perf_counter()
         async with semaphore:
-            return await request_func(request_func_input=request_func_input, pbar=pbar)
+            queue_wait = time.perf_counter() - queued_at
+            output = await request_func(request_func_input=request_func_input, pbar=pbar)
+            # Multi-turn sessions acquire once; only the first turn waits.
+            if isinstance(output, list):
+                if output:
+                    output[0].client_queue_wait = queue_wait
+            else:
+                output.client_queue_wait = queue_wait
+            return output
 
     # Warmup
     print(f"Starting warmup with {warmup_requests} sequences...")
@@ -1967,6 +1977,17 @@ async def benchmark(
         "input_lens": [output.prompt_len for output in outputs],
         "output_lens": output_lens,
         "ttfts": [output.ttft for output in outputs],
+        "client_queue_waits": [output.client_queue_wait for output in outputs],
+        # Preserve HTTP-only TTFT/latency above; these fields additionally
+        # include local concurrency admission, not tokenizer preparation.
+        "ttfts_with_client_queue": [
+            output.client_queue_wait + output.ttft if output.success else None
+            for output in outputs
+        ],
+        "latencies_with_client_queue": [
+            output.client_queue_wait + output.latency if output.success else None
+            for output in outputs
+        ],
         "itls": [output.itl for output in outputs],
         "generated_texts": [output.generated_text for output in outputs],
         "errors": [output.error for output in outputs],

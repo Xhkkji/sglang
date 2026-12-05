@@ -35,6 +35,8 @@ class _ServerHandler(BaseHTTPRequestHandler):
             return
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.server.arrivals.append((body["messages"][0]["content"], arrival))
+        if getattr(self.server, "response_delay", 0):
+            time.sleep(self.server.response_delay)
         message = {"role": "assistant", "content": "hi"}
         choice = {"index": 0, "message": message, "finish_reason": "length"}
         usage = {"completion_tokens": 1, "prompt_tokens": 1}
@@ -68,7 +70,14 @@ class _BenchmarkRunTestCase(CustomTestCase):
         self.output_dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.output_dir.cleanup)
 
-    def _run(self, rows, backend, use_trace_timestamps=False):
+    def _run(
+        self,
+        rows,
+        backend,
+        use_trace_timestamps=False,
+        max_concurrency=None,
+        output_details=False,
+    ):
         set_global_args(
             Namespace(
                 backend=backend,
@@ -88,7 +97,7 @@ class _BenchmarkRunTestCase(CustomTestCase):
                 random_output_len=None,
                 random_range_ratio=None,
                 output_file=os.path.join(self.output_dir.name, "result.jsonl"),
-                output_details=False,
+                output_details=output_details,
             )
         )
         base_url = f"http://127.0.0.1:{self.server.server_port}"
@@ -101,7 +110,7 @@ class _BenchmarkRunTestCase(CustomTestCase):
                 tokenizer=_Tokenizer(),
                 input_requests=rows,
                 request_rate=float("inf"),
-                max_concurrency=None,
+                max_concurrency=max_concurrency,
                 disable_tqdm=True,
                 lora_names=None,
                 lora_request_distribution=None,
@@ -134,6 +143,36 @@ class TestBenchServingTraceTimestamps(_BenchmarkRunTestCase):
         self.assertGreaterEqual(
             second_arrival - first_arrival, TRACE_GAP_MS / 1000.0 * 0.75
         )
+
+
+class TestBenchServingClientQueue(_BenchmarkRunTestCase):
+    def test_queue_delay_is_separate_and_counted_once_for_multi_turn(self):
+        self.server.response_delay = 0.08
+        for multi_turn in (False, True):
+            with self.subTest(multi_turn=multi_turn):
+                prompt = ["first", "second"] if multi_turn else "first"
+                rows = [
+                    DatasetRow(prompt=prompt, prompt_len=1, output_len=1)
+                    for _ in range(2)
+                ]
+                self._run(
+                    rows, backend="vllm-chat", max_concurrency=1, output_details=True
+                )
+                with open(os.path.join(self.output_dir.name, "result.jsonl")) as f:
+                    details = json.loads(f.readlines()[-1])
+                waits = details["client_queue_waits"]
+                if multi_turn:
+                    self.assertEqual(len(waits), 4)
+                    self.assertEqual(waits[1], 0)
+                    self.assertEqual(waits[3], 0)
+                    self.assertGreater(waits[2], 0.12)
+                else:
+                    self.assertEqual(len(waits), 2)
+                    self.assertGreater(waits[1], 0.06)
+                for wait, http_ttft, queued_ttft in zip(
+                    waits, details["ttfts"], details["ttfts_with_client_queue"]
+                ):
+                    self.assertAlmostEqual(queued_ttft, wait + http_ttft)
 
 
 class TestBenchServingCiCacheFlush(_BenchmarkRunTestCase):

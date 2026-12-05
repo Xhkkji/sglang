@@ -64,9 +64,12 @@ EOS; `--disable-ignore-eos` is for separate correctness runs.
 
 Clear GPU and host cache after compilation warmup for the cold LooGLE run.
 This differs from NarrativeQA CPU prewarming and GranuleKV SSD cold restore.
-The existing benchmark measures TTFT after acquiring its concurrency semaphore;
-its HTTP TTFT excludes client-side semaphore wait. End-to-end load experiments
-must also record that wait before interpreting saturated points.
+The existing HTTP TTFT is retained and excludes client-side semaphore wait.
+With `--output-details`, `client_queue_waits`, `ttfts_with_client_queue`, and
+`latencies_with_client_queue` additionally record local admission delay (seconds).
+For multi-turn sessions this delay is charged only to the first turn. These
+fields still exclude offline tokenization and trace preparation. Include them
+when interpreting saturated load points.
 
 ## A40 starting configurations
 
