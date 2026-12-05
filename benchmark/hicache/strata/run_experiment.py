@@ -246,11 +246,17 @@ def wait_owned_gpu_release(owned_pids, timeout=60):
         time.sleep(1)
 
 
+def check_available_port(port):
+    # Match the HTTP server's reuse of closed TIME_WAIT sockets while still
+    # refusing an actual listener. SO_REUSEPORT is deliberately not enabled.
+    with socket.socket() as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(("127.0.0.1", port))
+
+
 def execute(args, server_cmd, client_cmd, manifest):
     gpu = check_idle_gpu(args.gpu)
-    # Refuse an existing service even if its GPU is different.
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", args.port))
+    check_available_port(args.port)
     args.output.mkdir(parents=True, exist_ok=False)
     env = os.environ.copy()
     env.update(

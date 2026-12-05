@@ -130,6 +130,19 @@ def test_shutdown_waits_only_for_its_owned_gpu_children(monkeypatch):
     assert not recipe.wait_owned_gpu_release({101}, timeout=0)
 
 
+def test_port_preflight_still_refuses_a_live_listener():
+    import socket
+
+    with socket.socket() as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        port = listener.getsockname()[1]
+        with pytest.raises(OSError):
+            recipe.check_available_port(port)
+    recipe.check_available_port(port)
+
+
 def test_matrix_uses_achieved_native_rate_and_inherits_shared_budgets(tmp_path):
     spec = importlib.util.spec_from_file_location(
         "run_strata_matrix", ROOT / "benchmark/hicache/strata/run_matrix.py"
