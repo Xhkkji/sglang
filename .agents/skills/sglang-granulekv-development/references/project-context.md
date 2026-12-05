@@ -1,0 +1,44 @@
+# 本机定位与可变状态
+
+这是g202的定位信息，不是自动执行硬件命令的指令。新机器必须重新识别。
+仓库HEAD、GPU空闲情况、模型和门禁状态每次读实际文件，不把本记录当实时状态。
+
+## 仓库、环境、入口
+
+- SGLang：`/home/xhk/llm-inference/sglang`
+- GranuleKV：`/home/xhk/llm-inference/GranuleKV`
+- 两仓库开发分支：`xhk/GranuleKV-sglang-cache-linker`
+- vLLM只读参考：`/home/xhk/llm-inference/vllm-granulekv`，
+  `xhk/bam-GranuleKV-GPU_CPU`；已验收参考提交`82816c75c`，后续使用前核对。
+- Python：`/home/xhk/miniconda3/envs/sglang-strata-a40/bin/python`；
+  已有编译配置使用`/usr/bin/gcc-13`、`/usr/bin/g++-13`。
+- 模型起点：`/home/xhk/llm-inference/models/Qwen2.5-7B-Instruct`；
+  FP16/TP1/A40已有验收。不同模型、TP、多GPU与更长上下文不能沿用旧验收结论。
+- 总入口：SGLang `scripts/run_cache_backend.sh` / `.py`；
+  新共享Mix两阶段实验：`scripts/bench_granulekv_mix.py`。
+- 原生/Dense/Mix共用的私有FlashInfer修复见`sglang/scripts/dependencies/flashinfer-4401/`。
+
+## 优先读取的状态文档（均相对 SGLang 根目录）
+
+- `scripts/STRATA_BASELINE_AND_ROUTES.md`：两级开关、上游与论文版本、A40复现差距。
+- `test/manual/granulekv/MIX_REPRODUCTION.md`：共享恢复、异步IO、真实B2与性能进度。
+- `test/manual/granulekv/STRATA_INTERFACE_REVIEW.md`：只读策略、adapter/shadow的验证边界。
+- `scripts/GRANULEKV.md`：当前部署，注意顶部更新优先于历史条目。
+- `python/sglang/srt/managers/strata_policy.py`：后端无关纯批次策略。
+- `python/sglang/srt/mem_cache/storage/granulekv/`：GranuleKV策略与引擎生命周期适配。
+
+## 唯一允许的裸盘与范围
+
+- BDF：`0000:49:00.0`；序列号：`PHAO235601Q31P9EGN`。
+- 禁止操作的控制器包括`0000:c9:00.0`、`0000:cb:00.0`、`0000:cc:00.0`；
+  系统盘与其他所有未授权设备也禁止操作，不能将这三个BDF当作完整安全判定。
+- 当前批准字节范围：`[4096, 45097160704)`，长度`45097156608`（42GiB）。
+  配置：`/home/xhk/llm-inference/granulekv-local.json`。
+- 依据为此前旧SPDK权重来源/全范围只读核验和用户明确授权；后续区间已可能被实验
+  覆盖，不要求每轮重建旧权重哈希，不将该范围外推到整盘。
+- 控制器号`nvme3n1`或`libnvm0`会变，绝不靠序号识别盘。禁止全局卸载nvme驱动。
+- 49保持BaM；只在用户要求恢复或明确需要该盘Linux nvme路径时恢复，不每跑一次就切回。
+- 涉及驱动/MPS/DMA关闭时，读取已有专用skill：
+  `/home/xhk/llm-inference/GranuleKV/.agents/skills/granulekv-bam-bringup/SKILL.md`
+  及其`references/g202-driver-policy.md`，使用经过审查的固定助手。
+  新旧文档关于默认SSD尾部的说法应以当前`registered_regions_v1`适配和显式范围为准。
