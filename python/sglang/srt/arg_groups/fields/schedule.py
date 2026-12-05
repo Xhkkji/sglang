@@ -120,9 +120,14 @@ class Schedule(msgspec.Struct):
                 "hrrn",
                 "shortest-prefill-first",
                 "uniboost",
+                "strata-balanced",
             ],
         ),
     ] = "fcfs"
+    strata_load_compute_ratio: A[
+        Optional[float],
+        "Experimental Strata balanced batching: measured host-load tokens per compute token for this hardware/model. Requires native HiCache and schedule-policy=strata-balanced. Delay-hit and bubble filling are not yet enabled.",
+    ] = None
     shortest_prefill_aging_factor: A[
         float,
         "With --schedule-policy shortest-prefill-first, each prefill token processed while a request waits lowers its rank by this many tokens, bounding its wait to about its uncached length divided by the factor, in processed tokens. 0 disables aging.",

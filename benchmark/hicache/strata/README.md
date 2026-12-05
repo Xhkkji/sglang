@@ -1,9 +1,9 @@
 # Strata on native SGLang: reproducible inputs and IO measurements
 
 This work uses a frozen upstream revision, not the GranuleKV integration tree.
-The current checkpoint supplies input preparation, trace replay and an IO
-microbenchmark. It does **not** enable Strata scheduling or claim a completed
-paper reproduction. Full-model experiments use existing native HiCache paths.
+The current checkpoint supplies input preparation, trace replay, IO measurements
+and an explicitly experimental balanced-batch stage. It does **not** claim a
+completed paper reproduction. Full-model experiments use native HiCache paths.
 
 ## Prepare a dataset once
 
@@ -90,7 +90,8 @@ HiCache write policy is write_through and size starts at `--hicache-size 128`.
 The upstream allocator interprets this as **128 decimal GB** (119.21 GiB), not
 128 GiB. Keep the actual byte budget in reports. This CPU cache is scaled from
 the paper; it is not the paper's 1 TB configuration. No SSD or driver switch is
-needed. Strata policy selection remains unavailable until its model validation.
+needed. The complete Strata route remains unavailable pending the lifecycle gates
+below; the balanced-batch stage has its own explicit experimental policy.
 
 ## IO and attention interference
 
@@ -116,12 +117,75 @@ results must not be used as full-model scheduling calibration by themselves.
 
 ## Next validation gates
 
-1. Native + kernel + direct HiCache HTTP smoke and true host-hit numerical checks.
-2. Full-model loading/compute measurements and calibrated balanced batching.
-3. In-flight delay-hit lifecycle, then retained-prefill/decode bubble filling.
+1. Extend numerical coverage beyond the completed single-rank native/direct/kernel
+   smoke, actual host restore and controlled balanced-batch cases.
+2. In-flight delay-hit lifecycle, then retained-prefill/decode bubble filling.
+3. Broaden the initial local model cost calibration across batch shapes.
 4. Matched LooGLE rate sweep and mechanism ablations; quality and lifecycle gates
    precede claims of speedup. Pending GPU gates remain explicit.
 
 Keep dataset/benchmark commits separate from pure scheduling and engine adapters.
 These first utilities can be reviewed without GranuleKV, local machine paths,
 model weights or generated data. No upstream PR has been submitted.
+
+## Isolated full-model calibration and correctness
+
+`profile_server.py` forwards all arguments to `sglang.launch_server` and records
+CUDA-event durations around actual model forwards and native complete H2D loads.
+It deliberately synchronizes streams: use a dedicated idle GPU, disable overlap,
+and never use its HTTP times as performance results. This is separate from the
+attention-only `bench_io.py` measurement. Recalibrate after changing model, dtype,
+chunk size, page/layout, device or IO settings; the ratio is not a universal fit.
+
+`check_host_restore.py` runs distinct complete LooGLE documents until their KV
+exceeds twice the declared GPU token budget, then replays the first query. It
+requires real host-hit counters and compares generated IDs/logprobs. No private
+force-eviction or fake IO is used. Run only against a dedicated server: it flushes
+the server cache. Save each run to a new output path.
+
+```bash
+python benchmark/hicache/strata/check_host_restore.py \
+  --base-url http://127.0.0.1:30000 --trace /results/loogle-qwen7b/trace-42.json \
+  --model /models/Qwen2.5-7B-Instruct --gpu-token-budget 32768 \
+  --output /results/restore-direct.json
+```
+
+For IO attribution, repeat with kernel IO and `--reference` pointing to a saved
+**direct IO run at the same page size**. This requires identical output token IDs
+and logprobs at every recorded phase, matching cache-tier counts and key runtime
+configuration. A failed cold/hot numerical check remains in the reference report;
+passing IO parity does not overwrite that finding. Page32 is a paper baseline,
+not an interchangeable numerical reference for page1.
+
+Local A40 evidence: direct/page32 passed cold-vs-host checks. On page1, direct and
+kernel produced exactly equal token IDs/logprobs throughout cold, device-hit,
+eviction and host-restore phases. Both showed the same maximum cold-vs-host
+logprob delta 0.0014176 (one of eight generated tokens exceeded the strict 1e-3
+check). Diagnostic actual-model H2D checks passed byte equality on all 28 layers.
+These observations exclude a kernel-specific copy difference in this case; they
+do not claim general bitwise invariance across different attention batch shapes.
+
+## Experimental balanced-batch stage
+
+Add `--schedule-policy strata-balanced --strata-load-compute-ratio <measured>`
+to the kernel HiCache recipe. Default FCFS is unchanged. This stage requires
+TP/PP/DP=1, ordinary autoregressive full attention, native L1/L2 cache, and
+`--disable-overlap-schedule`; unsupported external storage, auxiliary KV, LoRA,
+priority scheduling and speculative paths are rejected. This is an experiment
+selector, not the complete `sglang -> strata` product route.
+
+The policy yields FIFO head, shared-host bundle hits, compute-balancing candidates,
+and deferred FIFO backfill. Every proposal still goes through native PrefillAdder
+capacity/readiness/locking/load-back. The adapter counts only successful
+admissions and their actual chunk lengths. Native `Req.init_next_round_input`
+provides the prefix and logprob/tail boundary; unrestricted ranking probes must
+not be used as admission snapshots. Queue, KV ownership and release stay native.
+
+Initial A40/Qwen7B/FP16/page1/chunk1024 calibration measured about 192 ms per
+1024-token model chunk and 37 ms for a 17258-token, 28-layer H2D load. Ratio87 is
+a local starting point (B1, 13K–30K LooGLE contexts, two H2D samples), not a
+universal or performance-optimized setting. Controlled real A/B host + C cold
+requests produced an A+C prefill, deferred B, then completed all three requests.
+Generated tokens matched native FCFS, and the emitted top8 raw logits passed the
+existing fixed `atol=0.03, rtol=0.01` criterion. A separate 16-request HTTP replay
+completed with real host hits. These are correctness checks, not speedup claims.

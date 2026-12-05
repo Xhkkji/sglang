@@ -64,3 +64,43 @@ def balanced_batch(
             selected.append(i)
     included = set(selected)
     return batch(), tuple(req for i, req in enumerate(queue) if i not in included)
+
+
+def admission_order(
+    candidates: Sequence[Candidate],
+    *,
+    admitted: Callable[[], tuple[Candidate, ...]],
+    bundle_hit: Callable[[tuple[Candidate, ...], Candidate], bool],
+    loading_bound: Callable[[tuple[Candidate, ...], Candidate], bool],
+):
+    """Algorithm 1 driven by live engine admission, not assumed reservations.
+
+    The consumer must apply native capacity/readiness checks to EVERY yielded
+    candidate and stop when its batch is full. On resume, only the consumer's
+    actually admitted work contributes to costs and bundle hits. Queue ownership
+    and the FIFO order of requests not admitted remain with the caller.
+    """
+    if not candidates:
+        return
+    head, *pending = candidates
+    before = len(admitted())
+    yield head
+    if len(admitted()) == before:
+        return  # Do not bypass a blocked FIFO head.
+    deferred = []
+    while pending:
+        batch = admitted()
+        # Recheck bundle hits after each accepted request, without charging
+        # rejected or skipped proposals as if they owned a shared prefix.
+        bundle_index = next(
+            (i for i, req in enumerate(pending) if bundle_hit(batch, req)), None
+        )
+        if bundle_index is not None:
+            yield pending.pop(bundle_index)
+            continue
+        req = pending.pop(0)
+        if loading_bound(batch, req):
+            deferred.append(req)
+        else:
+            yield req
+    yield from deferred

@@ -197,6 +197,9 @@ class CacheAwarePolicy(Enum):
     HRRN = "hrrn"  # highest response ratio next, token-based aging
     SHORTEST_PREFILL_FIRST = "shortest-prefill-first"
     UNIBOOST = "uniboost"  # tail-aware admission boosting (UniBoost)
+    STRATA = (
+        "strata-balanced"  # Experimental balanced batching; native admission below.
+    )
 
 
 class CacheAgnosticPolicy(Enum):
@@ -250,6 +253,21 @@ class SchedulePolicy:
                 "shortest_prefill_aging_factor requires schedule_policy=shortest-prefill-first"
             )
         self.tree_cache = tree_cache
+        if self.policy == CacheAwarePolicy.STRATA:
+            from sglang.srt.mem_cache.unified_cache.components import ComponentType
+
+            if not enable_hierarchical_cache or not isinstance(
+                tree_cache, UnifiedRadixCache
+            ):
+                raise ValueError("Strata requires native unified HiCache")
+            if (
+                set(tree_cache.components) != {ComponentType.FULL}
+                or tree_cache.buffer_pipeline is not None
+                or tree_cache.linker is not None
+            ):
+                raise ValueError(
+                    "Initial Strata adapter requires full-attention native L1/L2 cache"
+                )
         self.enable_hierarchical_cache = enable_hierarchical_cache
         self.enable_priority_scheduling = enable_priority_scheduling
         self.schedule_low_priority_values_first = schedule_low_priority_values_first
@@ -290,6 +308,10 @@ class SchedulePolicy:
     ) -> List[Req]:
         """The waiting requests in the order the policy admits them."""
         waiting_queue = list(waiting)
+        if self.policy == CacheAwarePolicy.STRATA:
+            # Keep queued requests in FIFO order. Selection happens after the
+            # real PrefillAdder exists, using only its successful admissions.
+            return waiting_queue
         if self._bounded_active or (
             len(waiting_queue) > WAITING_QUEUE_PREFIX_MATCH_MAX
             and self._bounded_lpm_enabled
@@ -579,10 +601,11 @@ class SchedulePolicy:
                     # UniBoost still works without a prefix cache: every
                     # prompt token counts as uncached work.
                     return policy_enum
-                if policy_enum == CacheAwarePolicy.SHORTEST_PREFILL_FIRST:
-                    raise ValueError(
-                        "Experimental shortest-prefill-first requires prefix caching"
-                    )
+                if policy_enum in (
+                    CacheAwarePolicy.SHORTEST_PREFILL_FIRST,
+                    CacheAwarePolicy.STRATA,
+                ):
+                    raise ValueError(f"Experimental {policy} requires prefix caching")
                 # If tree_cache is disabled, using CacheAgnosticPolicy policy
                 return CacheAgnosticPolicy.FCFS
             return policy_enum

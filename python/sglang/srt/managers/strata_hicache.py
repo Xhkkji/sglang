@@ -3,11 +3,15 @@
 No page allocation, transfers, queue mutation or ownership. All candidates must
 be matched through the engine before taking one tree snapshot. The engine must
 revalidate admission; these views are not leases and expire after this pass.
-This module is not yet wired into the production scheduler.
+Enabled only by the explicit experimental strata-balanced scheduling policy.
 """
 
-from dataclasses import dataclass
+import logging
+import math
+from dataclasses import dataclass, replace
 from typing import Hashable, Sequence
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -104,3 +108,65 @@ def bundle_hit(batch: Sequence[HiCacheCandidate], candidate: HiCacheCandidate) -
         )
         for span in candidate.host_spans
     )
+
+
+def native_admission_order(requests, tree_cache, adder, match, load_compute_ratio):
+    """Select against actual admitted shapes; native PrefillAdder owns capacity.
+
+    The ratio is host tokens / compute tokens, measured for this model/hardware.
+    A continued chunk contributes its actual compute, but no speculative load.
+    Rejections never create a fictitious bundle hit or compute budget.
+    """
+    from sglang.srt.managers.strata_policy import admission_order
+
+    if not math.isfinite(load_compute_ratio) or load_compute_ratio <= 0:
+        raise ValueError("Strata needs a positive calibrated load/compute ratio")
+    requests = tuple(requests)
+    for req in requests:
+        match(req)
+    views = snapshot_candidates(requests, tree_cache.tree_core)
+    by_id = {r.rid: view for r, view in zip(requests, views)}
+
+    def admitted():
+        result = []
+        for req in adder.can_run_list:
+            view = by_id.get(req.rid)
+            if view is None:  # Already-admitted continued prefill chunk.
+                view = HiCacheCandidate(
+                    req.rid,
+                    len(req.full_untruncated_fill_ids),
+                    req.prefix_len,
+                    req.extend_len,
+                    (),
+                )
+            result.append(replace(view, compute_tokens=req.extend_len))
+        return tuple(result)
+
+    def loading_bound(batch, req):
+        view = by_id[req.rid]
+        # Price only compute available in THIS batch, not the uncomputed tail
+        # of a chunked request. The engine still chooses the final chunk shape.
+        compute = min(view.compute_tokens, max(0, adder.rem_input_tokens))
+        if adder.rem_chunk_tokens is not None:
+            compute = min(compute, max(0, adder.rem_chunk_tokens))
+        work = sum(r.compute_tokens for r in batch) + compute
+        return host_tokens((*batch, view)) > load_compute_ratio * work
+
+    order = admission_order(
+        requests,
+        admitted=admitted,
+        bundle_hit=lambda batch, req: bundle_hit(batch, by_id[req.rid]),
+        loading_bound=loading_bound,
+    )
+
+    def iterate():
+        for req in order:
+            if logger.isEnabledFor(logging.DEBUG):
+                logger.debug(
+                    "Strata proposes %s after admitted %s",
+                    req.rid,
+                    [r.rid for r in adder.can_run_list],
+                )
+            yield req
+
+    return iterate()

@@ -443,6 +443,33 @@ def check_server_args(server_args: Any):
     validate_buckets_rule("--generation-tokens-buckets", cfg.generation_tokens_buckets)
 
     # Check scheduling policy
+    if cfg.schedule_policy == "strata-balanced":
+        ratio = cfg.strata_load_compute_ratio
+        assert ratio is not None and math.isfinite(ratio) and ratio > 0, (
+            "Experimental Strata requires --strata-load-compute-ratio calibrated for this model/hardware"
+        )
+        assert cfg.enable_hierarchical_cache and not cfg.disable_radix_cache, (
+            "Strata requires native HiCache and prefix caching"
+        )
+        assert cfg.hicache_storage_backend is None and not cfg.enable_lmcache, (
+            "Initial Strata adapter supports native L1/L2 only"
+        )
+        assert cfg.tp_size == 1 and cfg.pp_size == 1 and cfg.dp_size == 1, (
+            "Initial Strata validation supports single-rank execution"
+        )
+        assert cfg.disable_overlap_schedule and cfg.disaggregation_mode == "null", (
+            "Initial Strata validation requires the normal non-overlap scheduler"
+        )
+        assert not cfg.enable_lora and not cfg.enable_priority_scheduling, (
+            "Initial Strata adapter does not support LoRA or priority preemption"
+        )
+        assert cfg.speculative_algorithm is None, (
+            "Initial Strata adapter requires ordinary autoregressive generation"
+        )
+    elif cfg.strata_load_compute_ratio is not None:
+        raise ValueError(
+            "--strata-load-compute-ratio requires --schedule-policy strata-balanced"
+        )
     # A PP stage whose transfer poll lags releases requests later, so its gamma diverges.
     assert not (
         cfg.enable_uniboost_gamma_ada

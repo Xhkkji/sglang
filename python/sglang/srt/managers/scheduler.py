@@ -5250,6 +5250,19 @@ class Scheduler(
             if bounded_active
             else self.waiting_queue
         )
+        if self.server_args.schedule_policy == "strata-balanced":
+            from sglang.srt.managers.strata_hicache import native_admission_order
+
+            candidates = native_admission_order(
+                candidates,
+                self.tree_cache,
+                adder,
+                # Ranking probes can include the terminal token; admission
+                # cannot. Use the native round-input match, including its
+                # logprob/tail cap, before taking Strata's read-only snapshot.
+                lambda req: req.init_next_round_input(self.tree_cache, cow_mamba=False),
+                self.server_args.strata_load_compute_ratio,
+            )
         for req in candidates:
             if bounded_active and not self.policy.allows_admission(req):
                 break
