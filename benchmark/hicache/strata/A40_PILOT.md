@@ -74,6 +74,42 @@ earlier direct/page1 versus kernel/page1 diagnostic
 and fixed-tolerance raw-logit gates remain the IO/numerical attribution evidence.
 Semantic answer accuracy across the full dataset has not been evaluated.
 
+## Completed short end-to-end load check
+
+The selected four-run scope completed on the same idle A40: native kernel
+HiCache versus full Strata, first 32 requests of seed 42, at 0.5 and 1.25 times the
+original native pilot completion rate. All common settings above were retained.
+These 32 requests cover 26 documents, 640826 input tokens and 415 output tokens.
+Each rate uses identical arrival timestamps and request content across routes.
+The ordinary server was used, without synchronized diagnostic instrumentation.
+
+| Nominal arrival (req/s) | Route | Completed | Time (s) | Achieved req/s | Mean TTFT (s) | P99 TTFT (s) | Text match within rate |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.1291 | Native kernel HiCache | 32/32 | 214.09 | 0.1495 | 4.44 | 8.81 | 32/32 |
+| 0.1291 | Full Strata | 32/32 | 214.09 | 0.1495 | 4.41 | 9.22 | 32/32 |
+| 0.3228 | Native kernel HiCache | 32/32 | 106.01 | 0.3019 | 18.44 | 26.10 | 32/32 |
+| 0.3228 | Full Strata | 32/32 | 106.53 | 0.3004 | 18.20 | 26.49 | 32/32 |
+
+All 128 requests succeeded. At each rate, both routes produced identical text on
+32/32 requests, had equal input/output lengths, and their servers exited with
+code 0 and released the owned CUDA workers. The low-rate total times are limited
+by arrival pacing. A finite Poisson trace can have a realized arrival/completion
+rate above its nominal rate; these columns use different definitions.
+
+Mean TTFT differed by about 0.6% at low rate and 1.3% at the higher rate. Throughput
+was essentially equal at low rate and about 0.5% lower for Strata at the higher
+rate. These single-seed small differences do not establish a performance gain.
+Together with the 64-request overloaded pilot, the evidence suggests the larger
+mean-latency change appears with heavier queueing and prefix reuse; this is a
+hypothesis to test, not a demonstrated universal advantage.
+
+The 32-request points use a smaller cohort than the 64-request rate 1 pilot; do not
+plot them as one fixed-workload curve. P99 in these tables uses nearest rank;
+at 32 or 64 samples it is the maximum observed latency, not a reliable population
+tail estimate. Full request measurements are retained in the local evidence.
+The short check does not establish seed variance, full-cohort QA accuracy or
+multi-rank/graph compatibility. No additional full 90-run matrix was launched.
+
 ## CPU policy cost diagnostic
 
 Outside the HTTP performance run, the transient delay-hit index was measured on
@@ -91,8 +127,8 @@ The full filtered cohort has 2206 queries. At native pilot achieved throughput
 about 382.7 hours just for their trace arrival spans when run serially. A 64-query
 scheduling-only matrix needs about 3.62 hours of arrival time; startup and drain
 add to both estimates. Reduced-cohort results must be labeled accordingly.
-The next accepted scope is smaller: native kernel HiCache versus full Strata,
-32 requests, seed42, at 0.5 and 1.25 times the native pilot completion rate
+The completed short scope is smaller: native kernel HiCache versus full Strata,
+32 requests, seed 42, at 0.5 and 1.25 times the native pilot completion rate
 (approximately 0.1291 and 0.3228 requests/s). This is four runs with about ten
 minutes of trace arrival spans, plus server initialization and final drain.
 It is a short trend check; the expanded 90-run matrix is not required to complete

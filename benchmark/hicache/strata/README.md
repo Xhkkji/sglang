@@ -123,8 +123,10 @@ results must not be used as full-model scheduling calibration by themselves.
 2. Broaden the completed initial delay-hit and retained-prefill/bubble lifecycle
    checks to the matched larger-budget workload.
 3. Broaden the initial local model cost calibration across batch shapes.
-4. Matched LooGLE rate sweep and mechanism ablations; quality and lifecycle gates
-   precede claims of speedup. Pending GPU gates remain explicit.
+4. Broader matched LooGLE rate sweeps and mechanism ablations. The initial
+   six-recipe/64-request pilot and two-rate/32-request native-kernel versus
+   Strata check are complete (see A40_PILOT.md); they do not establish seed
+   variance or general speedup. Pending GPU/configuration gates remain explicit.
 
 Keep dataset/benchmark commits separate from pure scheduling and engine adapters.
 These first utilities can be reviewed without GranuleKV, local machine paths,
