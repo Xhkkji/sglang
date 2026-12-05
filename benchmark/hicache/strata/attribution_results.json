@@ -1,0 +1,2621 @@
+{
+  "scope": "A40 Qwen2.5-7B FP16, TP1, 32768 GPU tokens, 8 decimal GB host; three repetitions per case",
+  "timing": "ordinary HTTP medians; traced event intervals retained separately",
+  "routes": {
+    "native-plain": {
+      "solo_ttft_ms": [
+        90.39083682000637,
+        62.818095088005066,
+        73.43457732349634
+      ],
+      "concurrent_ttft_ms": [
+        79.13991715759039,
+        81.16943947970867,
+        83.10428448021412
+      ],
+      "decode_e2e_ms": [
+        2926.5415286645293,
+        2926.2731866911054,
+        2924.9018728733063
+      ],
+      "all_output_ids_equal": true,
+      "host_tokens_per_restore": 14224
+    },
+    "strata-no-bubble-plain": {
+      "solo_ttft_ms": [
+        79.11712024360895,
+        70.9751695394516,
+        73.50497134029865
+      ],
+      "concurrent_ttft_ms": [
+        81.46347105503082,
+        80.4631020873785,
+        80.33709786832333
+      ],
+      "decode_e2e_ms": [
+        2930.298306979239,
+        2921.924689784646,
+        2922.0641124993563
+      ],
+      "all_output_ids_equal": true,
+      "host_tokens_per_restore": 14224
+    },
+    "strata-plain": {
+      "solo_ttft_ms": [
+        86.88952773809433,
+        73.38063232600689,
+        71.94491196423769
+      ],
+      "concurrent_ttft_ms": [
+        109.28103234618902,
+        107.21759870648384,
+        108.43675676733255
+      ],
+      "decode_e2e_ms": [
+        2925.708817318082,
+        2918.2871486991644,
+        2918.341640383005
+      ],
+      "all_output_ids_equal": true,
+      "host_tokens_per_restore": 14224
+    },
+    "native-trace": {
+      "solo_ttft_ms": [
+        90.21592605859041,
+        76.4406155794859,
+        76.00019406527281
+      ],
+      "concurrent_ttft_ms": [
+        85.47900430858135,
+        84.07458569854498,
+        84.32820439338684
+      ],
+      "decode_e2e_ms": [
+        2939.232456497848,
+        2933.635825291276,
+        2933.6915630847216
+      ],
+      "all_output_ids_equal": true,
+      "host_tokens_per_restore": 14224,
+      "events": {
+        "h2d": [
+          {
+            "load_id": 0,
+            "tokens": 14224,
+            "h2d_ms": 35.372032165527344,
+            "decode_overlap_ms": 0.0,
+            "prefill_overlap_ms": 33.4375,
+            "wait_window_ms": 1.75390625,
+            "pending_wait_window_ms": 0.1376953125,
+            "wait_calls": 672,
+            "prefill_wait_window_ms": 0.224609375,
+            "pending_wait_calls": 66,
+            "requests": [
+              "case-0-solo-restore"
+            ],
+            "per_layer": [
+              {
+                "layer": 0,
+                "wait_window_ms": 0.4111328125,
+                "calls": 24,
+                "pending_calls": 0
+              },
+              {
+                "layer": 1,
+                "wait_window_ms": 0.05078125,
+                "calls": 24,
+                "pending_calls": 0
+              },
+              {
+                "layer": 2,
+                "wait_window_ms": 0.046875,
+                "calls": 24,
+                "pending_calls": 0
+              },
+              {
+                "layer": 3,
+                "wait_window_ms": 0.0517578125,
+                "calls": 24,
+                "pending_calls": 0
+              },
+              {
+                "layer": 4,
+                "wait_window_ms": 0.048828125,
+                "calls": 24,
+                "pending_calls": 0
+              },
+              {
+                "layer": 5,
+                "wait_window_ms": 0.046875,
+                "calls": 24,
+                "pending_calls": 0
+              },
+              {
+                "layer": 6,
+                "wait_window_ms": 0.048828125,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 7,
+                "wait_window_ms": 0.0478515625,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 8,
+                "wait_window_ms": 0.048828125,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 9,
+                "wait_window_ms": 0.0498046875,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 10,
+                "wait_window_ms": 0.0517578125,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 11,
+                "wait_window_ms": 0.05078125,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 12,
+                "wait_window_ms": 0.05078125,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 13,
+                "wait_window_ms": 0.0517578125,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 14,
+                "wait_window_ms": 0.0498046875,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 15,
+                "wait_window_ms": 0.05078125,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 16,
+                "wait_window_ms": 0.0517578125,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 17,
+                "wait_window_ms": 0.048828125,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 18,
+                "wait_window_ms": 0.048828125,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 19,
+                "wait_window_ms": 0.0478515625,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 20,
+                "wait_window_ms": 0.0498046875,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 21,
+                "wait_window_ms": 0.046875,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 22,
+                "wait_window_ms": 0.052734375,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 23,
+                "wait_window_ms": 0.0478515625,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 24,
+                "wait_window_ms": 0.0537109375,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 25,
+                "wait_window_ms": 0.0498046875,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 26,
+                "wait_window_ms": 0.05078125,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 27,
+                "wait_window_ms": 0.0478515625,
+                "calls": 24,
+                "pending_calls": 3
+              }
+            ]
+          },
+          {
+            "load_id": 1,
+            "tokens": 14224,
+            "h2d_ms": 33.54828643798828,
+            "decode_overlap_ms": 0.0,
+            "prefill_overlap_ms": 31.85546875,
+            "wait_window_ms": 0.630859375,
+            "pending_wait_window_ms": 0.373046875,
+            "wait_calls": 84,
+            "prefill_wait_window_ms": 0.630859375,
+            "pending_wait_calls": 66,
+            "requests": [
+              "case-0-decode-restore"
+            ],
+            "per_layer": [
+              {
+                "layer": 0,
+                "wait_window_ms": 0.056640625,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 1,
+                "wait_window_ms": 0.021484375,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 2,
+                "wait_window_ms": 0.048828125,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 3,
+                "wait_window_ms": 0.048828125,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 4,
+                "wait_window_ms": 0.041015625,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 5,
+                "wait_window_ms": 0.041015625,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 6,
+                "wait_window_ms": 0.0390625,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 7,
+                "wait_window_ms": 0.041015625,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 8,
+                "wait_window_ms": 0.052734375,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 9,
+                "wait_window_ms": 0.03515625,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 10,
+                "wait_window_ms": 0.05078125,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 11,
+                "wait_window_ms": 0.05078125,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 12,
+                "wait_window_ms": 0.005859375,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 13,
+                "wait_window_ms": 0.0078125,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 14,
+                "wait_window_ms": 0.005859375,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 15,
+                "wait_window_ms": 0.005859375,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 16,
+                "wait_window_ms": 0.005859375,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 17,
+                "wait_window_ms": 0.005859375,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 18,
+                "wait_window_ms": 0.005859375,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 19,
+                "wait_window_ms": 0.0078125,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 20,
+                "wait_window_ms": 0.0078125,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 21,
+                "wait_window_ms": 0.005859375,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 22,
+                "wait_window_ms": 0.005859375,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 23,
+                "wait_window_ms": 0.005859375,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 24,
+                "wait_window_ms": 0.0078125,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 25,
+                "wait_window_ms": 0.0078125,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 26,
+                "wait_window_ms": 0.005859375,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 27,
+                "wait_window_ms": 0.005859375,
+                "calls": 3,
+                "pending_calls": 3
+              }
+            ]
+          },
+          {
+            "load_id": 2,
+            "tokens": 14224,
+            "h2d_ms": 33.43155288696289,
+            "decode_overlap_ms": 0.0,
+            "prefill_overlap_ms": 31.7421875,
+            "wait_window_ms": 2.1953125,
+            "pending_wait_window_ms": 0.375,
+            "wait_calls": 672,
+            "prefill_wait_window_ms": 0.58203125,
+            "pending_wait_calls": 66,
+            "requests": [
+              "case-1-solo-restore"
+            ],
+            "per_layer": [
+              {
+                "layer": 0,
+                "wait_window_ms": 0.4140625,
+                "calls": 24,
+                "pending_calls": 0
+              },
+              {
+                "layer": 1,
+                "wait_window_ms": 0.046875,
+                "calls": 24,
+                "pending_calls": 0
+              },
+              {
+                "layer": 2,
+                "wait_window_ms": 0.07421875,
+                "calls": 24,
+                "pending_calls": 0
+              },
+              {
+                "layer": 3,
+                "wait_window_ms": 0.08203125,
+                "calls": 24,
+                "pending_calls": 0
+              },
+              {
+                "layer": 4,
+                "wait_window_ms": 0.09375,
+                "calls": 24,
+                "pending_calls": 0
+              },
+              {
+                "layer": 5,
+                "wait_window_ms": 0.11328125,
+                "calls": 24,
+                "pending_calls": 0
+              },
+              {
+                "layer": 6,
+                "wait_window_ms": 0.09765625,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 7,
+                "wait_window_ms": 0.07421875,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 8,
+                "wait_window_ms": 0.046875,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 9,
+                "wait_window_ms": 0.06640625,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 10,
+                "wait_window_ms": 0.1171875,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 11,
+                "wait_window_ms": 0.0859375,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 12,
+                "wait_window_ms": 0.1015625,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 13,
+                "wait_window_ms": 0.05078125,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 14,
+                "wait_window_ms": 0.0390625,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 15,
+                "wait_window_ms": 0.05078125,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 16,
+                "wait_window_ms": 0.04296875,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 17,
+                "wait_window_ms": 0.046875,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 18,
+                "wait_window_ms": 0.05859375,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 19,
+                "wait_window_ms": 0.0703125,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 20,
+                "wait_window_ms": 0.05859375,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 21,
+                "wait_window_ms": 0.05078125,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 22,
+                "wait_window_ms": 0.0390625,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 23,
+                "wait_window_ms": 0.0546875,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 24,
+                "wait_window_ms": 0.0625,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 25,
+                "wait_window_ms": 0.05078125,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 26,
+                "wait_window_ms": 0.05078125,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 27,
+                "wait_window_ms": 0.0546875,
+                "calls": 24,
+                "pending_calls": 3
+              }
+            ]
+          },
+          {
+            "load_id": 3,
+            "tokens": 14224,
+            "h2d_ms": 33.48582458496094,
+            "decode_overlap_ms": 0.0,
+            "prefill_overlap_ms": 31.796875,
+            "wait_window_ms": 0.578125,
+            "pending_wait_window_ms": 0.3671875,
+            "wait_calls": 84,
+            "prefill_wait_window_ms": 0.578125,
+            "pending_wait_calls": 66,
+            "requests": [
+              "case-1-decode-restore"
+            ],
+            "per_layer": [
+              {
+                "layer": 0,
+                "wait_window_ms": 0.06640625,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 1,
+                "wait_window_ms": 0.0,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 2,
+                "wait_window_ms": 0.0234375,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 3,
+                "wait_window_ms": 0.04296875,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 4,
+                "wait_window_ms": 0.0390625,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 5,
+                "wait_window_ms": 0.0390625,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 6,
+                "wait_window_ms": 0.04296875,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 7,
+                "wait_window_ms": 0.03515625,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 8,
+                "wait_window_ms": 0.0390625,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 9,
+                "wait_window_ms": 0.04296875,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 10,
+                "wait_window_ms": 0.03515625,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 11,
+                "wait_window_ms": 0.03125,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 12,
+                "wait_window_ms": 0.0546875,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 13,
+                "wait_window_ms": 0.0,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 14,
+                "wait_window_ms": 0.0078125,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 15,
+                "wait_window_ms": 0.00390625,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 16,
+                "wait_window_ms": 0.00390625,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 17,
+                "wait_window_ms": 0.0,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 18,
+                "wait_window_ms": 0.0,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 19,
+                "wait_window_ms": 0.01171875,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 20,
+                "wait_window_ms": 0.0,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 21,
+                "wait_window_ms": 0.01171875,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 22,
+                "wait_window_ms": 0.01171875,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 23,
+                "wait_window_ms": 0.01171875,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 24,
+                "wait_window_ms": 0.00390625,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 25,
+                "wait_window_ms": 0.0078125,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 26,
+                "wait_window_ms": 0.0,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 27,
+                "wait_window_ms": 0.01171875,
+                "calls": 3,
+                "pending_calls": 3
+              }
+            ]
+          },
+          {
+            "load_id": 4,
+            "tokens": 14224,
+            "h2d_ms": 33.47865676879883,
+            "decode_overlap_ms": 0.0,
+            "prefill_overlap_ms": 31.8203125,
+            "wait_window_ms": 2.24609375,
+            "pending_wait_window_ms": 0.4609375,
+            "wait_calls": 672,
+            "prefill_wait_window_ms": 0.72265625,
+            "pending_wait_calls": 66,
+            "requests": [
+              "case-2-solo-restore"
+            ],
+            "per_layer": [
+              {
+                "layer": 0,
+                "wait_window_ms": 0.47265625,
+                "calls": 24,
+                "pending_calls": 0
+              },
+              {
+                "layer": 1,
+                "wait_window_ms": 0.0703125,
+                "calls": 24,
+                "pending_calls": 0
+              },
+              {
+                "layer": 2,
+                "wait_window_ms": 0.1171875,
+                "calls": 24,
+                "pending_calls": 0
+              },
+              {
+                "layer": 3,
+                "wait_window_ms": 0.07421875,
+                "calls": 24,
+                "pending_calls": 0
+              },
+              {
+                "layer": 4,
+                "wait_window_ms": 0.0703125,
+                "calls": 24,
+                "pending_calls": 0
+              },
+              {
+                "layer": 5,
+                "wait_window_ms": 0.09375,
+                "calls": 24,
+                "pending_calls": 0
+              },
+              {
+                "layer": 6,
+                "wait_window_ms": 0.078125,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 7,
+                "wait_window_ms": 0.09765625,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 8,
+                "wait_window_ms": 0.10546875,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 9,
+                "wait_window_ms": 0.0859375,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 10,
+                "wait_window_ms": 0.08984375,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 11,
+                "wait_window_ms": 0.09375,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 12,
+                "wait_window_ms": 0.1015625,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 13,
+                "wait_window_ms": 0.078125,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 14,
+                "wait_window_ms": 0.02734375,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 15,
+                "wait_window_ms": 0.0390625,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 16,
+                "wait_window_ms": 0.05078125,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 17,
+                "wait_window_ms": 0.03125,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 18,
+                "wait_window_ms": 0.0390625,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 19,
+                "wait_window_ms": 0.02734375,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 20,
+                "wait_window_ms": 0.0625,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 21,
+                "wait_window_ms": 0.03125,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 22,
+                "wait_window_ms": 0.05859375,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 23,
+                "wait_window_ms": 0.05078125,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 24,
+                "wait_window_ms": 0.0390625,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 25,
+                "wait_window_ms": 0.05859375,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 26,
+                "wait_window_ms": 0.0546875,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 27,
+                "wait_window_ms": 0.046875,
+                "calls": 24,
+                "pending_calls": 3
+              }
+            ]
+          },
+          {
+            "load_id": 5,
+            "tokens": 14224,
+            "h2d_ms": 33.58924865722656,
+            "decode_overlap_ms": 0.0,
+            "prefill_overlap_ms": 31.9296875,
+            "wait_window_ms": 0.7109375,
+            "pending_wait_window_ms": 0.4609375,
+            "wait_calls": 84,
+            "prefill_wait_window_ms": 0.7109375,
+            "pending_wait_calls": 69,
+            "requests": [
+              "case-2-decode-restore"
+            ],
+            "per_layer": [
+              {
+                "layer": 0,
+                "wait_window_ms": 0.0546875,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 1,
+                "wait_window_ms": 0.046875,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 2,
+                "wait_window_ms": 0.0390625,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 3,
+                "wait_window_ms": 0.0546875,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 4,
+                "wait_window_ms": 0.0546875,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 5,
+                "wait_window_ms": 0.0390625,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 6,
+                "wait_window_ms": 0.046875,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 7,
+                "wait_window_ms": 0.046875,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 8,
+                "wait_window_ms": 0.0390625,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 9,
+                "wait_window_ms": 0.0546875,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 10,
+                "wait_window_ms": 0.0546875,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 11,
+                "wait_window_ms": 0.0390625,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 12,
+                "wait_window_ms": 0.046875,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 13,
+                "wait_window_ms": 0.015625,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 14,
+                "wait_window_ms": 0.0078125,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 15,
+                "wait_window_ms": 0.0078125,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 16,
+                "wait_window_ms": 0.0078125,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 17,
+                "wait_window_ms": 0.0078125,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 18,
+                "wait_window_ms": 0.0,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 19,
+                "wait_window_ms": 0.0078125,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 20,
+                "wait_window_ms": 0.0078125,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 21,
+                "wait_window_ms": 0.0078125,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 22,
+                "wait_window_ms": 0.0,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 23,
+                "wait_window_ms": 0.0078125,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 24,
+                "wait_window_ms": 0.0078125,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 25,
+                "wait_window_ms": 0.0,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 26,
+                "wait_window_ms": 0.0078125,
+                "calls": 3,
+                "pending_calls": 3
+              },
+              {
+                "layer": 27,
+                "wait_window_ms": 0.0,
+                "calls": 3,
+                "pending_calls": 3
+              }
+            ]
+          }
+        ],
+        "counts": {
+          "bubble_retain": 0,
+          "bubble_continue": 0,
+          "bubble_resume": 0
+        },
+        "timing_scope": "CUDA stream/event windows include host launch gaps; overlaps do not prove simultaneous active SM instructions",
+        "schedule": {
+          "cpu": {
+            "count": 691,
+            "total_ms": 1043.7445899997967,
+            "median_ms": 0.29295400000250993,
+            "max_ms": 479.52783200000226
+          },
+          "wall": {
+            "count": 691,
+            "total_ms": 1049.0564880892634,
+            "median_ms": 0.29327627271413803,
+            "max_ms": 485.0429892539978
+          }
+        },
+        "h2d_submit": {
+          "cpu": {
+            "count": 6,
+            "total_ms": 4.563922999992087,
+            "median_ms": 0.7255244999981869,
+            "max_ms": 0.9411119999995776
+          },
+          "wall": {
+            "count": 6,
+            "total_ms": 4.565042443573475,
+            "median_ms": 0.725750345736742,
+            "max_ms": 0.9409300982952118
+          }
+        },
+        "partition_delay_hits": {
+          "cpu": {
+            "count": 0,
+            "total_ms": 0
+          },
+          "wall": {
+            "count": 0,
+            "total_ms": 0
+          }
+        },
+        "snapshot_candidates": {
+          "cpu": {
+            "count": 0,
+            "total_ms": 0
+          },
+          "wall": {
+            "count": 0,
+            "total_ms": 0
+          }
+        },
+        "forward": {
+          "decode": {
+            "count": 404,
+            "total_ms": 11994.776569366455,
+            "median_ms": 28.892672538757324,
+            "max_ms": 34.1288948059082
+          },
+          "prefill": {
+            "count": 287,
+            "total_ms": 56314.89633369446,
+            "median_ms": 196.18508911132812,
+            "max_ms": 718.7343139648438
+          }
+        },
+        "ready_wait_overhead": {
+          "count": 1869,
+          "total_ms": 5.919743996695615,
+          "median_ms": 0.002047999994829297,
+          "max_ms": 0.062463998794555664
+        },
+        "restore_schedule_cpu": {
+          "count": 6,
+          "total_ms": 20.845894999993675,
+          "median_ms": 3.42408199999511,
+          "max_ms": 3.828241000000787
+        },
+        "restore_batches": [
+          {
+            "requests": [
+              "case-0-solo-restore"
+            ],
+            "batch_size": 1,
+            "extend_tokens": 1,
+            "consumer": 0,
+            "duration_ms": 63.67436981201172
+          },
+          {
+            "requests": [
+              "case-0-decode-restore"
+            ],
+            "batch_size": 1,
+            "extend_tokens": 1,
+            "consumer": 1,
+            "duration_ms": 49.93843078613281
+          },
+          {
+            "requests": [
+              "case-1-solo-restore"
+            ],
+            "batch_size": 1,
+            "extend_tokens": 1,
+            "consumer": 2,
+            "duration_ms": 48.82944107055664
+          },
+          {
+            "requests": [
+              "case-1-decode-restore"
+            ],
+            "batch_size": 1,
+            "extend_tokens": 1,
+            "consumer": 0,
+            "duration_ms": 48.884735107421875
+          },
+          {
+            "requests": [
+              "case-2-solo-restore"
+            ],
+            "batch_size": 1,
+            "extend_tokens": 1,
+            "consumer": 1,
+            "duration_ms": 48.00409698486328
+          },
+          {
+            "requests": [
+              "case-2-decode-restore"
+            ],
+            "batch_size": 1,
+            "extend_tokens": 1,
+            "consumer": 2,
+            "duration_ms": 49.00044631958008
+          }
+        ],
+        "d2h": {
+          "count": 286,
+          "total_ms": 718.7835186943412,
+          "median_ms": 2.609312057495117,
+          "max_ms": 5.084000110626221
+        }
+      }
+    },
+    "strata-trace": {
+      "solo_ttft_ms": [
+        88.77872675657272,
+        78.08368653059006,
+        76.09089184552431
+      ],
+      "concurrent_ttft_ms": [
+        110.4454230517149,
+        109.54550933092833,
+        109.90143567323685
+      ],
+      "decode_e2e_ms": [
+        2942.292880266905,
+        2935.822928324342,
+        2937.012909911573
+      ],
+      "all_output_ids_equal": true,
+      "host_tokens_per_restore": 14224,
+      "events": {
+        "h2d": [
+          {
+            "load_id": 0,
+            "tokens": 14224,
+            "h2d_ms": 35.348480224609375,
+            "decode_overlap_ms": 0.0,
+            "prefill_overlap_ms": 33.30859375,
+            "wait_window_ms": 1.8056640625,
+            "pending_wait_window_ms": 0.1376953125,
+            "wait_calls": 672,
+            "prefill_wait_window_ms": 0.2333984375,
+            "pending_wait_calls": 66,
+            "requests": [
+              "case-0-solo-restore"
+            ],
+            "per_layer": [
+              {
+                "layer": 0,
+                "wait_window_ms": 0.4580078125,
+                "calls": 24,
+                "pending_calls": 0
+              },
+              {
+                "layer": 1,
+                "wait_window_ms": 0.05078125,
+                "calls": 24,
+                "pending_calls": 0
+              },
+              {
+                "layer": 2,
+                "wait_window_ms": 0.0478515625,
+                "calls": 24,
+                "pending_calls": 0
+              },
+              {
+                "layer": 3,
+                "wait_window_ms": 0.048828125,
+                "calls": 24,
+                "pending_calls": 0
+              },
+              {
+                "layer": 4,
+                "wait_window_ms": 0.05078125,
+                "calls": 24,
+                "pending_calls": 0
+              },
+              {
+                "layer": 5,
+                "wait_window_ms": 0.05078125,
+                "calls": 24,
+                "pending_calls": 0
+              },
+              {
+                "layer": 6,
+                "wait_window_ms": 0.0478515625,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 7,
+                "wait_window_ms": 0.05078125,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 8,
+                "wait_window_ms": 0.048828125,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 9,
+                "wait_window_ms": 0.0498046875,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 10,
+                "wait_window_ms": 0.048828125,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 11,
+                "wait_window_ms": 0.048828125,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 12,
+                "wait_window_ms": 0.0537109375,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 13,
+                "wait_window_ms": 0.05078125,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 14,
+                "wait_window_ms": 0.05078125,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 15,
+                "wait_window_ms": 0.0498046875,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 16,
+                "wait_window_ms": 0.048828125,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 17,
+                "wait_window_ms": 0.0517578125,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 18,
+                "wait_window_ms": 0.05078125,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 19,
+                "wait_window_ms": 0.0478515625,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 20,
+                "wait_window_ms": 0.0517578125,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 21,
+                "wait_window_ms": 0.05078125,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 22,
+                "wait_window_ms": 0.0478515625,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 23,
+                "wait_window_ms": 0.0478515625,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 24,
+                "wait_window_ms": 0.0517578125,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 25,
+                "wait_window_ms": 0.046875,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 26,
+                "wait_window_ms": 0.0517578125,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 27,
+                "wait_window_ms": 0.05078125,
+                "calls": 24,
+                "pending_calls": 3
+              }
+            ]
+          },
+          {
+            "load_id": 1,
+            "tokens": 14224,
+            "h2d_ms": 36.70016098022461,
+            "decode_overlap_ms": 34.912109375,
+            "prefill_overlap_ms": 0.0,
+            "wait_window_ms": 0.21875,
+            "pending_wait_window_ms": 0.0,
+            "wait_calls": 84,
+            "prefill_wait_window_ms": 0.21875,
+            "pending_wait_calls": 0,
+            "requests": [
+              "case-0-decode-restore"
+            ],
+            "per_layer": [
+              {
+                "layer": 0,
+                "wait_window_ms": 0.052734375,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 1,
+                "wait_window_ms": 0.005859375,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 2,
+                "wait_window_ms": 0.005859375,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 3,
+                "wait_window_ms": 0.005859375,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 4,
+                "wait_window_ms": 0.005859375,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 5,
+                "wait_window_ms": 0.0078125,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 6,
+                "wait_window_ms": 0.005859375,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 7,
+                "wait_window_ms": 0.005859375,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 8,
+                "wait_window_ms": 0.005859375,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 9,
+                "wait_window_ms": 0.005859375,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 10,
+                "wait_window_ms": 0.005859375,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 11,
+                "wait_window_ms": 0.0078125,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 12,
+                "wait_window_ms": 0.0078125,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 13,
+                "wait_window_ms": 0.005859375,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 14,
+                "wait_window_ms": 0.005859375,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 15,
+                "wait_window_ms": 0.005859375,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 16,
+                "wait_window_ms": 0.005859375,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 17,
+                "wait_window_ms": 0.0078125,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 18,
+                "wait_window_ms": 0.005859375,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 19,
+                "wait_window_ms": 0.005859375,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 20,
+                "wait_window_ms": 0.005859375,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 21,
+                "wait_window_ms": 0.005859375,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 22,
+                "wait_window_ms": 0.005859375,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 23,
+                "wait_window_ms": 0.005859375,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 24,
+                "wait_window_ms": 0.005859375,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 25,
+                "wait_window_ms": 0.005859375,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 26,
+                "wait_window_ms": 0.005859375,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 27,
+                "wait_window_ms": 0.005859375,
+                "calls": 3,
+                "pending_calls": 0
+              }
+            ]
+          },
+          {
+            "load_id": 2,
+            "tokens": 14224,
+            "h2d_ms": 34.87846374511719,
+            "decode_overlap_ms": 0.0,
+            "prefill_overlap_ms": 33.12109375,
+            "wait_window_ms": 2.20703125,
+            "pending_wait_window_ms": 0.3046875,
+            "wait_calls": 672,
+            "prefill_wait_window_ms": 0.5390625,
+            "pending_wait_calls": 67,
+            "requests": [
+              "case-1-solo-restore"
+            ],
+            "per_layer": [
+              {
+                "layer": 0,
+                "wait_window_ms": 0.4453125,
+                "calls": 24,
+                "pending_calls": 0
+              },
+              {
+                "layer": 1,
+                "wait_window_ms": 0.04296875,
+                "calls": 24,
+                "pending_calls": 0
+              },
+              {
+                "layer": 2,
+                "wait_window_ms": 0.1015625,
+                "calls": 24,
+                "pending_calls": 0
+              },
+              {
+                "layer": 3,
+                "wait_window_ms": 0.0859375,
+                "calls": 24,
+                "pending_calls": 0
+              },
+              {
+                "layer": 4,
+                "wait_window_ms": 0.09765625,
+                "calls": 24,
+                "pending_calls": 0
+              },
+              {
+                "layer": 5,
+                "wait_window_ms": 0.0859375,
+                "calls": 24,
+                "pending_calls": 1
+              },
+              {
+                "layer": 6,
+                "wait_window_ms": 0.0546875,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 7,
+                "wait_window_ms": 0.12109375,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 8,
+                "wait_window_ms": 0.0625,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 9,
+                "wait_window_ms": 0.06640625,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 10,
+                "wait_window_ms": 0.078125,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 11,
+                "wait_window_ms": 0.109375,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 12,
+                "wait_window_ms": 0.05859375,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 13,
+                "wait_window_ms": 0.05859375,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 14,
+                "wait_window_ms": 0.08203125,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 15,
+                "wait_window_ms": 0.046875,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 16,
+                "wait_window_ms": 0.03515625,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 17,
+                "wait_window_ms": 0.078125,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 18,
+                "wait_window_ms": 0.04296875,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 19,
+                "wait_window_ms": 0.03515625,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 20,
+                "wait_window_ms": 0.06640625,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 21,
+                "wait_window_ms": 0.0625,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 22,
+                "wait_window_ms": 0.0546875,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 23,
+                "wait_window_ms": 0.04296875,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 24,
+                "wait_window_ms": 0.05859375,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 25,
+                "wait_window_ms": 0.04296875,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 26,
+                "wait_window_ms": 0.05859375,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 27,
+                "wait_window_ms": 0.03125,
+                "calls": 24,
+                "pending_calls": 3
+              }
+            ]
+          },
+          {
+            "load_id": 3,
+            "tokens": 14224,
+            "h2d_ms": 37.506046295166016,
+            "decode_overlap_ms": 35.734375,
+            "prefill_overlap_ms": 0.0,
+            "wait_window_ms": 0.22265625,
+            "pending_wait_window_ms": 0.0,
+            "wait_calls": 84,
+            "prefill_wait_window_ms": 0.22265625,
+            "pending_wait_calls": 0,
+            "requests": [
+              "case-1-decode-restore"
+            ],
+            "per_layer": [
+              {
+                "layer": 0,
+                "wait_window_ms": 0.0546875,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 1,
+                "wait_window_ms": 0.0,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 2,
+                "wait_window_ms": 0.0,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 3,
+                "wait_window_ms": 0.01171875,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 4,
+                "wait_window_ms": 0.0,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 5,
+                "wait_window_ms": 0.01171875,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 6,
+                "wait_window_ms": 0.01171875,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 7,
+                "wait_window_ms": 0.0,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 8,
+                "wait_window_ms": 0.0,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 9,
+                "wait_window_ms": 0.01171875,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 10,
+                "wait_window_ms": 0.0,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 11,
+                "wait_window_ms": 0.01171875,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 12,
+                "wait_window_ms": 0.00390625,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 13,
+                "wait_window_ms": 0.0078125,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 14,
+                "wait_window_ms": 0.01171875,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 15,
+                "wait_window_ms": 0.00390625,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 16,
+                "wait_window_ms": 0.01171875,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 17,
+                "wait_window_ms": 0.0,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 18,
+                "wait_window_ms": 0.01171875,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 19,
+                "wait_window_ms": 0.0078125,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 20,
+                "wait_window_ms": 0.01171875,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 21,
+                "wait_window_ms": 0.00390625,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 22,
+                "wait_window_ms": 0.01171875,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 23,
+                "wait_window_ms": 0.0,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 24,
+                "wait_window_ms": 0.01171875,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 25,
+                "wait_window_ms": 0.0,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 26,
+                "wait_window_ms": 0.0,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 27,
+                "wait_window_ms": 0.01171875,
+                "calls": 3,
+                "pending_calls": 0
+              }
+            ]
+          },
+          {
+            "load_id": 4,
+            "tokens": 14224,
+            "h2d_ms": 33.1673583984375,
+            "decode_overlap_ms": 0.0,
+            "prefill_overlap_ms": 31.41796875,
+            "wait_window_ms": 2.08984375,
+            "pending_wait_window_ms": 0.35546875,
+            "wait_calls": 672,
+            "prefill_wait_window_ms": 0.64453125,
+            "pending_wait_calls": 64,
+            "requests": [
+              "case-2-solo-restore"
+            ],
+            "per_layer": [
+              {
+                "layer": 0,
+                "wait_window_ms": 0.4375,
+                "calls": 24,
+                "pending_calls": 0
+              },
+              {
+                "layer": 1,
+                "wait_window_ms": 0.0625,
+                "calls": 24,
+                "pending_calls": 0
+              },
+              {
+                "layer": 2,
+                "wait_window_ms": 0.06640625,
+                "calls": 24,
+                "pending_calls": 0
+              },
+              {
+                "layer": 3,
+                "wait_window_ms": 0.0625,
+                "calls": 24,
+                "pending_calls": 0
+              },
+              {
+                "layer": 4,
+                "wait_window_ms": 0.078125,
+                "calls": 24,
+                "pending_calls": 0
+              },
+              {
+                "layer": 5,
+                "wait_window_ms": 0.078125,
+                "calls": 24,
+                "pending_calls": 0
+              },
+              {
+                "layer": 6,
+                "wait_window_ms": 0.0625,
+                "calls": 24,
+                "pending_calls": 1
+              },
+              {
+                "layer": 7,
+                "wait_window_ms": 0.07421875,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 8,
+                "wait_window_ms": 0.0859375,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 9,
+                "wait_window_ms": 0.07421875,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 10,
+                "wait_window_ms": 0.08203125,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 11,
+                "wait_window_ms": 0.0625,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 12,
+                "wait_window_ms": 0.09765625,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 13,
+                "wait_window_ms": 0.05859375,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 14,
+                "wait_window_ms": 0.0390625,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 15,
+                "wait_window_ms": 0.04296875,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 16,
+                "wait_window_ms": 0.03515625,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 17,
+                "wait_window_ms": 0.046875,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 18,
+                "wait_window_ms": 0.05859375,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 19,
+                "wait_window_ms": 0.07421875,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 20,
+                "wait_window_ms": 0.0390625,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 21,
+                "wait_window_ms": 0.078125,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 22,
+                "wait_window_ms": 0.04296875,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 23,
+                "wait_window_ms": 0.0546875,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 24,
+                "wait_window_ms": 0.05859375,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 25,
+                "wait_window_ms": 0.04296875,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 26,
+                "wait_window_ms": 0.05078125,
+                "calls": 24,
+                "pending_calls": 3
+              },
+              {
+                "layer": 27,
+                "wait_window_ms": 0.04296875,
+                "calls": 24,
+                "pending_calls": 3
+              }
+            ]
+          },
+          {
+            "load_id": 5,
+            "tokens": 14224,
+            "h2d_ms": 36.299774169921875,
+            "decode_overlap_ms": 34.53125,
+            "prefill_overlap_ms": 0.0,
+            "wait_window_ms": 0.234375,
+            "pending_wait_window_ms": 0.0,
+            "wait_calls": 84,
+            "prefill_wait_window_ms": 0.234375,
+            "pending_wait_calls": 0,
+            "requests": [
+              "case-2-decode-restore"
+            ],
+            "per_layer": [
+              {
+                "layer": 0,
+                "wait_window_ms": 0.0546875,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 1,
+                "wait_window_ms": 0.0,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 2,
+                "wait_window_ms": 0.0078125,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 3,
+                "wait_window_ms": 0.015625,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 4,
+                "wait_window_ms": 0.0,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 5,
+                "wait_window_ms": 0.0078125,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 6,
+                "wait_window_ms": 0.0078125,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 7,
+                "wait_window_ms": 0.0078125,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 8,
+                "wait_window_ms": 0.015625,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 9,
+                "wait_window_ms": 0.0078125,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 10,
+                "wait_window_ms": 0.0078125,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 11,
+                "wait_window_ms": 0.015625,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 12,
+                "wait_window_ms": 0.0,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 13,
+                "wait_window_ms": 0.015625,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 14,
+                "wait_window_ms": 0.0,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 15,
+                "wait_window_ms": 0.0,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 16,
+                "wait_window_ms": 0.0,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 17,
+                "wait_window_ms": 0.0078125,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 18,
+                "wait_window_ms": 0.0,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 19,
+                "wait_window_ms": 0.0078125,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 20,
+                "wait_window_ms": 0.0078125,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 21,
+                "wait_window_ms": 0.0,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 22,
+                "wait_window_ms": 0.0,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 23,
+                "wait_window_ms": 0.0078125,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 24,
+                "wait_window_ms": 0.0,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 25,
+                "wait_window_ms": 0.015625,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 26,
+                "wait_window_ms": 0.015625,
+                "calls": 3,
+                "pending_calls": 0
+              },
+              {
+                "layer": 27,
+                "wait_window_ms": 0.0078125,
+                "calls": 3,
+                "pending_calls": 0
+              }
+            ]
+          }
+        ],
+        "counts": {
+          "bubble_retain": 3,
+          "bubble_continue": 0,
+          "bubble_resume": 3
+        },
+        "timing_scope": "CUDA stream/event windows include host launch gaps; overlaps do not prove simultaneous active SM instructions",
+        "schedule": {
+          "cpu": {
+            "count": 691,
+            "total_ms": 1089.8701739999588,
+            "median_ms": 0.3016629999876841,
+            "max_ms": 482.51504300000295
+          },
+          "wall": {
+            "count": 691,
+            "total_ms": 1095.5995945259929,
+            "median_ms": 0.30167773365974426,
+            "max_ms": 488.21695800870657
+          }
+        },
+        "h2d_submit": {
+          "cpu": {
+            "count": 6,
+            "total_ms": 4.667312999998785,
+            "median_ms": 0.7370034999993891,
+            "max_ms": 0.9715560000032042
+          },
+          "wall": {
+            "count": 6,
+            "total_ms": 4.668420180678368,
+            "median_ms": 0.7371441461145878,
+            "max_ms": 0.9715957567095757
+          }
+        },
+        "partition_delay_hits": {
+          "cpu": {
+            "count": 287,
+            "total_ms": 4.624443000061262,
+            "median_ms": 0.007174000003828951,
+            "max_ms": 0.20930000000163318
+          },
+          "wall": {
+            "count": 287,
+            "total_ms": 4.841925576329231,
+            "median_ms": 0.008026137948036194,
+            "max_ms": 0.20920298993587494
+          }
+        },
+        "snapshot_candidates": {
+          "cpu": {
+            "count": 287,
+            "total_ms": 1.5260329998412203,
+            "median_ms": 0.0037569999946640564,
+            "max_ms": 0.04919900000288635
+          },
+          "wall": {
+            "count": 287,
+            "total_ms": 1.5047146007418633,
+            "median_ms": 0.003682449460029602,
+            "max_ms": 0.04899781197309494
+          }
+        },
+        "forward": {
+          "decode": {
+            "count": 404,
+            "total_ms": 12060.307434082031,
+            "median_ms": 28.96793556213379,
+            "max_ms": 41.46380615234375
+          },
+          "prefill": {
+            "count": 287,
+            "total_ms": 56216.32829284668,
+            "median_ms": 195.71609497070312,
+            "max_ms": 723.0842895507812
+          }
+        },
+        "ready_wait_overhead": {
+          "count": 2071,
+          "total_ms": 5.961727997637354,
+          "median_ms": 0.002047999994829297,
+          "max_ms": 0.035840000957250595
+        },
+        "restore_schedule_cpu": {
+          "count": 6,
+          "total_ms": 12.689082999983725,
+          "median_ms": 2.0131004999974778,
+          "max_ms": 4.46006600000004
+        },
+        "restore_batches": [
+          {
+            "requests": [
+              "case-0-solo-restore"
+            ],
+            "batch_size": 1,
+            "extend_tokens": 1,
+            "consumer": 0,
+            "duration_ms": 63.55865478515625
+          },
+          {
+            "requests": [
+              "case-0-decode-restore"
+            ],
+            "batch_size": 1,
+            "extend_tokens": 1,
+            "consumer": 1,
+            "duration_ms": 31.861759185791016
+          },
+          {
+            "requests": [
+              "case-1-solo-restore"
+            ],
+            "batch_size": 1,
+            "extend_tokens": 1,
+            "consumer": 2,
+            "duration_ms": 50.3296012878418
+          },
+          {
+            "requests": [
+              "case-1-decode-restore"
+            ],
+            "batch_size": 1,
+            "extend_tokens": 1,
+            "consumer": 0,
+            "duration_ms": 31.8341121673584
+          },
+          {
+            "requests": [
+              "case-2-solo-restore"
+            ],
+            "batch_size": 1,
+            "extend_tokens": 1,
+            "consumer": 1,
+            "duration_ms": 48.63385772705078
+          },
+          {
+            "requests": [
+              "case-2-decode-restore"
+            ],
+            "batch_size": 1,
+            "extend_tokens": 1,
+            "consumer": 2,
+            "duration_ms": 31.875072479248047
+          }
+        ],
+        "d2h": {
+          "count": 286,
+          "total_ms": 731.7159374579787,
+          "median_ms": 2.6677279472351074,
+          "max_ms": 5.1657280921936035
+        }
+      }
+    }
+  }
+}

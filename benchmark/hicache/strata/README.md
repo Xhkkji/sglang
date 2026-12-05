@@ -340,3 +340,20 @@ trends; it does not establish seed variance or full-cohort accuracy. The full
 90-run grid is an expanded local experiment design, not a mandatory paper
 reproduction requirement. See [the local A40 pilot](A40_PILOT.md) for completed
 results and limits.
+
+## Short performance attribution
+
+[ATTRIBUTION.md](ATTRIBUTION.md) records a small real-Host-restore comparison of
+native kernel HiCache, full Strata and no-bubble, plus separate event-instrumented
+runs. The opt-in `attribution_server.py` records H2D, per-layer wait windows,
+Bubble decisions, batch composition and scheduler thread-CPU time without
+forward synchronization or KV/logit readback. `check_attribution.py` supplies
+natural-eviction solo/concurrent-Decode cases and `summarize_attribution.py`
+aggregates the recorded intervals without double-counting overlap.
+
+The gate found working transfers and real overlap, but a local Bubble decision
+weakness: an unfinished whole load is not necessarily a remaining Prefill stall.
+In this small case the native layer pipeline already overlaps useful work; full
+Strata postpones Prefill for Decode and increases restore TTFT. The no-bubble
+ablation isolates this tradeoff. This is a diagnostic result, not a scheduling
+fix or a replacement for the unchanged baseline measurements.
