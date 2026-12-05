@@ -23,6 +23,11 @@ def main():
     p.add_argument("--trace", required=True)
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--repeats", type=int, default=3)
+    p.add_argument(
+        "--warm-gpu-reference",
+        action="store_true",
+        help="Repeat the warmed prompt on GPU to calibrate its small Prefill shape before eviction.",
+    )
     args = p.parse_args()
     if args.output.exists() or args.repeats < 1:
         p.error("new output and positive repeats required")
@@ -47,6 +52,7 @@ def main():
         server=info,
         cases=[],
         scope="controlled attribution, not LooGLE performance curve",
+        warm_gpu_reference=args.warm_gpu_reference,
     )
 
     def save():
@@ -90,6 +96,14 @@ def main():
             prefix = f"case-{repetition}-" + ("decode" if concurrent else "solo")
             post("/flush_cache", {})
             generate(a, prefix + "-warm")
+            if args.warm_gpu_reference:
+                reference = generate(a, prefix + "-gpu-reference")
+                assert (
+                    reference["meta_info"]
+                    .get("cached_tokens_details", {})
+                    .get("host", 0)
+                    == 0
+                )
             generate(pressure, prefix + "-pressure")
             decode = None
             decode_result = None

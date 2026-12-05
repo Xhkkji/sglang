@@ -2,6 +2,8 @@
 
 This is a diagnostic of the frozen local implementation, not a paper throughput
 benchmark. No scheduler, IO or allocator logic was changed for this experiment.
+The results below precede the decision correction documented in `BUBBLE_FIX.md`;
+they remain the original regression evidence, not measurements of the new rule.
 
 ## Reproduce
 

@@ -4770,6 +4770,9 @@ class Scheduler(
         self.process_pending_chunked_abort()
         self._process_hicache_events()
 
+        if self.strata_prefill_hold is not None:
+            self.strata_prefill_hold.costs.poll()
+
         staged = []
         if self.dllm_config is not None:
             # Read before the merge below empties last_batch.
@@ -4864,7 +4867,9 @@ class Scheduler(
             # Do not create a second prefill or reuse its completion counter.
             new_batch = self.strata_prefill_hold.choose(
                 self.tree_cache.is_load_back_event_done,
-                lambda: self._strata_can_fill_with_decode(running_batch),
+                lambda: self._strata_can_fill_with_decode(
+                    running_batch, self.strata_prefill_hold.batch
+                ),
             )
         elif self.dllm_config is not None:
             new_batch = self.get_new_batch_dllm(running_batch, staged)
@@ -4883,7 +4888,7 @@ class Scheduler(
                 and not self.tree_cache.is_load_back_event_done(
                     new_batch.hicache_consumer_index
                 )
-                and self._strata_can_fill_with_decode(running_batch)
+                and self._strata_can_fill_with_decode(running_batch, new_batch)
             ):
                 self.strata_prefill_hold.retain(new_batch)
                 logger.debug(
@@ -4940,7 +4945,7 @@ class Scheduler(
 
         return NextBatchPlan(batch_to_run=ret, running_batch=running_batch)
 
-    def _strata_can_fill_with_decode(self, running_batch):
+    def _strata_can_fill_with_decode(self, running_batch, prefill_batch):
         # Normal capacity checks protect held prefill allocations. Never retract
         # another request just to fill a loading bubble.
         return (
@@ -4948,6 +4953,9 @@ class Scheduler(
             and not running_batch.is_prefill_only
             and not self._reqs_finishing_inflight(running_batch)
             and running_batch.check_decode_mem()
+            and self.strata_prefill_hold.costs.can_fill(
+                prefill_batch, running_batch, get_schedule().strata_load_compute_ratio
+            )
         )
 
     def get_num_allocatable_reqs(
@@ -5529,6 +5537,12 @@ class Scheduler(
             new_batch.hicache_consumer_index = (
                 self.tree_cache.ready_to_load_host_cache()
             )
+            if self.strata_prefill_hold is not None:
+                new_batch.strata_bubble_load = (
+                    self.strata_prefill_hold.costs.observe_load(
+                        new_batch, self.tree_cache.cache_controller
+                    )
+                )
 
         new_batch.prepare_for_extend()
         self.sampling_params_pool.admit(new_batch.reqs)
@@ -6195,9 +6209,23 @@ class Scheduler(
                         req.lora_id for req in self._get_all_pp_reqs()
                     }
                 self.resolve_forward_inputs(batch, self.future_map)
-                batch_result = self.model_worker.forward_batch_generation(
-                    batch, **kwargs
-                )
+                with (
+                    self.strata_prefill_hold.costs.measure(
+                        batch,
+                        self.device_module,
+                        filling=self.strata_prefill_hold.batch is not None,
+                    )
+                    if self.strata_prefill_hold is not None
+                    else nullcontext()
+                ):
+                    batch_result = self.model_worker.forward_batch_generation(
+                        batch, **kwargs
+                    )
+                # The observation is useful only before this prepared Prefill
+                # runs. Do not carry its reusable native layer-event references
+                # into a merged Decode batch or a later load generation.
+                if self.strata_prefill_hold is not None:
+                    batch.strata_bubble_load = None
                 if batch_result.has_sampled_token_ids:
                     # Non-spec: relay via future_map, gathered next iter.
                     self._relay_forward_payload(

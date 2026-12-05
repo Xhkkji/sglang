@@ -3,7 +3,10 @@
 
 class PrefillHold:
     def __init__(self):
+        from sglang.srt.managers.strata_bubble_cost import BubbleCosts
+
         self.batch = None
+        self.costs = BubbleCosts()
 
     def contains(self, req):
         return self.batch is not None and any(r is req for r in self.batch.reqs)
@@ -16,7 +19,7 @@ class PrefillHold:
         self.batch = batch
 
     def choose(self, load_done, can_decode):
-        """Return held prefill when ready or when no independent decode fits.
+        """Resume when ready or no Decode fits capacity AND remaining load slack.
 
         Falling back before load completion is safe: native per-layer waits
         remain installed. The caller must neither checkpoint nor retire an

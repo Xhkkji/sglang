@@ -20,6 +20,11 @@ from sglang.srt.managers import strata_delay_hit, strata_hicache
 from sglang.srt.managers.cache_controller import LayerLoadingEvent
 from sglang.srt.managers.scheduler import Scheduler
 from sglang.srt.managers.strata_bubble import PrefillHold
+from sglang.srt.managers.strata_bubble_cost import (
+    BubbleCosts,
+    exposed_stall_ms,
+    forward_shape,
+)
 from sglang.srt.mem_cache.l2_transfer import L2TransferEngine
 from sglang.srt.model_executor.model_runner import ModelRunner
 
@@ -64,7 +69,7 @@ def flush():
                     start_ms=ORIGIN.elapsed_time(begin),
                     end_ms=ORIGIN.elapsed_time(end),
                     duration_ms=begin.elapsed_time(end),
-                    **values
+                    **values,
                 )
             else:
                 remaining.append((kind, begin, end, values))
@@ -94,6 +99,7 @@ old_run = Scheduler.run_batch
 old_schedule = Scheduler.get_next_batch_to_run
 old_retain = PrefillHold.retain
 old_choose = PrefillHold.choose
+old_can_fill = BubbleCosts.can_fill
 
 
 def load(self, transfers, **kwargs):
@@ -150,7 +156,7 @@ def wait(self, layer):
         load_id=LOAD_IDS.get(id(self)),
         layer=layer,
         pending_at_host=pending_at_host,
-        **RUN
+        **RUN,
     )
     return result
 
@@ -166,7 +172,7 @@ def forward(self, batch, *args, **kwargs):
         decode=batch.forward_mode.is_decode(),
         batch_size=batch.batch_size,
         extend_tokens=getattr(batch, "extend_num_tokens", None),
-        **RUN
+        **RUN,
     )
     return result
 
@@ -182,9 +188,10 @@ def schedule(self, *args, **kwargs):
     queued = len(self.waiting_queue)
     wall, cpu = time.perf_counter(), time.thread_time()
     result = old_schedule(self, *args, **kwargs)
-    wall_ms, cpu_ms = (time.perf_counter() - wall) * 1000, (
-        time.thread_time() - cpu
-    ) * 1000
+    wall_ms, cpu_ms = (
+        (time.perf_counter() - wall) * 1000,
+        (time.thread_time() - cpu) * 1000,
+    )
     batch = result.batch_to_run
     if queued or batch is not None:
         emit(
@@ -192,7 +199,7 @@ def schedule(self, *args, **kwargs):
             queued=queued,
             wall_ms=wall_ms,
             cpu_ms=cpu_ms,
-            **batch_view(batch)
+            **batch_view(batch),
         )
     return result
 
@@ -210,6 +217,39 @@ def choose(self, load_done, can_decode):
     return result
 
 
+def can_fill(self, prefill, decode, ratio):
+    result = old_can_fill(self, prefill, decode, ratio)
+    load = prefill.strata_bubble_load
+    p = self.samples.get(forward_shape(prefill), ())
+    d = self.samples.get(forward_shape(decode, next_decode=True), ())
+    ready = load.ready_layers() if load is not None else None
+    emit(
+        "bubble_decision",
+        allowed=result,
+        ratio=ratio,
+        host_tokens=load.tokens if load is not None else 0,
+        compute_tokens=sum(prefill.extend_lens),
+        ready_layers=ready,
+        prefill_samples=list(p),
+        decode_samples=list(d),
+        load_ms_per_token=list(self.load_ms_per_token),
+        # A later diagnostic query can observe more completed layers than the
+        # decision itself. This field explains scale, not an atomic replay.
+        estimated_slack_ms=(
+            exposed_stall_ms(
+                load.tokens * min(self.load_ms_per_token),
+                max(p),
+                len(load.layer_events),
+                ready,
+            )
+            if load is not None and p and self.load_ms_per_token
+            else None
+        ),
+        **batch_view(prefill),
+    )
+    return result
+
+
 def timed_policy(module, name):
     original = getattr(module, name)
 
@@ -223,7 +263,7 @@ def timed_policy(module, name):
             name,
             wall_ms=(time.perf_counter() - wall) * 1000,
             cpu_ms=(time.thread_time() - cpu) * 1000,
-            **values
+            **values,
         )
         return result
 
@@ -238,6 +278,7 @@ Scheduler.run_batch = run
 Scheduler.get_next_batch_to_run = schedule
 PrefillHold.retain = retain
 PrefillHold.choose = choose
+BubbleCosts.can_fill = can_fill
 timed_policy(strata_delay_hit, "partition_delay_hits")
 timed_policy(strata_hicache, "snapshot_candidates")
 atexit.register(flush)

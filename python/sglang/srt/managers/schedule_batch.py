@@ -106,6 +106,7 @@ if TYPE_CHECKING:
     from sglang.srt.managers.scheduler_components.request_retirer import (
         RequestRetirer,
     )
+    from sglang.srt.managers.strata_bubble_cost import NativeLoadSnapshot
     from sglang.srt.speculative.spec_info import SpecInput, SpeculativeAlgorithm
 
 logger = logging.getLogger(__name__)
@@ -565,6 +566,9 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
     # The sum of all sequence lengths
     seq_lens_sum: int = None
     extend_num_tokens: Optional[int] = None
+
+    # Observation only; native HiCache events/locks own readiness and lifetime.
+    strata_bubble_load: Optional[NativeLoadSnapshot] = None
 
     # Diffusion LLM
     dllm_config: Optional[DllmConfig] = None

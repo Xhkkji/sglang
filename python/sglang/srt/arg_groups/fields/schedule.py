@@ -126,7 +126,7 @@ class Schedule(msgspec.Struct):
     ] = "fcfs"
     strata_load_compute_ratio: A[
         Optional[float],
-        "Experimental Strata balanced batching: measured host-load tokens per compute token for this hardware/model. Requires native HiCache and schedule-policy=strata-balanced. Delay-hit and bubble filling are not yet enabled.",
+        "Experimental Strata balanced batching: measured host-load tokens per compute token for this hardware/model. Requires native HiCache and schedule-policy=strata-balanced. Delay-hit and bubble filling have separate opt-in flags.",
     ] = None
     strata_delay_hit_threshold: A[
         Optional[int],
@@ -134,7 +134,7 @@ class Schedule(msgspec.Struct):
     ] = None
     enable_strata_bubble_filling: A[
         bool,
-        "Experimental Strata: run independent decode while one prepared prefill's native HiCache load is pending. Requires normal non-overlap scheduling and disabled CUDA graphs.",
+        "Experimental Strata: run independent decode only for loading-bound prefill when service-local timing and layer progress predict enough load slack. Unmeasured shapes use native layer overlap. Requires normal non-overlap scheduling and disabled CUDA graphs.",
     ] = False
     shortest_prefill_aging_factor: A[
         float,

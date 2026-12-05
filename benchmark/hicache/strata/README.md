@@ -221,9 +221,31 @@ Add `--enable-strata-bubble-filling` to the balanced/delay-hit recipe. This firs
 implementation requires independent decode, disabled prefill/decode CUDA graphs
 and non-overlap scheduler mode. It retains at most one already-prepared native
 prefill batch while its **real** HiCache completion event is pending. Independent
-decode runs only when native capacity checks allow it. When the load completes,
-or no independent decode fits, the retained prefill resumes with its original
-per-layer waits intact. No second prefill can reuse its completion counter.
+decode must pass native capacity checks, the paper's load/compute ratio, and a
+service-local estimate that a complete Decode fits the remaining loading stall.
+When the load completes, or no independent Decode fits capacity or remaining
+slack, Prefill resumes with its original per-layer waits intact. It need not wait
+for the last layer to load. No second prefill can reuse its completion counter.
+
+`strata_bubble_cost.py` keeps this decision separate from KV ownership. It learns
+bounded, nonblocking CUDA-event observations in this server only, separated by
+forward mode, exact per-request extend length and 4K history-length bins. Prefill
+samples with pending H2D are excluded, so an IO stall cannot be learned as compute.
+Native GPU hits provide small-suffix Prefill samples. H2D uses existing native
+completion timings and actual submitted tokens, not a sum of shared request hits.
+Unknown shapes or fewer than two observations use native Prefill; chunk1024
+throughput is never extrapolated to a one-token restore. After initial sampling,
+forward timings refresh sparsely. No calibration file or additional launch flag
+is needed. Actual filling Decode steps are always sampled to learn interference
+from co-running H2D. Native and the no-bubble ablation collect none of these observations.
+
+The estimate uses ordered layer-event readiness and a uniform per-layer pipeline
+model to decide whether one whole Decode fits exposed load slack. This is our
+conservative A40 adaptation, **not a formula specified in the paper**, and is not
+a latency guarantee. Timing windows include CPU launch gaps; varying layer costs,
+within-bin shapes and concurrent interference can still change the prediction.
+The paper's ratio remains a required condition, not a substitute for this check.
+See `BUBBLE_FIX.md` for the targeted regression and validation boundary.
 
 Native request lists, allocations and locks remain authoritative. A retained
 unexecuted chunk cannot be checkpointed or retired by cancellation; it is visible
