@@ -74,7 +74,12 @@ description: 在 xhk 的 SGLang、GranuleKV 与 Strata 项目中执行计划、�
 
 ## Git 管理与阶段验收
 
-- SGLang 和 GranuleKV 的开发分支均为 `xhk/GranuleKV-sglang-cache-linker`。
+- GranuleKV集成工作：两个仓库均使用 `xhk/GranuleKV-sglang-cache-linker`。
+  2026-12-05用户另行批准原生Strata复现：在独立worktree
+  `/home/xhk/llm-inference/sglang-strata` 使用 `xhk/sglang-strata-reproduction`，
+  从实施时最新upstream/main冻结基点。原集成工作区不切换、不整体升级；原生分支
+  不导入GranuleKV/Sparse代码。使用独立用户conda `sglang-strata-native-a40`。
+  公共策略、benchmark与原生生命周期适配分开提交，便于未来PR和最小回接。
   写入前核对，禁止在main或vLLM参考分支上实现。遇到不符先检查工作区和上下文，
   不带着未知未提交改动强制切分支、reset、clean或覆盖用户代码。
 - 本项目当前持续授权：新阶段开始前确认上一已验收进度已提交/push；每个阶段

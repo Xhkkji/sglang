@@ -7,7 +7,10 @@
 
 - SGLang：`/home/xhk/llm-inference/sglang`
 - GranuleKV：`/home/xhk/llm-inference/GranuleKV`
-- 两仓库开发分支：`xhk/GranuleKV-sglang-cache-linker`
+- 两仓库集成分支：`xhk/GranuleKV-sglang-cache-linker`
+- 独立原生Strata：`/home/xhk/llm-inference/sglang-strata`，分支
+  `xhk/sglang-strata-reproduction`；conda `sglang-strata-native-a40`。
+  已冻结上游基点为`2b71d22d6a0acd96b045d87c8e71de2c1cc9a4a7`。
 - vLLM只读参考：`/home/xhk/llm-inference/vllm-granulekv`，
   `xhk/bam-GranuleKV-GPU_CPU`；已验收参考提交`82816c75c`，后续使用前核对。
 - Python：`/home/xhk/miniconda3/envs/sglang-strata-a40/bin/python`；
