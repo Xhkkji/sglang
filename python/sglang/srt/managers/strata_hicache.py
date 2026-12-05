@@ -110,7 +110,17 @@ def bundle_hit(batch: Sequence[HiCacheCandidate], candidate: HiCacheCandidate) -
     )
 
 
-def native_admission_order(requests, tree_cache, adder, match, load_compute_ratio):
+def native_admission_order(
+    requests,
+    tree_cache,
+    adder,
+    match,
+    load_compute_ratio,
+    *,
+    inflight=(),
+    delay_hit_threshold=None,
+    reorder=None,
+):
     """Select against actual admitted shapes; native PrefillAdder owns capacity.
 
     The ratio is host tokens / compute tokens, measured for this model/hardware.
@@ -124,6 +134,17 @@ def native_admission_order(requests, tree_cache, adder, match, load_compute_rati
     requests = tuple(requests)
     for req in requests:
         match(req)
+    if delay_hit_threshold is not None:
+        from sglang.srt.managers.strata_delay_hit import partition_delay_hits
+
+        requests, deferred = partition_delay_hits(
+            requests, inflight, delay_hit_threshold
+        )
+        if deferred:
+            # Keep deferred followers ahead for the next round. Their leader
+            # either runs this round or remains in native in-flight ownership.
+            reorder((*deferred, *requests))
+            logger.debug("Strata delay-hit defers %s", [req.rid for req in deferred])
     views = snapshot_candidates(requests, tree_cache.tree_core)
     by_id = {r.rid: view for r, view in zip(requests, views)}
 

@@ -5262,6 +5262,9 @@ class Scheduler(
                 # logprob/tail cap, before taking Strata's read-only snapshot.
                 lambda req: req.init_next_round_input(self.tree_cache, cow_mamba=False),
                 self.server_args.strata_load_compute_ratio,
+                inflight=(*self.prefill_launched_reqs, *self.chunked_reqs),
+                delay_hit_threshold=self.server_args.strata_delay_hit_threshold,
+                reorder=self.waiting_queue.reorder,
             )
         for req in candidates:
             if bounded_active and not self.policy.allows_admission(req):

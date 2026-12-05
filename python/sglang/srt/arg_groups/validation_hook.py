@@ -443,6 +443,13 @@ def check_server_args(server_args: Any):
     validate_buckets_rule("--generation-tokens-buckets", cfg.generation_tokens_buckets)
 
     # Check scheduling policy
+    if cfg.strata_delay_hit_threshold is not None:
+        assert (
+            cfg.schedule_policy == "strata-balanced"
+            and cfg.strata_delay_hit_threshold > 0
+        ), (
+            "--strata-delay-hit-threshold requires strata-balanced and a positive token count"
+        )
     if cfg.schedule_policy == "strata-balanced":
         ratio = cfg.strata_load_compute_ratio
         assert ratio is not None and math.isfinite(ratio) and ratio > 0, (

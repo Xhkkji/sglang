@@ -119,7 +119,8 @@ results must not be used as full-model scheduling calibration by themselves.
 
 1. Extend numerical coverage beyond the completed single-rank native/direct/kernel
    smoke, actual host restore and controlled balanced-batch cases.
-2. In-flight delay-hit lifecycle, then retained-prefill/decode bubble filling.
+2. Retained-prefill/decode bubble filling; delay-hit has passed its initial
+   same-prefix, in-flight and leader-cancellation lifecycle checks.
 3. Broaden the initial local model cost calibration across batch shapes.
 4. Matched LooGLE rate sweep and mechanism ablations; quality and lifecycle gates
    precede claims of speedup. Pending GPU gates remain explicit.
@@ -189,3 +190,24 @@ requests produced an A+C prefill, deferred B, then completed all three requests.
 Generated tokens matched native FCFS, and the emitted top8 raw logits passed the
 existing fixed `atol=0.03, rtol=0.01` criterion. A separate 16-request HTTP replay
 completed with real host hits. These are correctness checks, not speedup claims.
+
+### Delay-hit lifecycle stage
+
+Add `--strata-delay-hit-threshold 100` to enable the paper's transient-prefix
+threshold; omit it for the balanced-only ablation. The side index reuses native
+RadixKey namespaces and CPU simulated radix matching, never physical KV. Each
+pass borrows the engine's waiting, chunked and prefill-launched memberships;
+there is no separate ownership or stale registration to clean up. Native ready
+prefix lengths exclude already-available L1/L2 data from the transient match.
+Only more than 100 still-uncomputed shared tokens cause deferral. Deferred
+followers move to the front for the next round, while the selected leader stays
+eligible in this round. Completed and cancelled owners disappear with native
+queue transitions. Tests cover cancellation, request-ID reuse, namespace
+separation, short incidental prefixes and ready host bundles.
+
+The initial real-model gate ran three complete LooGLE questions sharing one
+document, then cancelled an in-flight leader while two followers waited. The
+followers completed, cache flush succeeded, and a subsequent request completed.
+This does not yet include retained-prefill/bubble cancellation or final rate
+curves. The transient tree is rebuilt per pass for clear lifetime boundaries;
+larger-queue CPU profiling remains part of the performance acceptance.
