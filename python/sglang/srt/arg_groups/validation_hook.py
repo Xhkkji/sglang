@@ -450,8 +450,8 @@ def check_server_args(server_args: Any):
         assert not cfg.enable_mixed_chunk, (
             "Bubble filling requires independent decode batches"
         )
-        assert cfg.disable_prefill_cuda_graph and cfg.disable_decode_cuda_graph, (
-            "Initial bubble-filling validation requires disabled prefill/decode CUDA graphs"
+        assert cfg.disable_prefill_cuda_graph, (
+            "Bubble filling currently requires disabled prefill CUDA graphs"
         )
     if cfg.strata_delay_hit_threshold is not None:
         assert (

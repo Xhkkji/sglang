@@ -218,7 +218,7 @@ larger-queue CPU profiling remains part of the performance acceptance.
 ### Retained-prefill bubble filling
 
 Add `--enable-strata-bubble-filling` to the balanced/delay-hit recipe. This first
-implementation requires independent decode, disabled prefill/decode CUDA graphs
+implementation requires independent decode, disabled prefill CUDA graphs
 and non-overlap scheduler mode. It retains at most one already-prepared native
 prefill batch while its **real** HiCache completion event is pending. Independent
 decode must pass native capacity checks, the paper's load/compute ratio, and a

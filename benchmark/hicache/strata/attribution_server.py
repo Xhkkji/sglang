@@ -1,7 +1,7 @@
 """Opt-in single-rank native HiCache attribution; not a performance server.
 
 Set STRATA_ATTRIBUTION_OUTPUT to a new JSONL path. Pass normal launch_server
-arguments (TP1, no overlap scheduler or CUDA graphs). Hooks preserve native IO,
+arguments (TP1, no overlap scheduler). Hooks preserve native IO,
 waits and policy decisions. CUDA events are queried on later scheduler passes:
 no synchronize(), KV/logit readback, forced delay or eviction is introduced.
 Event recording, queries and JSON logging still perturb timing. Compare HTTP
@@ -170,6 +170,7 @@ def forward(self, batch, *args, **kwargs):
         begin,
         event(),
         decode=batch.forward_mode.is_decode(),
+        cuda_graph=bool(result.can_run_graph),
         batch_size=batch.batch_size,
         extend_tokens=getattr(batch, "extend_num_tokens", None),
         **RUN,

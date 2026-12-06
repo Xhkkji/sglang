@@ -24,9 +24,10 @@ def main():
     p.add_argument("--model", required=True)
     p.add_argument("--trace", type=Path, required=True)
     p.add_argument("--output", type=Path, required=True)
+    p.add_argument("--repeats", type=int, default=3)
     args = p.parse_args()
-    if args.output.exists():
-        p.error("output must be new")
+    if args.output.exists() or args.repeats < 1:
+        p.error("output must be new and repeats positive")
     tok = AutoTokenizer.from_pretrained(args.model, local_files_only=True)
     rows = FrozenPrefixDataset(str(args.trace), 32).load(tok)
     trace = json.loads(args.trace.read_text())
@@ -64,7 +65,7 @@ def main():
     info = requests.get(args.base_url + "/server_info", timeout=30).json()
     assert info["max_total_tokens"] == 65536 and info["enable_hierarchical_cache"]
     report = dict(server=info, context_lengths=list(map(len, chosen)), cases=[])
-    for iteration in range(3):
+    for iteration in range(args.repeats):
         post("/flush_cache", {})
         for prompt in sources:
             generate(prompt)

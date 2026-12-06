@@ -134,7 +134,7 @@ class Schedule(msgspec.Struct):
     ] = None
     enable_strata_bubble_filling: A[
         bool,
-        "Experimental Strata: run independent decode only for loading-bound prefill when service-local timing and layer progress predict enough load slack. Unmeasured shapes use native layer overlap. Requires normal non-overlap scheduling and disabled CUDA graphs.",
+        "Experimental Strata: run independent decode only for loading-bound prefill when service-local timing and layer progress predict enough load slack. Unmeasured shapes use native layer overlap. Requires normal non-overlap scheduling and disabled prefill CUDA graphs; decode CUDA graphs are supported.",
     ] = False
     shortest_prefill_aging_factor: A[
         float,
