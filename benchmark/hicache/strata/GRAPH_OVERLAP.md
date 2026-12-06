@@ -37,3 +37,24 @@ there is no wholesale engine upgrade.
 
 The existing paper experiment runner still uses its explicitly documented
 legacy graph-disabled configuration until the remaining stages are accepted.
+
+## Breakable Prefill graphs
+
+The full-attention breakable runner calls `RadixAttention._eager_attention` at
+each graph break. It executes the ordinary attention backend and the KV pool
+accessors, which wait on the current batch's native layer transfer counter.
+`TpModelWorker` installs the batch's consumer index before every forward.
+Thus capture does not freeze an old load event into this Attention path.
+No new event implementation or whole-load wait was introduced.
+
+Full and tc_piecewise Prefill graphs remain rejected for Bubble: Full's
+whole-load barrier is a different pipeline from the one priced by the current
+Bubble policy; tc_piecewise has not been validated. This restriction is local
+to Bubble, not applied to the native route or to balanced-only scheduling.
+
+The `prefill` run used the same hardware/workload as Decode validation, with
+breakable Prefill and full Decode graphs. All266 Prefills and318 Decode forwards
+used graphs. Real Host restores recorded waits for all28 layers; both repetitions
+matched the eager reference's restored and concurrent Decode token IDs.
+Cancellation, surviving followers, flush and followup passed. As before, this
+two-load sample did not trigger retention; positive Bubble coverage remains open.

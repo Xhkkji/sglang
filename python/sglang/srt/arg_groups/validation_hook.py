@@ -450,9 +450,14 @@ def check_server_args(server_args: Any):
         assert not cfg.enable_mixed_chunk, (
             "Bubble filling requires independent decode batches"
         )
-        assert cfg.disable_prefill_cuda_graph, (
-            "Bubble filling currently requires disabled prefill CUDA graphs"
-        )
+        # Breakable full-attention replay re-enters native attention/pool
+        # accessors at each layer. Full graphs instead wait for the whole load;
+        # that is not the layer pipeline priced by BubbleCosts.
+        graph_cfg = cfg.cuda_graph_config
+        assert cfg.disable_prefill_cuda_graph or (
+            graph_cfg is not None
+            and graph_cfg.prefill.backend in (Backend.DISABLED, Backend.BREAKABLE)
+        ), "Strata Bubble supports disabled or breakable Prefill CUDA graphs"
     if cfg.strata_delay_hit_threshold is not None:
         assert (
             cfg.schedule_policy == "strata-balanced"
