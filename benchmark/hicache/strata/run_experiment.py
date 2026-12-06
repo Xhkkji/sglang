@@ -156,12 +156,27 @@ def route_definition(args):
 
 def validate_server_route(info, definition):
     expected = dict(
+        # Shared experimental limits, NOT switches mandated by the paper.
+        # Preserve native prefix caching and HiCache's per-layer IO overlap.
+        disable_radix_cache=False,
+        disable_overlap_schedule=True,
+        disable_decode_cuda_graph=True,
+        disable_prefill_cuda_graph=True,
+        enable_mixed_chunk=False,
+        speculative_algorithm=None,
+        hicache_storage_backend=None,
+        enable_lmcache=False,
+        enable_hisparse=False,
+        enable_two_batch_overlap=False,
+        enable_single_batch_overlap=False,
         enable_hierarchical_cache=definition["hierarchical_cache"],
         page_size=definition["page_size"],
         schedule_policy=definition["schedule_policy"],
         enable_strata_bubble_filling=definition["bubble"],
         strata_delay_hit_threshold=100 if definition["delay_hit"] else None,
     )
+    if definition["schedule_policy"] == "fcfs":
+        expected["strata_load_compute_ratio"] = None
     if definition["hierarchical_cache"]:
         expected.update(
             hicache_io_backend=definition["io_backend"],

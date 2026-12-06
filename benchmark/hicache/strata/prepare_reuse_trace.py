@@ -39,16 +39,20 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--bundle", type=Path, required=True)
     p.add_argument("--output", type=Path, required=True)
+    p.add_argument("--documents", type=int, default=6)
+    p.add_argument("--questions", type=int, default=24)
     args = p.parse_args()
     raw = args.bundle.read_bytes()
     bundle = json.loads(raw)
-    rows, documents = select(bundle)
+    if args.documents < 1 or args.questions < 1:
+        p.error("documents and questions must be positive")
+    rows, documents = select(bundle, args.documents, args.questions)
     trace = make_trace(rows, 42, 1)
     trace.update(
         bundle=str(args.bundle.resolve()),
         bundle_sha256=hashlib.sha256(raw).hexdigest(),
-        scope="selected high-reuse diagnostic; 6 long documents x 24 distinct questions; cold cache",
-        selection="longest median input among 16K–31K documents with >=24 questions; first24 query IDs",
+        scope=f"selected high-reuse diagnostic; {args.documents} long documents x {args.questions} distinct questions; cold cache",
+        selection=f"longest median input among 16K–31K documents with >={args.questions} questions; first{args.questions} query IDs",
         documents=documents,
         input_tokens=sum(r["input_tokens"] for r in rows),
         output_tokens=sum(r["output_tokens"] for r in rows),

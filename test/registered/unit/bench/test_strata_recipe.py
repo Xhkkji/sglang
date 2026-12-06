@@ -96,7 +96,32 @@ def test_runtime_gate_rejects_kernel_io_disguised_as_memcpy_baseline():
         hicache_mem_layout="layer_first",
         hicache_write_policy="write_through",
     )
+    info.update(
+        disable_radix_cache=False,
+        disable_overlap_schedule=True,
+        disable_decode_cuda_graph=True,
+        disable_prefill_cuda_graph=True,
+        enable_mixed_chunk=False,
+        speculative_algorithm=None,
+        hicache_storage_backend=None,
+        enable_lmcache=False,
+        enable_hisparse=False,
+        enable_two_batch_overlap=False,
+        enable_single_batch_overlap=False,
+        strata_load_compute_ratio=None,
+    )
     recipe.validate_server_route(info, definition)
+    for key, wrong in [
+        ("disable_radix_cache", True),
+        ("enable_hisparse", True),
+        ("enable_mixed_chunk", True),
+        ("strata_load_compute_ratio", 87),
+    ]:
+        original = info[key]
+        info[key] = wrong
+        with pytest.raises(RuntimeError, match="labeled route"):
+            recipe.validate_server_route(info, definition)
+        info[key] = original
     info["hicache_io_backend"] = "kernel"
     with pytest.raises(RuntimeError, match="labeled route"):
         recipe.validate_server_route(info, definition)

@@ -371,6 +371,10 @@ two arrival rates. `prepare_reuse_trace.py` selects and hashes this cohort witho
 changing prompts or output budgets. It starts cold, uses a16GB Host pool, and
 is explicitly separate from the paper's original cohort and CPU-prewarm recipe.
 Read mean/throughput gains together with P99 regression and output differences.
+`PAPER_BOUNDARY_64.md` adds a three-route GPU-only/memcpy/full comparison with
+explicit runtime checks excluding Strata mechanisms from the native baselines.
+It reports the A40 adaptation limits, retained native optimizations, a7.53-minute
+execution and two output differences; it is not an exact historical reproduction.
 Slow arrival points can take many hours even without engine work, so report the
 planned duration and sample count rather than silently accelerating the trace.
 Execution stops at a failed point and preserves evidence; there is no automatic
