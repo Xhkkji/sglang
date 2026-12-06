@@ -9,6 +9,9 @@ The current execution compatibility is documented in [GRAPH_OVERLAP.md](GRAPH_OV
 full Decode graphs, breakable Prefill graphs and the overlapping scheduler are
 supported together on the validated TP1/full-attention path. Earlier reports
 remain measurements of their original graph-disabled configurations.
+[GRAPH64.md](GRAPH64.md) repeats the earlier64-query cohort with graphs and
+overlap enabled on both memcpy HiCache and Strata, retaining the tail-latency
+regression and unresolved year difference alongside the throughput result.
 
 ## Prepare a dataset once
 
