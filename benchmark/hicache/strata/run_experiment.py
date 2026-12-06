@@ -27,6 +27,7 @@ def parser():
             "none",
             "memcpy-hicache",
             "kernel-hicache",
+            "io-only",
             "balanced-only",
             "no-bubble",
         ),
@@ -57,15 +58,127 @@ def parser():
     return p
 
 
-def commands(args, trace_rate):
-    native = args.route == "native"
+def route_definition(args):
+    """Paper-role labels, independent of where modern upstream hosts the code.
+
+    native/kernel-hicache is a historical CLI alias for the IO-only control;
+    its results must never be labeled as the paper's unmodified SGLang baseline.
+    All configurations use our frozen modern engine, not the authors' v0.4.5.
+    """
     allowed = (
         {"none", "memcpy-hicache", "kernel-hicache"}
-        if native
-        else {"none", "balanced-only", "no-bubble"}
+        if args.route == "native"
+        else {"none", "io-only", "balanced-only", "no-bubble"}
     )
     if args.ablation not in allowed:
         raise ValueError("ablation does not belong to the selected route")
+    definitions = {
+        ("native", "none"): (
+            "sglang-gpu-only",
+            "SGLang GPU-only",
+            "paper_baseline",
+            False,
+            "none",
+            "none",
+            1,
+            False,
+        ),
+        ("native", "memcpy-hicache"): (
+            "sglang-hicache-memcpy",
+            "SGLang-HiCache (memcpy)",
+            "paper_baseline",
+            True,
+            "direct",
+            "layer_first",
+            32,
+            False,
+        ),
+        ("strata", "io-only"): (
+            "strata-io",
+            "Strata-IO (modern upstream kernel HiCache)",
+            "io_ablation",
+            True,
+            "kernel",
+            "page_first",
+            1,
+            False,
+        ),
+        ("strata", "balanced-only"): (
+            "strata-balanced",
+            "Strata-IO + balanced batching",
+            "scheduling_ablation",
+            True,
+            "kernel",
+            "page_first",
+            1,
+            True,
+        ),
+        ("strata", "no-bubble"): (
+            "strata-no-bubble",
+            "Strata without Bubble",
+            "scheduling_ablation",
+            True,
+            "kernel",
+            "page_first",
+            1,
+            True,
+        ),
+        ("strata", "none"): (
+            "strata-full",
+            "Strata (IO + scheduling)",
+            "full_system",
+            True,
+            "kernel",
+            "page_first",
+            1,
+            True,
+        ),
+    }
+    key = (args.route, args.ablation)
+    if key == ("native", "kernel-hicache"):
+        key = ("strata", "io-only")
+    identity, label, role, hicache, io, layout, page, balanced = definitions[key]
+    return dict(
+        id=identity,
+        label=label,
+        role=role,
+        hierarchical_cache=hicache,
+        io_backend=io,
+        host_layout=layout,
+        page_size=page,
+        schedule_policy="strata-balanced" if balanced else "fcfs",
+        delay_hit=balanced and args.ablation != "balanced-only",
+        bubble=balanced and args.ablation == "none",
+        write_policy="write_through" if hicache else "none",
+        historical_engine_reproduction=False,
+    )
+
+
+def validate_server_route(info, definition):
+    expected = dict(
+        enable_hierarchical_cache=definition["hierarchical_cache"],
+        page_size=definition["page_size"],
+        schedule_policy=definition["schedule_policy"],
+        enable_strata_bubble_filling=definition["bubble"],
+        strata_delay_hit_threshold=100 if definition["delay_hit"] else None,
+    )
+    if definition["hierarchical_cache"]:
+        expected.update(
+            hicache_io_backend=definition["io_backend"],
+            hicache_mem_layout=definition["host_layout"],
+            hicache_write_policy=definition["write_policy"],
+        )
+    mismatches = {
+        k: (v, info.get(k))
+        for k, v in expected.items()
+        if k not in info or info[k] != v
+    }
+    if mismatches:
+        raise RuntimeError(f"server does not implement the labeled route: {mismatches}")
+
+
+def commands(args, trace_rate):
+    definition = route_definition(args)
     if not args.gpu.startswith("GPU-"):
         raise ValueError("select an idle device by GPU UUID")
     for value in (args.rate, trace_rate, args.host_gb, args.load_compute_ratio):
@@ -77,7 +190,6 @@ def commands(args, trace_rate):
         raise ValueError(
             "full-document recipe requires >=32768 GPU tokens and concurrency >=1"
         )
-    memcpy = args.ablation == "memcpy-hicache"
     server = [
         sys.executable,
         "-m",
@@ -99,7 +211,9 @@ def commands(args, trace_rate):
         "--attention-backend",
         "flashinfer",
         "--page-size",
-        "32" if memcpy else "1",
+        str(definition["page_size"]),
+        "--schedule-policy",
+        definition["schedule_policy"],
         "--mem-fraction-static",
         "0.80",
         "--host",
@@ -113,28 +227,26 @@ def commands(args, trace_rate):
         "--disable-overlap-schedule",
         "--enable-cache-report",
     ]
-    if not native or args.ablation != "none":
+    if definition["hierarchical_cache"]:
         server += [
             "--enable-hierarchical-cache",
             "--hicache-size",
             str(args.host_gb),
             "--hicache-mem-layout",
-            "layer_first" if memcpy else "page_first",
+            definition["host_layout"],
             "--hicache-io-backend",
-            "direct" if memcpy else "kernel",
+            definition["io_backend"],
             "--hicache-write-policy",
             "write_through",
         ]
-    if not native:
+    if definition["schedule_policy"] == "strata-balanced":
         server += [
-            "--schedule-policy",
-            "strata-balanced",
             "--strata-load-compute-ratio",
             str(args.load_compute_ratio),
         ]
-        if args.ablation != "balanced-only":
+        if definition["delay_hit"]:
             server += ["--strata-delay-hit-threshold", "100"]
-        if args.ablation == "none":
+        if definition["bubble"]:
             server += ["--enable-strata-bubble-filling"]
     client = [
         sys.executable,
@@ -309,6 +421,8 @@ def execute(args, server_cmd, client_cmd, manifest):
                 (args.output / "server-info.json").write_text(
                     json.dumps(info, indent=2)
                 )
+                validate_server_route(info, route_definition(args))
+                manifest["route_verified"] = True
                 break
             except (OSError, ValueError):
                 if time.monotonic() >= deadline:
@@ -376,6 +490,7 @@ def main():
     if args.num_prompts > count:
         raise ValueError("requested more rows than the frozen trace")
     manifest = dict(
+        definition=route_definition(args),
         route=args.route,
         ablation=args.ablation,
         server=server,

@@ -53,7 +53,7 @@ def test_native_and_strata_share_hardware_and_workload_budgets():
     assert nc == sc
     assert nc[nc.index("--mooncake-slowdown-factor") + 1] == "2.0"
     assert "--enable-hierarchical-cache" not in native
-    assert "--schedule-policy" not in native
+    assert native[native.index("--schedule-policy") + 1] == "fcfs"
     assert "--enable-strata-bubble-filling" in strata
     assert strata[strata.index("--strata-delay-hit-threshold") + 1] == "100"
     assert "--hicache-storage-backend" not in strata
@@ -68,10 +68,42 @@ def test_controls_select_expected_io_and_incremental_mechanisms():
     assert memcpy[memcpy.index("--hicache-io-backend") + 1] == "direct"
     assert kernel[kernel.index("--page-size") + 1] == "1"
     assert kernel[kernel.index("--hicache-io-backend") + 1] == "kernel"
-    assert "--schedule-policy" not in kernel
+    assert kernel[kernel.index("--schedule-policy") + 1] == "fcfs"
     assert "--strata-delay-hit-threshold" not in balanced
     assert "--strata-delay-hit-threshold" in delay
     assert "--enable-strata-bubble-filling" not in delay
+
+
+def test_io_control_is_not_labeled_as_paper_native_and_alias_stays_compatible():
+    current = args("strata", "io-only")
+    legacy = args("native", "kernel-hicache")
+    assert recipe.commands(current, 1) == recipe.commands(legacy, 1)
+    definition = recipe.route_definition(current)
+    assert definition == recipe.route_definition(legacy)
+    assert definition["role"] == "io_ablation" and definition["id"] == "strata-io"
+    assert not definition["delay_hit"] and not definition["bubble"]
+
+
+def test_runtime_gate_rejects_kernel_io_disguised_as_memcpy_baseline():
+    definition = recipe.route_definition(args("native", "memcpy-hicache"))
+    info = dict(
+        enable_hierarchical_cache=True,
+        page_size=32,
+        schedule_policy="fcfs",
+        enable_strata_bubble_filling=False,
+        strata_delay_hit_threshold=None,
+        hicache_io_backend="direct",
+        hicache_mem_layout="layer_first",
+        hicache_write_policy="write_through",
+    )
+    recipe.validate_server_route(info, definition)
+    info["hicache_io_backend"] = "kernel"
+    with pytest.raises(RuntimeError, match="labeled route"):
+        recipe.validate_server_route(info, definition)
+    info["hicache_io_backend"] = "direct"
+    del info["strata_delay_hit_threshold"]
+    with pytest.raises(RuntimeError, match="labeled route"):
+        recipe.validate_server_route(info, definition)
 
 
 def test_explicit_host_budget_keeps_upstream_integer_cli_contract():
@@ -195,11 +227,14 @@ def test_matrix_uses_achieved_native_rate_and_inherits_shared_budgets(tmp_path):
     params.comparison = "scheduling"
     limited = matrix.matrix(params)
     assert len(limited) == 30
-    assert all(
-        r["name"].startswith(("native-kernel-hicache", "strata-none")) for r in limited
-    )
+    assert all(r["name"].startswith(("strata-io-only", "strata-none")) for r in limited)
     params.seeds, params.rate_factors = [42], [0.5, 1.25]
     assert len(matrix.matrix(params)) == 4
+    params.comparison = "paper"
+    assert len(matrix.matrix(params)) == 6
+    assert all("io-only" not in r["name"] for r in matrix.matrix(params))
+    params.comparison = "paper-io"
+    assert len(matrix.matrix(params)) == 8
     params.rate_factors = [0]
     with pytest.raises(ValueError, match="positive finite"):
         matrix.matrix(params)

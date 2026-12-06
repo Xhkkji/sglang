@@ -1,5 +1,11 @@
 # A40 native Strata pilot
 
+Historical labels below use “Native kernel HiCache” for modern upstream code.
+That route already includes GPU-assisted IO and is an **IO-only control**, not
+the paper's unmodified SGLang baseline. See `PAPER_ROUTES_SHORT.md` for the latest
+rerun with explicit GPU-only / memcpy HiCache / Strata-IO / full Strata roles.
+The measurements below remain unchanged and precede the Bubble correction.
+
 Run date: 2026-12-06 (Asia/Shanghai).
 
 This is a local scaled reproduction checkpoint, not a reproduction of H200

@@ -281,21 +281,38 @@ general claim of bitwise batch invariance.
 `run_experiment.py` keeps the product choice at `--route native|strata`.
 The optional `--ablation` is only an experiment control:
 
-| Route | Ablation | Enabled mechanisms |
-| --- | --- | --- |
-| native | none (default) | original GPU radix cache, no HiCache |
-| native | memcpy-hicache | native FCFS, page32/direct/layer_first |
-| native | kernel-hicache | native FCFS, page1/kernel/page_first |
-| strata | balanced-only | kernel HiCache + balanced admission |
-| strata | no-bubble | kernel HiCache + balanced admission + delay-hit |
-| strata | none (default) | kernel HiCache + balanced admission + delay-hit + bubble filling |
+| Route | Ablation | Report identity | Enabled mechanisms |
+| --- | --- | --- | --- |
+| native | none (default) | SGLang GPU-only | GPU radix cache, no HiCache, FCFS, page1 |
+| native | memcpy-hicache | SGLang-HiCache (memcpy) | FCFS, page32/direct/layer_first, native layer overlap |
+| strata | io-only | Strata-IO (modern upstream kernel HiCache) | FCFS, page1/kernel/page_first, native layer overlap |
+| strata | balanced-only | Strata-IO + balanced batching | kernel HiCache + balanced admission |
+| strata | no-bubble | Strata without Bubble | kernel HiCache + balanced admission + delay-hit |
+| strata | none (default) | Strata (IO + scheduling) | kernel HiCache + balanced admission + delay-hit + corrected Bubble |
+
+The historical `native --ablation kernel-hicache` command remains compatible,
+but its canonical manifest identity is `strata-io`, with role `io_ablation`.
+It must not be called the paper's unmodified SGLang baseline. Paper §5.1 uses
+SGLang v0.4.5: GPU-only SGLang/page1, author-built memcpy HiCache/page32, and
+Strata/page1. §5.3.1/Figure9 separately isolates IO and scheduling. Our routes
+approximate these mechanism boundaries on a frozen **modern** engine; this
+does not claim the exact historical source/layout/kernel implementation.
+
+Every manifest records a canonical `definition` (identity, comparison role,
+IO/layout/page, scheduler, delay-hit and Bubble). Before HTTP replay the runner
+checks `/server_info` against that definition; a label/config mismatch fails.
+FCFS is explicit for both native baselines and the IO-only control.
 
 All use the same FP16/TP1 model, context32768, GPU token budget65536,
 max-running16, chunk1024, mem-fraction0.80 and disabled overlap/CUDA graphs.
 Host-enabled routes use 128 decimal GB and write_through. This intentionally
 matched initial configuration is not the fully tuned upstream native server.
-The page32 direct control preserves the paper's choice; use page1/kernel native
-to isolate scheduling effects from both IO and page-size changes. Ratio87 is
+The page32 direct control preserves the paper's page choice; use `strata/io-only`
+to isolate scheduling effects from both IO and page-size changes. Comparing
+memcpy/page32 to full Strata measures the package, not IO alone: page size and
+host layout also change. Host write-through is shared to retain the accepted
+local comparison; it differs from the paper's default selective-write-through
+threshold2. Ratio87 is
 the initial local A40 calibration, not a claim of optimal scheduling at B16.
 
 ```bash
@@ -338,6 +355,15 @@ native throughput, inherits that pilot's model/GPU token/client concurrency
 budgets, and requires a fully successful pilot. Default output is a plan with
 the sum of trace arrival spans; it does not start servers. Add `--execute` to
 execute the matrix, or `--num-prompts 64` for explicitly reduced-cohort curves.
+
+Matrix comparison groups are explicit: `--comparison paper` selects GPU-only,
+memcpy HiCache and full Strata; `paper-io` adds the IO-only control; `scheduling`
+compares IO-only with full Strata. `all` retains the six-route mechanism ablation.
+The short rerun in `PAPER_ROUTES_SHORT.md` uses `paper-io`, 32 requests,
+seed42, and rate factor1 (four accepted runs). The second rate was dropped to
+limit work; an interrupted Strata client is preserved separately and excluded.
+The report discloses actual elapsed time and the orchestration interruption.
+This is not the full multi-seed paper sweep.
 Slow arrival points can take many hours even without engine work, so report the
 planned duration and sample count rather than silently accelerating the trace.
 Execution stops at a failed point and preserves evidence; there is no automatic

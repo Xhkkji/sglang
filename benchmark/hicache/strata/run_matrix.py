@@ -15,7 +15,7 @@ import sys
 ROUTES = (
     ("native", "none"),
     ("native", "memcpy-hicache"),
-    ("native", "kernel-hicache"),
+    ("strata", "io-only"),
     ("strata", "balanced-only"),
     ("strata", "no-bubble"),
     ("strata", "none"),
@@ -48,11 +48,17 @@ def matrix(args):
     source = manifest["server"]
     model = source[source.index("--model-path") + 1]
     gpu_tokens = source[source.index("--max-total-tokens") + 1]
-    routes = (
-        ROUTES
-        if args.comparison == "all"
-        else (("native", "kernel-hicache"), ("strata", "none"))
-    )
+    routes = {
+        "all": ROUTES,
+        "paper": (("native", "none"), ("native", "memcpy-hicache"), ("strata", "none")),
+        "paper-io": (
+            ("native", "none"),
+            ("native", "memcpy-hicache"),
+            ("strata", "io-only"),
+            ("strata", "none"),
+        ),
+        "scheduling": (("strata", "io-only"), ("strata", "none")),
+    }[args.comparison]
     rows = []
     for seed in args.seeds:
         trace_path = args.trace_dir / f"trace-{seed}.json"
@@ -129,9 +135,9 @@ def main():
     )
     p.add_argument(
         "--comparison",
-        choices=("all", "scheduling"),
+        choices=("all", "paper", "paper-io", "scheduling"),
         default="all",
-        help="scheduling compares only page1/kernel native and full Strata",
+        help="paper: GPU-only/memcpy/Strata; paper-io adds the IO-only control; scheduling isolates added scheduling with kernel IO held fixed",
     )
     p.add_argument("--host-gb", type=int, default=128)
     p.add_argument("--load-compute-ratio", type=float, default=87)
@@ -141,6 +147,7 @@ def main():
         p.error("num-prompts must be positive or -1")
     rows = matrix(args)
     plan = dict(
+        comparison=args.comparison,
         runs=rows,
         total_arrival_span_hours=sum(r["minimum_arrival_span_s"] for r in rows) / 3600,
         scope=(
