@@ -1,0 +1,425 @@
+{
+  "scope": "selected high-reuse diagnostic; 6 long documents x 24 distinct questions; cold cache",
+  "source_commit": "7779d3da5a43788b28213b198eab31f8c033433d",
+  "raw_evidence": "/home/xhk/llm-inference/experiments/strata_reuse_short_20261206",
+  "timing": {
+    "start_unix": 1796551646.3208437,
+    "status": "passed",
+    "end_unix": 1796552925.7277675,
+    "elapsed_s": 1279.4069240093231
+  },
+  "tests": 20,
+  "cohort": {
+    "seed": 42,
+    "request_rate": 1,
+    "bundle": "/home/xhk/llm-inference/datasets/loogle-strata-qwen7b-v1/bundle.json",
+    "bundle_sha256": "d01f115fe555dc0745b4b75369154a14e25572c673f8ad42e62e8444e7582a16",
+    "scope": "selected high-reuse diagnostic; 6 long documents x 24 distinct questions; cold cache",
+    "selection": "longest median input among 16K\u201331K documents with >=24 questions; first24 query IDs",
+    "documents": [
+      "196698de450ae6c48b3ce487271cf2f0b59b6db2f33f3a5a1d50d570eedc5b37",
+      "45072e510ee21b89365e3dce5b5d43d6e30f6333f7305f4b1188738a44b60920",
+      "ec83d44d854eb9462cb3ac299175b06a3bf4fbe4e3793792946d62eaf38ce478",
+      "52e890153481b680ae035412c2a498353272b1fa89a618f3ae4aa5878c1dffd6",
+      "32309998957389a9bd808730ca595bcc2ca7068588979d300d26eda9876b1b24",
+      "d5a6d3e99f7d1d2beecfc31c97814feceea58c92f25d7b986646724a0cbbb0fa"
+    ],
+    "input_tokens": 4110529,
+    "output_tokens": 2671,
+    "median_input_tokens": 28875.0
+  },
+  "records": [
+    {
+      "name": "native-memcpy-hicache-rate0.75",
+      "definition": {
+        "id": "sglang-hicache-memcpy",
+        "label": "SGLang-HiCache (memcpy)",
+        "role": "paper_baseline",
+        "hierarchical_cache": true,
+        "io_backend": "direct",
+        "host_layout": "layer_first",
+        "page_size": 32,
+        "schedule_policy": "fcfs",
+        "delay_hit": false,
+        "bubble": false,
+        "write_policy": "write_through",
+        "historical_engine_reproduction": false
+      },
+      "rate": 0.75,
+      "completed": 144,
+      "duration_s": 205.76240615639836,
+      "output_token_throughput": 12.980991279669398,
+      "request_throughput": 0.6998362951225733,
+      "mean_ttft_s": 2.161270739407175,
+      "p99_ttft_s": 17.613160123117268,
+      "host_tokens": 2059808,
+      "device_tokens": 1873056,
+      "hit_fraction": 0.9567780691974196,
+      "host_fraction": 0.5011053321847383,
+      "total_input": 4110529,
+      "total_output": 2671,
+      "tail_after_first24": {
+        "mean_ttft_s": 0.22498020065637928,
+        "hit_fraction": 0.9983575039078219,
+        "requests": 120
+      },
+      "text_matches_memcpy": 144,
+      "trace_sha256": "1be6b4619d2f52a72fa2900792ca8a91e85dcc5e47153ad53f1f12eaee7c6b69",
+      "server_exit_code": 0,
+      "gpu_released": true,
+      "retraction_messages": [],
+      "raw_result_sha256": "e2f55c6332801083810afd1f56bae7046647ae0c0c2bd1c4fb2513401dbbe8ed"
+    },
+    {
+      "name": "strata-io-only-rate0.75",
+      "definition": {
+        "id": "strata-io",
+        "label": "Strata-IO (modern upstream kernel HiCache)",
+        "role": "io_ablation",
+        "hierarchical_cache": true,
+        "io_backend": "kernel",
+        "host_layout": "page_first",
+        "page_size": 1,
+        "schedule_policy": "fcfs",
+        "delay_hit": false,
+        "bubble": false,
+        "write_policy": "write_through",
+        "historical_engine_reproduction": false
+      },
+      "rate": 0.75,
+      "completed": 144,
+      "duration_s": 205.7281055226922,
+      "output_token_throughput": 12.983155574265393,
+      "request_throughput": 0.6999529774220203,
+      "mean_ttft_s": 2.196716534969811,
+      "p99_ttft_s": 17.791128493845463,
+      "host_tokens": 2082121,
+      "device_tokens": 1853671,
+      "hit_fraction": 0.9574903862738835,
+      "host_fraction": 0.5065335872828047,
+      "total_input": 4110529,
+      "total_output": 2671,
+      "tail_after_first24": {
+        "mean_ttft_s": 0.22519368808716536,
+        "hit_fraction": 0.9990986551023737,
+        "requests": 120
+      },
+      "text_matches_memcpy": 139,
+      "trace_sha256": "1be6b4619d2f52a72fa2900792ca8a91e85dcc5e47153ad53f1f12eaee7c6b69",
+      "server_exit_code": 0,
+      "gpu_released": true,
+      "retraction_messages": [],
+      "raw_result_sha256": "d6abc2e23ba3180bae7b6448f828d766f33646cd719e23c9afdde20c57fb55bc"
+    },
+    {
+      "name": "strata-none-rate0.75",
+      "definition": {
+        "id": "strata-full",
+        "label": "Strata (IO + scheduling)",
+        "role": "full_system",
+        "hierarchical_cache": true,
+        "io_backend": "kernel",
+        "host_layout": "page_first",
+        "page_size": 1,
+        "schedule_policy": "strata-balanced",
+        "delay_hit": true,
+        "bubble": true,
+        "write_policy": "write_through",
+        "historical_engine_reproduction": false
+      },
+      "rate": 0.75,
+      "completed": 144,
+      "duration_s": 205.72917039506137,
+      "output_token_throughput": 12.983088372304634,
+      "request_throughput": 0.6999493544035444,
+      "mean_ttft_s": 1.7944662017915916,
+      "p99_ttft_s": 17.26914770435542,
+      "host_tokens": 1920735,
+      "device_tokens": 2015206,
+      "hit_fraction": 0.9575266346497008,
+      "host_fraction": 0.46727197399653425,
+      "total_input": 4110529,
+      "total_output": 2671,
+      "tail_after_first24": {
+        "mean_ttft_s": 0.20504764354942986,
+        "hit_fraction": 0.9990986551023737,
+        "requests": 120
+      },
+      "text_matches_memcpy": 139,
+      "trace_sha256": "1be6b4619d2f52a72fa2900792ca8a91e85dcc5e47153ad53f1f12eaee7c6b69",
+      "server_exit_code": 0,
+      "gpu_released": true,
+      "retraction_messages": [],
+      "raw_result_sha256": "e736149658958f1e5eb55daf472eeb63dae9229de02ad57d4ce3df6bd76216eb",
+      "text_matches_io_only": 142
+    },
+    {
+      "name": "native-memcpy-hicache-rate3",
+      "definition": {
+        "id": "sglang-hicache-memcpy",
+        "label": "SGLang-HiCache (memcpy)",
+        "role": "paper_baseline",
+        "hierarchical_cache": true,
+        "io_backend": "direct",
+        "host_layout": "layer_first",
+        "page_size": 32,
+        "schedule_policy": "fcfs",
+        "delay_hit": false,
+        "bubble": false,
+        "write_policy": "write_through",
+        "historical_engine_reproduction": false
+      },
+      "rate": 3,
+      "completed": 144,
+      "duration_s": 78.13901635818183,
+      "output_token_throughput": 34.1826673086898,
+      "request_throughput": 1.8428693719398472,
+      "mean_ttft_s": 29.339047954669997,
+      "p99_ttft_s": 35.12901840545237,
+      "host_tokens": 2084128,
+      "device_tokens": 1848736,
+      "hit_fraction": 0.9567780691974196,
+      "host_fraction": 0.5070218456067334,
+      "total_input": 4110529,
+      "total_output": 2671,
+      "tail_after_first24": {
+        "mean_ttft_s": 30.274382335708165,
+        "hit_fraction": 0.9983575039078219,
+        "requests": 120
+      },
+      "text_matches_memcpy": 144,
+      "trace_sha256": "1be6b4619d2f52a72fa2900792ca8a91e85dcc5e47153ad53f1f12eaee7c6b69",
+      "server_exit_code": 0,
+      "gpu_released": true,
+      "retraction_messages": [],
+      "raw_result_sha256": "23ab408f88c2d2531f47463e820bea22c2c734fc56c09ff24aa26f243d90dcca"
+    },
+    {
+      "name": "strata-io-only-rate3",
+      "definition": {
+        "id": "strata-io",
+        "label": "Strata-IO (modern upstream kernel HiCache)",
+        "role": "io_ablation",
+        "hierarchical_cache": true,
+        "io_backend": "kernel",
+        "host_layout": "page_first",
+        "page_size": 1,
+        "schedule_policy": "fcfs",
+        "delay_hit": false,
+        "bubble": false,
+        "write_policy": "write_through",
+        "historical_engine_reproduction": false
+      },
+      "rate": 3,
+      "completed": 144,
+      "duration_s": 76.3835205025971,
+      "output_token_throughput": 34.96827564931606,
+      "request_throughput": 1.8852233970428727,
+      "mean_ttft_s": 28.87122327005879,
+      "p99_ttft_s": 34.994698805734515,
+      "host_tokens": 2070959,
+      "device_tokens": 1864831,
+      "hit_fraction": 0.9574898997185034,
+      "host_fraction": 0.5038181217064762,
+      "total_input": 4110529,
+      "total_output": 2671,
+      "tail_after_first24": {
+        "mean_ttft_s": 29.69240548579643,
+        "hit_fraction": 0.999098071518756,
+        "requests": 120
+      },
+      "text_matches_memcpy": 142,
+      "trace_sha256": "1be6b4619d2f52a72fa2900792ca8a91e85dcc5e47153ad53f1f12eaee7c6b69",
+      "server_exit_code": 0,
+      "gpu_released": true,
+      "retraction_messages": [],
+      "raw_result_sha256": "fc397113a66e111ecefa1096dbe8e56c09afc475e36235bc8389688d1e7b7af1"
+    },
+    {
+      "name": "strata-none-rate3",
+      "definition": {
+        "id": "strata-full",
+        "label": "Strata (IO + scheduling)",
+        "role": "full_system",
+        "hierarchical_cache": true,
+        "io_backend": "kernel",
+        "host_layout": "page_first",
+        "page_size": 1,
+        "schedule_policy": "strata-balanced",
+        "delay_hit": true,
+        "bubble": true,
+        "write_policy": "write_through",
+        "historical_engine_reproduction": false
+      },
+      "rate": 3,
+      "completed": 144,
+      "duration_s": 64.810974358581,
+      "output_token_throughput": 41.21215621944061,
+      "request_throughput": 2.2218459362034624,
+      "mean_ttft_s": 19.55744147483104,
+      "p99_ttft_s": 48.363022023811936,
+      "host_tokens": 503423,
+      "device_tokens": 3431823,
+      "hit_fraction": 0.9573575566551167,
+      "host_fraction": 0.12247158455760804,
+      "total_input": 4110529,
+      "total_output": 2671,
+      "tail_after_first24": {
+        "mean_ttft_s": 18.29375844305226,
+        "hit_fraction": 0.9659441026103404,
+        "requests": 120
+      },
+      "text_matches_memcpy": 140,
+      "trace_sha256": "1be6b4619d2f52a72fa2900792ca8a91e85dcc5e47153ad53f1f12eaee7c6b69",
+      "server_exit_code": 0,
+      "gpu_released": true,
+      "retraction_messages": [],
+      "raw_result_sha256": "7016a101d08c36b12f97da727e639d1fcefb9808c3fe5316290c98a1a7ad4037",
+      "text_matches_io_only": 140
+    }
+  ],
+  "contrasts": [
+    {
+      "rate": 0.75,
+      "route": "strata-io",
+      "vs": "sglang-hicache-memcpy",
+      "ttft_reduction_pct": -1.6400442071574206,
+      "throughput_change_pct": 0.016672799090344803
+    },
+    {
+      "rate": 0.75,
+      "route": "strata-full",
+      "vs": "sglang-hicache-memcpy",
+      "ttft_reduction_pct": 16.971707011412928,
+      "throughput_change_pct": 0.016155103952031347
+    },
+    {
+      "rate": 3,
+      "route": "strata-io",
+      "vs": "sglang-hicache-memcpy",
+      "ttft_reduction_pct": 1.5945462352221385,
+      "throughput_change_pct": 2.2982651808056698
+    },
+    {
+      "rate": 3,
+      "route": "strata-full",
+      "vs": "sglang-hicache-memcpy",
+      "ttft_reduction_pct": 33.33989056138403,
+      "throughput_change_pct": 20.5644833016404
+    }
+  ],
+  "text_differences": [
+    {
+      "route": "strata-io",
+      "rate": 0.75,
+      "index": 25,
+      "memcpy_text": "Based on the document, there are several reasons why NBC won and lost the broadcasting rights for Major League Baseball:\n\n1. **Financial Considerations:**\n   - NBC's bids for the rights were not as high as CBS's, especially in the 1980s and 1990s. For example, in 1983, NBC and ABC agreed to a six-year contract worth $1.2 billion, with each network paying $550 million. In 1990, CBS paid approximately $1.8 billion for the rights, which was significantly more.\n\n2. **Programming Conflicts:**\n   - NBC had to balance its baseball coverage with other major events and programming commitments. For instance, in 1995, NBC had to choose between broadcasting the World Series and the 1995 Summer Olympics, which it ultimately chose to do.\n\n3. **Network Priorities:**\n   - NBC sometimes prioritized other sports or events over baseball. For example, in 2000, NBC decided not to broadcast the World Series because it conflicted with the presidential debate.\n\n4. **Strategic Decisions:**\n   - NBC made strategic decisions to focus on other sports or events that it",
+      "route_text": "Based on the document, there are several reasons why NBC won and lost the broadcasting rights for Major League Baseball:\n\n1. **Financial Considerations:**\n   - NBC's bid for the 1983-1989 contract was $550 million, while CBS bid $575 million. CBS was willing to pay more to secure the rights.\n   - NBC's 2000 bid for the 2001-2005 rights was reportedly in the $800 million range, but CBS bid $1.08 billion, which they won.\n\n2. **Programming Conflicts:**\n   - NBC had to balance their baseball coverage with other major events and programming commitments. For example, in 2000, they had to choose between broadcasting a baseball game and the presidential debate.\n   - NBC also had to consider the impact on their fall prime time lineup when deciding to not renew their contract.\n\n3. **Strategic Decisions:**\n   - NBC decided not to renew their contract in 1990 because they felt it was not cost-effective and would disrupt their fall prime time lineup.\n   - In 2000, NBC decided not to renew their contract again, citing that"
+    },
+    {
+      "route": "strata-io",
+      "rate": 0.75,
+      "index": 90,
+      "memcpy_text": "The streets in Barcelona were named using various criteria over time, including:\n\n- Named after historical figures, particularly those associated with Catalonia, such as V",
+      "route_text": "The streets in Barcelona have been named through various methods and periods, reflecting the city's history and cultural influences:\n\n1. **Roman Period**: The"
+    },
+    {
+      "route": "strata-io",
+      "rate": 0.75,
+      "index": 105,
+      "memcpy_text": "The layout of the streets in the Cerd\u00e1 Plan included an orthogonal grid between Montju\u00efc and the Bes\u00f3s river, with rectilinear streets oriented northwest-southeast, 20 meters wide, intersected by others oriented southwest-northeast parallel to",
+      "route_text": "The layout of the streets in the Cerd\u00e1 Plan, which was designed by Ildefonso Cerd\u00e1, included an orthogonal grid between Montju\u00efc and the Bes\u00f3s river. The streets were oriented northwest-southeast and were 20 meters wide"
+    },
+    {
+      "route": "strata-io",
+      "rate": 0.75,
+      "index": 129,
+      "memcpy_text": "In 1965, ABC introduced several innovations in baseball broadcasting, including isolated instant",
+      "route_text": "In 1965, ABC introduced several innovations in baseball coverage, including isolated instant"
+    },
+    {
+      "route": "strata-io",
+      "rate": 0.75,
+      "index": 135,
+      "memcpy_text": "Lesseps was the builder of the Suez Canal. Specifically, he was Ferdinand de Lesseps",
+      "route_text": "Lesseps was the builder of the Suez Canal. Specifically, he was French and served as the"
+    },
+    {
+      "route": "strata-full",
+      "rate": 0.75,
+      "index": 90,
+      "memcpy_text": "The streets in Barcelona were named using various criteria over time, including:\n\n- Named after historical figures, particularly those associated with Catalonia, such as V",
+      "route_text": "The streets in Barcelona have been named through various methods and periods, reflecting the city's history and cultural influences:\n\n1. **Roman Period**: The"
+    },
+    {
+      "route": "strata-full",
+      "rate": 0.75,
+      "index": 104,
+      "memcpy_text": "The labeling of the streets in Barcelona began in 1842 due to the bombardment of the city by General Espartero and the following fine imposed on",
+      "route_text": "The labeling of the streets in Barcelona began in 1842 due to the bombardment of the city by General Espartero and the subsequent fine imposed on"
+    },
+    {
+      "route": "strata-full",
+      "rate": 0.75,
+      "index": 105,
+      "memcpy_text": "The layout of the streets in the Cerd\u00e1 Plan included an orthogonal grid between Montju\u00efc and the Bes\u00f3s river, with rectilinear streets oriented northwest-southeast, 20 meters wide, intersected by others oriented southwest-northeast parallel to",
+      "route_text": "The layout of the streets in the Cerd\u00e1 Plan, which was designed by Ildefonso Cerd\u00e1, included an orthogonal grid between Montju\u00efc and the Bes\u00f3s river. The streets were oriented northwest-southeast and were 20 meters wide"
+    },
+    {
+      "route": "strata-full",
+      "rate": 0.75,
+      "index": 129,
+      "memcpy_text": "In 1965, ABC introduced several innovations in baseball broadcasting, including isolated instant",
+      "route_text": "In 1965, ABC introduced several innovations in baseball coverage, including isolated instant"
+    },
+    {
+      "route": "strata-full",
+      "rate": 0.75,
+      "index": 135,
+      "memcpy_text": "Lesseps was the builder of the Suez Canal. Specifically, he was Ferdinand de Lesseps",
+      "route_text": "Lesseps was the builder of the Suez Canal. Specifically, he was French and served as the"
+    },
+    {
+      "route": "strata-io",
+      "rate": 3,
+      "index": 90,
+      "memcpy_text": "The streets in Barcelona have been named through various methods and periods, reflecting the city's history and cultural influences:\n\n1. **Roman Period**: The",
+      "route_text": "The streets in Barcelona were named using various criteria over time, including:\n\n- Named after historical figures, particularly those associated with Catalonia, such as V"
+    },
+    {
+      "route": "strata-io",
+      "rate": 3,
+      "index": 102,
+      "memcpy_text": "In 1998, the 57th Medical Company (Air Ambulance) undertook several missions and",
+      "route_text": "In 1998, the 57th Medical Company (Air Ambulance) had several key activities:\n\n"
+    },
+    {
+      "route": "strata-full",
+      "rate": 3,
+      "index": 90,
+      "memcpy_text": "The streets in Barcelona have been named through various methods and periods, reflecting the city's history and cultural influences:\n\n1. **Roman Period**: The",
+      "route_text": "The streets in Barcelona were named using various criteria over time, including:\n\n- Named after historical figures, particularly those associated with Catalonia, such as V"
+    },
+    {
+      "route": "strata-full",
+      "rate": 3,
+      "index": 105,
+      "memcpy_text": "The layout of the streets in the Cerd\u00e1 Plan, which was designed by Ildefonso Cerd\u00e1, included an orthogonal grid between Montju\u00efc and the Bes\u00f3s river. The streets were oriented northwest-southeast and were 20 meters wide",
+      "route_text": "The layout of the streets in the Cerd\u00e1 Plan included an orthogonal grid between Montju\u00efc and the Bes\u00f3s river, with rectilinear streets oriented northwest-southeast, 20 meters wide, intersected by others oriented southwest-northeast parallel to"
+    },
+    {
+      "route": "strata-full",
+      "rate": 3,
+      "index": 114,
+      "memcpy_text": "El Raval neighborhood, referred to as \"slum\" in the text, gradually formed as a suburb initially populated by orchards and some religious buildings. It emerged as a distinct area over time, becoming a notable part of",
+      "route_text": "El Raval neighborhood, referred to as \"slum\" in the text, gradually formed as a suburb initially populated by orchards and some religious buildings. Over time, it became a suburb with orchards and religious buildings,"
+    },
+    {
+      "route": "strata-full",
+      "rate": 3,
+      "index": 129,
+      "memcpy_text": "In 1965, ABC introduced several innovations in baseball broadcasting, including isolated instant",
+      "route_text": "In 1965, ABC introduced several innovations in baseball coverage, including isolated instant"
+    }
+  ]
+}

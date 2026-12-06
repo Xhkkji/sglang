@@ -364,6 +364,13 @@ seed42, and rate factor1 (four accepted runs). The second rate was dropped to
 limit work; an interrupted Strata client is preserved separately and excluded.
 The report discloses actual elapsed time and the orchestration interruption.
 This is not the full multi-seed paper sweep.
+
+`REUSE_SHORT.md` reports the subsequent bounded high-reuse diagnostic: six real
+long LooGLE documents, 24 distinct questions each, three IO/scheduling routes at
+two arrival rates. `prepare_reuse_trace.py` selects and hashes this cohort without
+changing prompts or output budgets. It starts cold, uses a16GB Host pool, and
+is explicitly separate from the paper's original cohort and CPU-prewarm recipe.
+Read mean/throughput gains together with P99 regression and output differences.
 Slow arrival points can take many hours even without engine work, so report the
 planned duration and sample count rather than silently accelerating the trace.
 Execution stops at a failed point and preserves evidence; there is no automatic

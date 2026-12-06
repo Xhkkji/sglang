@@ -13,6 +13,39 @@ prepare = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(prepare)
 
 
+def test_reuse_cohort_preserves_real_rows_and_deterministic_selection(monkeypatch):
+    import sys
+
+    monkeypatch.setitem(sys.modules, "prepare_loogle", prepare)
+    spec = importlib.util.spec_from_file_location(
+        "prepare_reuse_trace", ROOT / "benchmark/hicache/strata/prepare_reuse_trace.py"
+    )
+    reuse = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(reuse)
+    rows = [
+        dict(id=f"{doc}:{q:02d}", document=doc, input_tokens=length)
+        for doc, length, count in [
+            ("a", 29000, 25),
+            ("b", 27000, 24),
+            ("short", 1000, 30),
+            ("few", 30000, 23),
+        ]
+        for q in range(count)
+    ]
+    before = json.dumps(rows)
+    selected, documents = reuse.select(dict(requests=rows), documents=2)
+    assert documents == ["a", "b"]
+    assert len(selected) == len({r["id"] for r in selected}) == 48
+    assert all(any(r is source for source in rows) for r in selected)
+    assert json.dumps(rows) == before
+    assert reuse.select(dict(requests=list(reversed(rows))), documents=2) == (
+        selected,
+        documents,
+    )
+    with pytest.raises(ValueError, match="not enough"):
+        reuse.select(dict(requests=rows), documents=3)
+
+
 class Tokenizer:
     chat_template = "test-template"
 
