@@ -59,6 +59,35 @@ def test_native_and_strata_share_hardware_and_workload_budgets():
     assert "--hicache-storage-backend" not in strata
 
 
+@pytest.mark.parametrize("execution", ["eager", "decode-graph", "graphs", "overlap"])
+def test_shared_execution_profile_never_silently_weakens_native(execution):
+    configurations = []
+    for route in ("native", "strata"):
+        config = args(route)
+        config.execution = execution
+        server, _ = recipe.commands(config, 1)
+        configurations.append(
+            tuple(
+                flag in server
+                for flag in (
+                    "--disable-decode-cuda-graph",
+                    "--disable-prefill-cuda-graph",
+                    "--disable-overlap-schedule",
+                )
+            )
+        )
+    assert configurations[0] == configurations[1]
+    assert (
+        configurations[0]
+        == {
+            "eager": (True, True, True),
+            "decode-graph": (False, True, True),
+            "graphs": (False, False, True),
+            "overlap": (False, False, False),
+        }[execution]
+    )
+
+
 def test_controls_select_expected_io_and_incremental_mechanisms():
     memcpy, _ = recipe.commands(args(ablation="memcpy-hicache"), 1)
     kernel, _ = recipe.commands(args(ablation="kernel-hicache"), 1)
@@ -98,9 +127,12 @@ def test_runtime_gate_rejects_kernel_io_disguised_as_memcpy_baseline():
     )
     info.update(
         disable_radix_cache=False,
-        disable_overlap_schedule=True,
-        disable_decode_cuda_graph=True,
-        disable_prefill_cuda_graph=True,
+        disable_overlap_schedule=False,
+        disable_decode_cuda_graph=False,
+        disable_prefill_cuda_graph=False,
+        cuda_graph_config=dict(
+            decode=dict(backend="full"), prefill=dict(backend="breakable")
+        ),
         enable_mixed_chunk=False,
         speculative_algorithm=None,
         hicache_storage_backend=None,
@@ -116,6 +148,9 @@ def test_runtime_gate_rejects_kernel_io_disguised_as_memcpy_baseline():
         ("enable_hisparse", True),
         ("enable_mixed_chunk", True),
         ("strata_load_compute_ratio", 87),
+        ("disable_overlap_schedule", True),
+        ("disable_decode_cuda_graph", True),
+        ("cuda_graph_config", {}),
     ]:
         original = info[key]
         info[key] = wrong
@@ -249,6 +284,15 @@ def test_matrix_uses_achieved_native_rate_and_inherits_shared_budgets(tmp_path):
         command = row["command"]
         assert float(command[command.index("--rate") + 1]) == 0.2 * row["rate_factor"]
         assert command[command.index("--gpu-tokens") + 1] == "65536"
+        assert command[command.index("--execution") + 1] == "overlap"
+    # An old eager pilot must not silently inherit the new optimized default.
+    old_args = args()
+    old_args.execution = "eager"
+    manifest["server"], _ = recipe.commands(old_args, 1)
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+    for row in matrix.matrix(params):
+        command = row["command"]
+        assert command[command.index("--execution") + 1] == "eager"
     params.comparison = "scheduling"
     limited = matrix.matrix(params)
     assert len(limited) == 30

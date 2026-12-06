@@ -1,7 +1,8 @@
 """Opt-in single-rank native HiCache attribution; not a performance server.
 
 Set STRATA_ATTRIBUTION_OUTPUT to a new JSONL path. Pass normal launch_server
-arguments (TP1, no overlap scheduler). Hooks preserve native IO,
+arguments (TP1). Forward hooks run on the engine's actual forward stream,
+including overlap and graph execution. Hooks preserve native IO,
 waits and policy decisions. CUDA events are queried on later scheduler passes:
 no synchronize(), KV/logit readback, forced delay or eviction is introduced.
 Event recording, queries and JSON logging still perturb timing. Compare HTTP
@@ -100,6 +101,19 @@ old_schedule = Scheduler.get_next_batch_to_run
 old_retain = PrefillHold.retain
 old_choose = PrefillHold.choose
 old_can_fill = BubbleCosts.can_fill
+old_abort = Scheduler.abort_request
+
+
+def abort(self, request):
+    hold = self.strata_prefill_hold
+    held = hold.batch if hold is not None else None
+    emit(
+        "abort",
+        retained_matches=[r.rid for r in held.reqs if request.matches(r.rid)]
+        if held is not None
+        else [],
+    )
+    return old_abort(self, request)
 
 
 def load(self, transfers, **kwargs):
@@ -277,6 +291,7 @@ LayerLoadingEvent.wait = wait
 ModelRunner.forward = forward
 Scheduler.run_batch = run
 Scheduler.get_next_batch_to_run = schedule
+Scheduler.abort_request = abort
 PrefillHold.retain = retain
 PrefillHold.choose = choose
 BubbleCosts.can_fill = can_fill

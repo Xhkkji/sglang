@@ -123,7 +123,7 @@ python benchmark/hicache/strata/prepare_reuse_trace.py \
 
 Run `run_experiment.py` serially for `native/none`, `native/memcpy-hicache`,
 `strata/none` with the same trace, model and idle GPU UUID, `--num-prompts 64
---rate 3 --host-gb 16 --gpu-tokens 65536`, and distinct output directories.
+--rate 3 --host-gb 16 --gpu-tokens 65536 --execution eager`, and distinct output directories.
 Exact commands, source hashes, raw client/server output, actual flags, timing,
 trace and collector are under
 `/home/xhk/llm-inference/experiments/strata_paper_strict_20261206`.

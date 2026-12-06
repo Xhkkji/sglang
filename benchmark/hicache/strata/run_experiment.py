@@ -52,6 +52,12 @@ def parser():
         help="Integer decimal GB, as required by HiCache",
     )
     p.add_argument("--load-compute-ratio", type=float, default=87)
+    p.add_argument(
+        "--execution",
+        choices=("eager", "decode-graph", "graphs", "overlap"),
+        default="overlap",
+        help="Shared execution profile for every route; eager reproduces earlier runs",
+    )
     p.add_argument("--startup-timeout", type=float, default=600)
     p.add_argument("--benchmark-timeout", type=float, default=14400)
     p.add_argument("--execute", action="store_true")
@@ -151,17 +157,19 @@ def route_definition(args):
         bubble=balanced and args.ablation == "none",
         write_policy="write_through" if hicache else "none",
         historical_engine_reproduction=False,
+        execution_profile=args.execution,
     )
 
 
 def validate_server_route(info, definition):
+    execution = definition.get("execution_profile", "eager")
     expected = dict(
-        # Shared experimental limits, NOT switches mandated by the paper.
-        # Preserve native prefix caching and HiCache's per-layer IO overlap.
+        # Shared execution settings, NOT switches mandated by the paper.
+        # Old saved definitions predate execution profiles and used eager.
         disable_radix_cache=False,
-        disable_overlap_schedule=True,
-        disable_decode_cuda_graph=True,
-        disable_prefill_cuda_graph=True,
+        disable_overlap_schedule=execution != "overlap",
+        disable_decode_cuda_graph=execution == "eager",
+        disable_prefill_cuda_graph=execution in ("eager", "decode-graph"),
         enable_mixed_chunk=False,
         speculative_algorithm=None,
         hicache_storage_backend=None,
@@ -190,6 +198,16 @@ def validate_server_route(info, definition):
     }
     if mismatches:
         raise RuntimeError(f"server does not implement the labeled route: {mismatches}")
+    if execution != "eager":
+        graph = info.get("cuda_graph_config", {})
+        expected_graph = dict(
+            decode="full",
+            prefill="disabled" if execution == "decode-graph" else "breakable",
+        )
+        if any(graph.get(k, {}).get("backend") != v for k, v in expected_graph.items()):
+            raise RuntimeError(
+                "server graph backends do not implement the labeled route"
+            )
 
 
 def commands(args, trace_rate):
@@ -237,11 +255,18 @@ def commands(args, trace_rate):
         str(args.port),
         "--random-seed",
         "42",
-        "--disable-decode-cuda-graph",
-        "--disable-prefill-cuda-graph",
-        "--disable-overlap-schedule",
         "--enable-cache-report",
     ]
+    if args.execution == "eager":
+        server += ["--disable-decode-cuda-graph"]
+    else:
+        server += ["--cuda-graph-backend-decode", "full"]
+    if args.execution in ("eager", "decode-graph"):
+        server += ["--disable-prefill-cuda-graph"]
+    else:
+        server += ["--cuda-graph-backend-prefill", "breakable"]
+    if args.execution != "overlap":
+        server += ["--disable-overlap-schedule"]
     if definition["hierarchical_cache"]:
         server += [
             "--enable-hierarchical-cache",
@@ -429,6 +454,9 @@ def execute(args, server_cmd, client_cmd, manifest):
             if process.poll() is not None:
                 raise RuntimeError("owned server exited; inspect server.log")
             try:
+                # server_info can respond before startup warmup has drained.
+                with urlopen(f"http://127.0.0.1:{args.port}/ready", timeout=2):
+                    pass
                 with urlopen(
                     f"http://127.0.0.1:{args.port}/server_info", timeout=2
                 ) as response:

@@ -5,6 +5,11 @@ The current checkpoint supplies input preparation, trace replay, IO measurements
 and experimental balanced-batch, delay-hit and bubble-filling mechanisms. It does **not** claim a
 completed paper reproduction. Full-model experiments use native HiCache paths.
 
+The current execution compatibility is documented in [GRAPH_OVERLAP.md](GRAPH_OVERLAP.md):
+full Decode graphs, breakable Prefill graphs and the overlapping scheduler are
+supported together on the validated TP1/full-attention path. Earlier reports
+remain measurements of their original graph-disabled configurations.
+
 ## Prepare a dataset once
 
 Obtain `data/shortdep_qa.jsonl` and `data/longdep_qa.jsonl` from
@@ -173,8 +178,8 @@ do not claim general bitwise invariance across different attention batch shapes.
 
 Add `--schedule-policy strata-balanced --strata-load-compute-ratio <measured>`
 to the kernel HiCache recipe. Default FCFS is unchanged. This stage requires
-TP/PP/DP=1, ordinary autoregressive full attention, native L1/L2 cache, and
-`--disable-overlap-schedule`; unsupported external storage, auxiliary KV, LoRA,
+TP/PP/DP=1, ordinary autoregressive full attention and native L1/L2 cache.
+Both normal and overlap scheduling are supported; unsupported external storage, auxiliary KV, LoRA,
 priority scheduling and speculative paths are rejected. This is an experiment
 selector, not the complete `sglang -> strata` product route.
 
@@ -218,8 +223,8 @@ larger-queue CPU profiling remains part of the performance acceptance.
 ### Retained-prefill bubble filling
 
 Add `--enable-strata-bubble-filling` to the balanced/delay-hit recipe. This first
-implementation requires independent decode, disabled or breakable prefill CUDA graphs
-and non-overlap scheduler mode. It retains at most one already-prepared native
+implementation requires independent decode and disabled or breakable prefill CUDA graphs.
+Decode graphs and overlap scheduling are supported. It retains at most one already-prepared native
 prefill batch while its **real** HiCache completion event is pending. Independent
 decode must pass native capacity checks, the paper's load/compute ratio, and a
 service-local estimate that a complete Decode fits the remaining loading stall.
@@ -304,7 +309,13 @@ checks `/server_info` against that definition; a label/config mismatch fails.
 FCFS is explicit for both native baselines and the IO-only control.
 
 All use the same FP16/TP1 model, context32768, GPU token budget65536,
-max-running16, chunk1024, mem-fraction0.80 and disabled overlap/CUDA graphs.
+max-running16, chunk1024 and mem-fraction0.80. The shared `--execution` profile
+defaults to `overlap` (full Decode graphs, breakable Prefill graphs and overlap
+scheduler enabled) on **every** route. `graphs` disables only overlap scheduling,
+`decode-graph` also disables Prefill graphs, and `eager` reproduces the original
+reports with all three disabled. This is a benchmark execution control, not a
+new product policy. Actual resolved backends are checked to reject silent graph
+disablement. Matrix runs inherit the accepted pilot's execution configuration.
 Host-enabled routes use 128 decimal GB and write_through. This intentionally
 matched initial configuration is not the fully tuned upstream native server.
 The page32 direct control preserves the paper's page choice; use `strata/io-only`

@@ -48,6 +48,18 @@ def matrix(args):
     source = manifest["server"]
     model = source[source.index("--model-path") + 1]
     gpu_tokens = source[source.index("--max-total-tokens") + 1]
+    execution = manifest.get("definition", {}).get("execution_profile")
+    if execution is None:
+        # Historical pilots had no profile; inherit their actual switches.
+        execution = (
+            "eager"
+            if "--disable-decode-cuda-graph" in source
+            else "decode-graph"
+            if "--disable-prefill-cuda-graph" in source
+            else "graphs"
+            if "--disable-overlap-schedule" in source
+            else "overlap"
+        )
     routes = {
         "all": ROUTES,
         "paper": (("native", "none"), ("native", "memcpy-hicache"), ("strata", "none")),
@@ -96,6 +108,8 @@ def matrix(args):
                     str(args.host_gb),
                     "--load-compute-ratio",
                     str(args.load_compute_ratio),
+                    "--execution",
+                    execution,
                     "--max-concurrency",
                     manifest["client"][
                         manifest["client"].index("--max-concurrency") + 1

@@ -454,10 +454,16 @@ def check_server_args(server_args: Any):
         # accessors at each layer. Full graphs instead wait for the whole load;
         # that is not the layer pipeline priced by BubbleCosts.
         graph_cfg = cfg.cuda_graph_config
-        assert cfg.disable_prefill_cuda_graph or (
-            graph_cfg is not None
-            and graph_cfg.prefill.backend in (Backend.DISABLED, Backend.BREAKABLE)
-        ), "Strata Bubble supports disabled or breakable Prefill CUDA graphs"
+        prefill_backend = (
+            graph_cfg.prefill.backend
+            if graph_cfg is not None
+            else Backend.DISABLED
+            if cfg.disable_prefill_cuda_graph
+            else None
+        )
+        assert prefill_backend in (Backend.DISABLED, Backend.BREAKABLE), (
+            "Strata Bubble supports disabled or breakable Prefill CUDA graphs"
+        )
     if cfg.strata_delay_hit_threshold is not None:
         assert (
             cfg.schedule_policy == "strata-balanced"
@@ -479,8 +485,8 @@ def check_server_args(server_args: Any):
         assert cfg.tp_size == 1 and cfg.pp_size == 1 and cfg.dp_size == 1, (
             "Initial Strata validation supports single-rank execution"
         )
-        assert cfg.disable_overlap_schedule and cfg.disaggregation_mode == "null", (
-            "Initial Strata validation requires the normal non-overlap scheduler"
+        assert cfg.disaggregation_mode == "null", (
+            "Strata currently requires colocated prefill/decode"
         )
         assert not cfg.enable_lora and not cfg.enable_priority_scheduling, (
             "Initial Strata adapter does not support LoRA or priority preemption"

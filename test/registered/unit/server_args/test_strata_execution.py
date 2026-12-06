@@ -27,8 +27,9 @@ def args(backend, *, bubble=True, overlap=False):
 
 
 @pytest.mark.parametrize("backend", ["disabled", "breakable"])
-def test_supported_prefill_with_decode_graph(backend):
-    args(backend).check_server_args()
+@pytest.mark.parametrize("overlap", [False, True])
+def test_supported_prefill_with_decode_graph(backend, overlap):
+    args(backend, overlap=overlap).check_server_args()
 
 
 @pytest.mark.parametrize("backend", ["full", "tc_piecewise"])

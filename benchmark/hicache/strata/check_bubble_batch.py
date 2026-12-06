@@ -9,7 +9,9 @@ events for actual retention/resumption; this client alone proves no overlap.
 """
 
 import argparse
+import concurrent.futures
 import json
+import time
 from pathlib import Path
 
 import requests
@@ -25,6 +27,11 @@ def main():
     p.add_argument("--trace", type=Path, required=True)
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--repeats", type=int, default=3)
+    p.add_argument(
+        "--cancel-retained",
+        type=Path,
+        help="Diagnostic event JSONL: cancel one request in the final real retained batch",
+    )
     args = p.parse_args()
     if args.output.exists() or args.repeats < 1:
         p.error("output must be new and repeats positive")
@@ -53,11 +60,12 @@ def main():
             else response.text
         )
 
-    def generate(ids):
+    def generate(ids, rid=None):
         return post(
             "/generate",
             dict(
                 input_ids=ids,
+                rid=rid,
                 sampling_params=dict(temperature=0, max_new_tokens=8, ignore_eos=True),
             ),
         )
@@ -95,24 +103,66 @@ def main():
                 break
         else:
             raise RuntimeError("independent Decode produced no output")
-        result = generate(sources)
+        cancel = args.cancel_retained is not None and iteration == args.repeats - 1
+        retained = False
+        if cancel:
+            offset = args.cancel_retained.stat().st_size
+            ids = [f"graph-held-{iteration}-{i}" for i in range(len(sources))]
+            with concurrent.futures.ThreadPoolExecutor(1) as executor:
+                future = executor.submit(generate, sources, ids)
+                deadline = time.monotonic() + 10
+                while not future.done() and time.monotonic() < deadline:
+                    with args.cancel_retained.open() as stream:
+                        stream.seek(offset)
+                        rows = stream.read().splitlines()
+                    for row in rows:
+                        try:
+                            item = json.loads(row)
+                        except json.JSONDecodeError:
+                            continue
+                        if (
+                            item["kind"] == "bubble_retain"
+                            and ids[0] in item["requests"]
+                        ):
+                            retained = True
+                            break
+                    if retained:
+                        post("/abort_request", dict(rid=ids[0]))
+                        break
+                    time.sleep(0.002)  # Observe only; no delayed IO or forced policy.
+                result = future.result()
+        else:
+            result = generate(sources)
         decode_result = None
         for line in lines:
             if line.startswith(b"data: ") and line != b"data: [DONE]":
                 decode_result = json.loads(line[6:])
         response.close()
+        report["cases"].append(
+            dict(
+                reference=reference,
+                result=result,
+                decode=decode_result,
+                cancel=cancel,
+                observed_retention=retained,
+            )
+        )
+        args.output.write_text(json.dumps(report, indent=2) + "\n")
         assert decode_result["meta_info"]["completion_tokens"] == 96
-        for original, restored, prompt in zip(reference, result, sources):
+        if cancel:
+            assert retained, "no real retained batch observed; cancellation not covered"
+        for i, (original, restored, prompt) in enumerate(
+            zip(reference, result, sources)
+        ):
+            if cancel and i == 0:
+                assert restored["meta_info"]["finish_reason"]["type"] == "abort"
+                continue
             assert restored["output_ids"] == original["output_ids"]
             assert restored["meta_info"]["num_retractions"] == 0
             assert (
                 restored["meta_info"]["cached_tokens_details"]["host"]
                 > len(prompt) // 2
             )
-        report["cases"].append(
-            dict(reference=reference, result=result, decode=decode_result)
-        )
-        args.output.write_text(json.dumps(report, indent=2) + "\n")
         print(
             "case",
             iteration,

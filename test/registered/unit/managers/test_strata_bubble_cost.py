@@ -91,6 +91,21 @@ def test_shapes_do_not_extrapolate_chunk_throughput_to_one_token():
     assert forward_shape(batch()) != forward_shape(batch(decode=True))
 
 
+def test_next_decode_shape_includes_unprocessed_forward_at_history_boundary():
+    d = batch(seq=4096, decode=True)
+    d.reqs[0].inflight_steps = 1
+    # The next GPU step is at4097 even though CPU output_ids have not caught up.
+    assert forward_shape(d, next_decode=True) == forward_shape(
+        batch(seq=4097, decode=True)
+    )
+    # Processing the result preserves the prediction, not an extra token step.
+    d.reqs[0].inflight_steps = 0
+    d.reqs[0].output_ids = [42]
+    assert forward_shape(d, next_decode=True) == forward_shape(
+        batch(seq=4097, decode=True)
+    )
+
+
 @pytest.mark.parametrize("ready", [0, 1, 13, 27, 28])
 def test_ordered_native_events_and_monotonic_remaining_stall(ready):
     snapshot = NativeLoadSnapshot(1, tuple(Event(i < ready) for i in range(28)))

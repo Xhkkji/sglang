@@ -5,6 +5,22 @@ from sglang.srt.managers.strata_delay_hit import partition_delay_hits
 from sglang.srt.sampling.sampling_params import SamplingParams
 
 
+def test_overlap_prefill_snapshot_survives_merge_and_expires_after_result():
+    from types import SimpleNamespace as NS
+
+    from sglang.srt.managers.strata_delay_hit import inflight_prefills
+
+    leader, chunk, decode = object(), object(), object()
+    prefill_snapshot = NS(reqs=[leader], forward_mode=NS(is_extend=lambda: True))
+    decode_snapshot = NS(reqs=[decode], forward_mode=NS(is_extend=lambda: False))
+    queue = [(prefill_snapshot, object()), (decode_snapshot, object())]
+    assert inflight_prefills([leader], [chunk], queue) == (leader, chunk)
+    # Native merging removes the launched owner before processing the result.
+    assert inflight_prefills([], [chunk], queue) == (chunk, leader)
+    queue.pop(0)
+    assert inflight_prefills([], [chunk], queue) == (chunk,)
+
+
 def req(rid, body=None, salt=None, ready=0):
     r = Req(
         rid,

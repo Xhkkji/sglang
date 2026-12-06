@@ -1,0 +1,1009 @@
+{
+  "scope": "TP1 Qwen7B A40 graph/overlap correctness and lifecycle gates, not paper performance acceptance",
+  "evidence": "/home/xhk/llm-inference/experiments/strata_graph_overlap_20261207",
+  "upstream_checked": "0a5ee7bdd41fc7f0544d14210a7f212e98c8d67b",
+  "cpu_tests": 150,
+  "cpu_subtests": 12,
+  "records": [
+    {
+      "name": "eager-ready",
+      "elapsed_s": 134.61955213546753,
+      "passed": true,
+      "graph_counts": {
+        "prefill_graph_False": 266,
+        "decode_graph_False": 318
+      },
+      "counts": {
+        "partition_delay_hits": 266,
+        "snapshot_candidates": 266,
+        "schedule": 584,
+        "forward": 584,
+        "d2h": 263,
+        "h2d_submit": 2,
+        "bubble_decision": 2,
+        "h2d": 2,
+        "layer_wait": 168
+      },
+      "comparisons": [
+        {
+          "case": 0,
+          "restored_token_match": [
+            true,
+            true
+          ],
+          "cancelled_first": false,
+          "decode_token_match": true
+        },
+        {
+          "case": 1,
+          "restored_token_match": [
+            true,
+            true
+          ],
+          "cancelled_first": false,
+          "decode_token_match": true
+        }
+      ],
+      "layer_waits": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27
+      ],
+      "retained_aborts": [],
+      "loads": [
+        {
+          "load_id": 0,
+          "tokens": 53422,
+          "h2d_ms": 115.05254364013672,
+          "decode_overlap_ms": 0.0,
+          "prefill_overlap_ms": 112.93359375
+        },
+        {
+          "load_id": 1,
+          "tokens": 53422,
+          "h2d_ms": 117.76306915283203,
+          "decode_overlap_ms": 0.0,
+          "prefill_overlap_ms": 115.8984375
+        }
+      ],
+      "lifecycle_passed": true,
+      "command": [
+        "/home/xhk/miniconda3/envs/sglang-strata-native-a40/bin/python",
+        "/home/xhk/llm-inference/sglang-strata/benchmark/hicache/strata/attribution_server.py",
+        "--model-path",
+        "/home/xhk/llm-inference/models/Qwen2.5-7B-Instruct",
+        "--dtype",
+        "float16",
+        "--context-length",
+        "32768",
+        "--tp-size",
+        "1",
+        "--max-total-tokens",
+        "65536",
+        "--max-running-requests",
+        "16",
+        "--chunked-prefill-size",
+        "1024",
+        "--attention-backend",
+        "flashinfer",
+        "--page-size",
+        "1",
+        "--schedule-policy",
+        "strata-balanced",
+        "--mem-fraction-static",
+        "0.8",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "30131",
+        "--random-seed",
+        "42",
+        "--enable-cache-report",
+        "--enable-hierarchical-cache",
+        "--hicache-size",
+        "8",
+        "--hicache-mem-layout",
+        "page_first",
+        "--hicache-io-backend",
+        "kernel",
+        "--hicache-write-policy",
+        "write_through",
+        "--strata-load-compute-ratio",
+        "87",
+        "--strata-delay-hit-threshold",
+        "100",
+        "--enable-strata-bubble-filling",
+        "--decode-log-interval",
+        "1",
+        "--disable-prefill-cuda-graph",
+        "--disable-decode-cuda-graph",
+        "--disable-overlap-schedule"
+      ],
+      "evidence_sha256": {
+        "manifest.json": "0da9c262c1e2f60d8952d0d0310d8bd50bb78b0f653256d7f1c3da3797601cff",
+        "bubble.json": "10ff174297457de7785ab35dc268ada70c268516f66968a3117b465b3101de4d",
+        "lifecycle.json": "7edeabdbc8a4f59b4165bad4309004b24847dbb7024cbfc5c9c9221b1ba55bfe",
+        "events.jsonl": "28cda0472025debf6e0ae4babe1ef56b1f4fd535d652a2dcea00692930c9c808"
+      }
+    },
+    {
+      "name": "decode",
+      "elapsed_s": 126.88553023338318,
+      "passed": true,
+      "graph_counts": {
+        "prefill_graph_False": 266,
+        "decode_graph_True": 318
+      },
+      "counts": {
+        "partition_delay_hits": 266,
+        "snapshot_candidates": 266,
+        "schedule": 584,
+        "forward": 584,
+        "d2h": 263,
+        "h2d_submit": 2,
+        "bubble_decision": 2,
+        "h2d": 2,
+        "layer_wait": 168
+      },
+      "comparisons": [
+        {
+          "case": 0,
+          "restored_token_match": [
+            true,
+            true
+          ],
+          "cancelled_first": false,
+          "decode_token_match": true
+        },
+        {
+          "case": 1,
+          "restored_token_match": [
+            true,
+            true
+          ],
+          "cancelled_first": false,
+          "decode_token_match": true
+        }
+      ],
+      "layer_waits": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27
+      ],
+      "retained_aborts": [],
+      "loads": [
+        {
+          "load_id": 0,
+          "tokens": 53422,
+          "h2d_ms": 115.04332733154297,
+          "decode_overlap_ms": 0.0,
+          "prefill_overlap_ms": 112.95703125
+        },
+        {
+          "load_id": 1,
+          "tokens": 53422,
+          "h2d_ms": 121.81913757324219,
+          "decode_overlap_ms": 0.0,
+          "prefill_overlap_ms": 119.93359375
+        }
+      ],
+      "lifecycle_passed": true,
+      "command": [
+        "/home/xhk/miniconda3/envs/sglang-strata-native-a40/bin/python",
+        "/home/xhk/llm-inference/sglang-strata/benchmark/hicache/strata/attribution_server.py",
+        "--model-path",
+        "/home/xhk/llm-inference/models/Qwen2.5-7B-Instruct",
+        "--dtype",
+        "float16",
+        "--context-length",
+        "32768",
+        "--tp-size",
+        "1",
+        "--max-total-tokens",
+        "65536",
+        "--max-running-requests",
+        "16",
+        "--chunked-prefill-size",
+        "1024",
+        "--attention-backend",
+        "flashinfer",
+        "--page-size",
+        "1",
+        "--schedule-policy",
+        "strata-balanced",
+        "--mem-fraction-static",
+        "0.8",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "30131",
+        "--random-seed",
+        "42",
+        "--enable-cache-report",
+        "--enable-hierarchical-cache",
+        "--hicache-size",
+        "8",
+        "--hicache-mem-layout",
+        "page_first",
+        "--hicache-io-backend",
+        "kernel",
+        "--hicache-write-policy",
+        "write_through",
+        "--strata-load-compute-ratio",
+        "87",
+        "--strata-delay-hit-threshold",
+        "100",
+        "--enable-strata-bubble-filling",
+        "--decode-log-interval",
+        "1",
+        "--disable-prefill-cuda-graph",
+        "--disable-overlap-schedule"
+      ],
+      "evidence_sha256": {
+        "manifest.json": "e11c0add9c0aa7a29172242479977cdf680f09ba13eeeba8ec4324987019a848",
+        "bubble.json": "edfdd2d8435afc282c6a95e0b7fde05e52a877587861d114455ff3d6b4a21ad5",
+        "lifecycle.json": "2db9a24733a22509687fb856f5153dcda09a5eb48633a6c2349906bc5e37e2f6",
+        "events.jsonl": "7dec4afff508fa18f367423cf6afa0cba69ca7a2e63d03b58a13ecd6d626c479"
+      }
+    },
+    {
+      "name": "prefill",
+      "elapsed_s": 131.91432762145996,
+      "passed": true,
+      "graph_counts": {
+        "prefill_graph_True": 266,
+        "decode_graph_True": 318
+      },
+      "counts": {
+        "partition_delay_hits": 266,
+        "snapshot_candidates": 266,
+        "schedule": 584,
+        "forward": 584,
+        "d2h": 263,
+        "h2d_submit": 2,
+        "bubble_decision": 2,
+        "h2d": 2,
+        "layer_wait": 168
+      },
+      "comparisons": [
+        {
+          "case": 0,
+          "restored_token_match": [
+            true,
+            true
+          ],
+          "cancelled_first": false,
+          "decode_token_match": true
+        },
+        {
+          "case": 1,
+          "restored_token_match": [
+            true,
+            true
+          ],
+          "cancelled_first": false,
+          "decode_token_match": true
+        }
+      ],
+      "layer_waits": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27
+      ],
+      "retained_aborts": [],
+      "loads": [
+        {
+          "load_id": 0,
+          "tokens": 53422,
+          "h2d_ms": 120.880126953125,
+          "decode_overlap_ms": 0.0,
+          "prefill_overlap_ms": 118.7421875
+        },
+        {
+          "load_id": 1,
+          "tokens": 53422,
+          "h2d_ms": 121.07161712646484,
+          "decode_overlap_ms": 0.0,
+          "prefill_overlap_ms": 119.20703125
+        }
+      ],
+      "lifecycle_passed": true,
+      "command": [
+        "/home/xhk/miniconda3/envs/sglang-strata-native-a40/bin/python",
+        "/home/xhk/llm-inference/sglang-strata/benchmark/hicache/strata/attribution_server.py",
+        "--model-path",
+        "/home/xhk/llm-inference/models/Qwen2.5-7B-Instruct",
+        "--dtype",
+        "float16",
+        "--context-length",
+        "32768",
+        "--tp-size",
+        "1",
+        "--max-total-tokens",
+        "65536",
+        "--max-running-requests",
+        "16",
+        "--chunked-prefill-size",
+        "1024",
+        "--attention-backend",
+        "flashinfer",
+        "--page-size",
+        "1",
+        "--schedule-policy",
+        "strata-balanced",
+        "--mem-fraction-static",
+        "0.8",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "30131",
+        "--random-seed",
+        "42",
+        "--enable-cache-report",
+        "--enable-hierarchical-cache",
+        "--hicache-size",
+        "8",
+        "--hicache-mem-layout",
+        "page_first",
+        "--hicache-io-backend",
+        "kernel",
+        "--hicache-write-policy",
+        "write_through",
+        "--strata-load-compute-ratio",
+        "87",
+        "--strata-delay-hit-threshold",
+        "100",
+        "--enable-strata-bubble-filling",
+        "--decode-log-interval",
+        "1",
+        "--disable-overlap-schedule",
+        "--cuda-graph-max-bs-prefill",
+        "1024"
+      ],
+      "evidence_sha256": {
+        "manifest.json": "61776f2e61340e14cf22023c9ea9a1eb4b9ad88e649a7f9e0b8762e92954b962",
+        "bubble.json": "e670619d8f50b1f4226598da9884bb7008c02b680881e3fe1135236c4c8b9560",
+        "lifecycle.json": "aac79a4ba061c567e64b082cc18f1d402408b435a1234044ffc36a1edf1dd9c5",
+        "events.jsonl": "7d21a1eba20e7a0f7cc7c1cabed37c7bcf3ed9f9a5fbc1fc0eb6fa71a7f00dec"
+      }
+    },
+    {
+      "name": "overlap",
+      "elapsed_s": 191.6747441291809,
+      "passed": true,
+      "graph_counts": {
+        "prefill_graph_True": 510,
+        "decode_graph_True": 593
+      },
+      "counts": {
+        "partition_delay_hits": 511,
+        "snapshot_candidates": 511,
+        "schedule": 1103,
+        "forward": 1103,
+        "d2h": 520,
+        "h2d_submit": 4,
+        "bubble_decision": 8,
+        "layer_wait": 336,
+        "h2d": 4,
+        "bubble_retain": 2,
+        "bubble_continue": 2,
+        "bubble_resume": 2
+      },
+      "comparisons": [
+        {
+          "case": 0,
+          "restored_token_match": [
+            true,
+            true
+          ],
+          "cancelled_first": false,
+          "decode_token_match": true
+        },
+        {
+          "case": 1,
+          "restored_token_match": [
+            true,
+            true
+          ],
+          "cancelled_first": false,
+          "decode_token_match": true
+        },
+        {
+          "case": 2,
+          "restored_token_match": [
+            true,
+            true
+          ],
+          "cancelled_first": false,
+          "decode_token_match": true
+        },
+        {
+          "case": 3,
+          "restored_token_match": [
+            true,
+            true
+          ],
+          "cancelled_first": false,
+          "decode_token_match": true
+        }
+      ],
+      "layer_waits": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27
+      ],
+      "retained_aborts": [],
+      "loads": [
+        {
+          "load_id": 0,
+          "tokens": 53422,
+          "h2d_ms": 122.85030364990234,
+          "decode_overlap_ms": 0.0,
+          "prefill_overlap_ms": 120.78125
+        },
+        {
+          "load_id": 1,
+          "tokens": 53422,
+          "h2d_ms": 120.60467529296875,
+          "decode_overlap_ms": 0.0,
+          "prefill_overlap_ms": 120.578125
+        },
+        {
+          "load_id": 2,
+          "tokens": 53422,
+          "h2d_ms": 127.41426849365234,
+          "decode_overlap_ms": 118.2734375,
+          "prefill_overlap_ms": 8.7578125
+        },
+        {
+          "load_id": 3,
+          "tokens": 53422,
+          "h2d_ms": 127.42963409423828,
+          "decode_overlap_ms": 117.1328125,
+          "prefill_overlap_ms": 9.890625
+        }
+      ],
+      "lifecycle_passed": true,
+      "command": [
+        "/home/xhk/miniconda3/envs/sglang-strata-native-a40/bin/python",
+        "/home/xhk/llm-inference/sglang-strata/benchmark/hicache/strata/attribution_server.py",
+        "--model-path",
+        "/home/xhk/llm-inference/models/Qwen2.5-7B-Instruct",
+        "--dtype",
+        "float16",
+        "--context-length",
+        "32768",
+        "--tp-size",
+        "1",
+        "--max-total-tokens",
+        "65536",
+        "--max-running-requests",
+        "16",
+        "--chunked-prefill-size",
+        "1024",
+        "--attention-backend",
+        "flashinfer",
+        "--page-size",
+        "1",
+        "--schedule-policy",
+        "strata-balanced",
+        "--mem-fraction-static",
+        "0.8",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "30131",
+        "--random-seed",
+        "42",
+        "--enable-cache-report",
+        "--enable-hierarchical-cache",
+        "--hicache-size",
+        "8",
+        "--hicache-mem-layout",
+        "page_first",
+        "--hicache-io-backend",
+        "kernel",
+        "--hicache-write-policy",
+        "write_through",
+        "--strata-load-compute-ratio",
+        "87",
+        "--strata-delay-hit-threshold",
+        "100",
+        "--enable-strata-bubble-filling",
+        "--decode-log-interval",
+        "1",
+        "--cuda-graph-max-bs-prefill",
+        "1024"
+      ],
+      "evidence_sha256": {
+        "manifest.json": "cb3543bcfd7211cb9c060470e06a534fd6c9f0e337d118f1e39d807709c1949b",
+        "bubble.json": "3c9d17a87e49e9066a254dd88440599288ce383b6f1f7b35a4bd9536ce59827f",
+        "lifecycle.json": "863c1e972604bb56f6aa9b2b3d86c6f0da55be1898b44f199aec1ea1266a4d9c",
+        "events.jsonl": "02ead0ca91e515ac3e4e79bfe749a7b887acb9b91afd46c8d6afc315ea8f62c9"
+      }
+    },
+    {
+      "name": "overlap-cancel",
+      "elapsed_s": 191.39506125450134,
+      "passed": true,
+      "graph_counts": {
+        "prefill_graph_True": 510,
+        "decode_graph_True": 593
+      },
+      "counts": {
+        "partition_delay_hits": 511,
+        "snapshot_candidates": 511,
+        "schedule": 1103,
+        "forward": 1103,
+        "d2h": 520,
+        "h2d_submit": 4,
+        "bubble_decision": 8,
+        "layer_wait": 336,
+        "h2d": 4,
+        "bubble_retain": 2,
+        "bubble_continue": 2,
+        "bubble_resume": 2,
+        "abort": 2
+      },
+      "comparisons": [
+        {
+          "case": 0,
+          "restored_token_match": [
+            true,
+            true
+          ],
+          "cancelled_first": false,
+          "decode_token_match": true
+        },
+        {
+          "case": 1,
+          "restored_token_match": [
+            true,
+            true
+          ],
+          "cancelled_first": false,
+          "decode_token_match": true
+        },
+        {
+          "case": 2,
+          "restored_token_match": [
+            true,
+            true
+          ],
+          "cancelled_first": false,
+          "decode_token_match": true
+        },
+        {
+          "case": 3,
+          "restored_token_match": [
+            false,
+            true
+          ],
+          "cancelled_first": true,
+          "decode_token_match": true
+        }
+      ],
+      "layer_waits": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27
+      ],
+      "retained_aborts": [
+        {
+          "kind": "abort",
+          "host_ns": 4568415116293176,
+          "retained_matches": [
+            "graph-held-3-0"
+          ]
+        }
+      ],
+      "loads": [
+        {
+          "load_id": 0,
+          "tokens": 53422,
+          "h2d_ms": 122.84416198730469,
+          "decode_overlap_ms": 0.0,
+          "prefill_overlap_ms": 120.5625
+        },
+        {
+          "load_id": 1,
+          "tokens": 53422,
+          "h2d_ms": 120.70809936523438,
+          "decode_overlap_ms": 0.0,
+          "prefill_overlap_ms": 120.66796875
+        },
+        {
+          "load_id": 2,
+          "tokens": 53422,
+          "h2d_ms": 130.23333740234375,
+          "decode_overlap_ms": 105.375,
+          "prefill_overlap_ms": 24.5859375
+        },
+        {
+          "load_id": 3,
+          "tokens": 53422,
+          "h2d_ms": 129.8483123779297,
+          "decode_overlap_ms": 107.3515625,
+          "prefill_overlap_ms": 22.140625
+        }
+      ],
+      "lifecycle_passed": true,
+      "command": [
+        "/home/xhk/miniconda3/envs/sglang-strata-native-a40/bin/python",
+        "/home/xhk/llm-inference/sglang-strata/benchmark/hicache/strata/attribution_server.py",
+        "--model-path",
+        "/home/xhk/llm-inference/models/Qwen2.5-7B-Instruct",
+        "--dtype",
+        "float16",
+        "--context-length",
+        "32768",
+        "--tp-size",
+        "1",
+        "--max-total-tokens",
+        "65536",
+        "--max-running-requests",
+        "16",
+        "--chunked-prefill-size",
+        "1024",
+        "--attention-backend",
+        "flashinfer",
+        "--page-size",
+        "1",
+        "--schedule-policy",
+        "strata-balanced",
+        "--mem-fraction-static",
+        "0.8",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "30131",
+        "--random-seed",
+        "42",
+        "--enable-cache-report",
+        "--enable-hierarchical-cache",
+        "--hicache-size",
+        "8",
+        "--hicache-mem-layout",
+        "page_first",
+        "--hicache-io-backend",
+        "kernel",
+        "--hicache-write-policy",
+        "write_through",
+        "--strata-load-compute-ratio",
+        "87",
+        "--strata-delay-hit-threshold",
+        "100",
+        "--enable-strata-bubble-filling",
+        "--decode-log-interval",
+        "1",
+        "--cuda-graph-max-bs-prefill",
+        "1024"
+      ],
+      "evidence_sha256": {
+        "manifest.json": "eb7e6fcc8e9d8096be1dcc17862a9bf6d59e6e573c981da8a667108c32738329",
+        "bubble.json": "c7d82a9a83e9eb2b13811e9d5444adc05f5c7fe7dac5b08e5bf71ccaa0c4a2bd",
+        "lifecycle.json": "23577ac6f581c86fc6320ec4cd21751f795c680fc13c48e06a1e20604b18e740",
+        "events.jsonl": "82eee6abd3959e06c76d72376628a0d8b8aa9c1b58a69831185406477c310f93"
+      }
+    }
+  ],
+  "http": [
+    {
+      "name": "http-memcpy",
+      "summary": {
+        "completed": 32,
+        "duration_s": 29.418247586116195,
+        "request_throughput": 1.0877602381422016,
+        "output_throughput": 15.330620856316655,
+        "http_ttft": {
+          "mean_s": 18.897143268201035,
+          "p99_s": 22.472529765218496
+        },
+        "ttft_with_client_queue": {
+          "mean_s": 18.897153351048473,
+          "p99_s": 22.472538091242313
+        },
+        "client_queue_wait": {
+          "mean_s": 1.0082847438752651e-05,
+          "p99_s": 3.641936928033829e-05
+        },
+        "host_hit_tokens": 242464,
+        "errors": []
+      },
+      "definition": {
+        "id": "sglang-hicache-memcpy",
+        "label": "SGLang-HiCache (memcpy)",
+        "role": "paper_baseline",
+        "hierarchical_cache": true,
+        "io_backend": "direct",
+        "host_layout": "layer_first",
+        "page_size": 32,
+        "schedule_policy": "fcfs",
+        "delay_hit": false,
+        "bubble": false,
+        "write_policy": "write_through",
+        "historical_engine_reproduction": false,
+        "execution_profile": "overlap"
+      },
+      "shutdown": "terminated",
+      "server_command": [
+        "/home/xhk/miniconda3/envs/sglang-strata-native-a40/bin/python",
+        "-m",
+        "sglang.launch_server",
+        "--model-path",
+        "/home/xhk/llm-inference/models/Qwen2.5-7B-Instruct",
+        "--dtype",
+        "float16",
+        "--context-length",
+        "32768",
+        "--tp-size",
+        "1",
+        "--max-total-tokens",
+        "65536",
+        "--max-running-requests",
+        "16",
+        "--chunked-prefill-size",
+        "1024",
+        "--attention-backend",
+        "flashinfer",
+        "--page-size",
+        "32",
+        "--schedule-policy",
+        "fcfs",
+        "--mem-fraction-static",
+        "0.80",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "30131",
+        "--random-seed",
+        "42",
+        "--enable-cache-report",
+        "--cuda-graph-backend-decode",
+        "full",
+        "--cuda-graph-backend-prefill",
+        "breakable",
+        "--enable-hierarchical-cache",
+        "--hicache-size",
+        "16",
+        "--hicache-mem-layout",
+        "layer_first",
+        "--hicache-io-backend",
+        "direct",
+        "--hicache-write-policy",
+        "write_through"
+      ]
+    },
+    {
+      "name": "http-strata",
+      "summary": {
+        "completed": 32,
+        "duration_s": 28.01584682893008,
+        "request_throughput": 1.1422106993730332,
+        "output_throughput": 16.098032044288686,
+        "http_ttft": {
+          "mean_s": 15.784281849453691,
+          "p99_s": 25.84560771752149
+        },
+        "ttft_with_client_queue": {
+          "mean_s": 15.78429070051061,
+          "p99_s": 25.84561832807958
+        },
+        "client_queue_wait": {
+          "mean_s": 8.851056918501854e-06,
+          "p99_s": 1.7995014786720276e-05
+        },
+        "host_hit_tokens": 22943,
+        "errors": []
+      },
+      "definition": {
+        "id": "strata-full",
+        "label": "Strata (IO + scheduling)",
+        "role": "full_system",
+        "hierarchical_cache": true,
+        "io_backend": "kernel",
+        "host_layout": "page_first",
+        "page_size": 1,
+        "schedule_policy": "strata-balanced",
+        "delay_hit": true,
+        "bubble": true,
+        "write_policy": "write_through",
+        "historical_engine_reproduction": false,
+        "execution_profile": "overlap"
+      },
+      "shutdown": "terminated",
+      "server_command": [
+        "/home/xhk/miniconda3/envs/sglang-strata-native-a40/bin/python",
+        "-m",
+        "sglang.launch_server",
+        "--model-path",
+        "/home/xhk/llm-inference/models/Qwen2.5-7B-Instruct",
+        "--dtype",
+        "float16",
+        "--context-length",
+        "32768",
+        "--tp-size",
+        "1",
+        "--max-total-tokens",
+        "65536",
+        "--max-running-requests",
+        "16",
+        "--chunked-prefill-size",
+        "1024",
+        "--attention-backend",
+        "flashinfer",
+        "--page-size",
+        "1",
+        "--schedule-policy",
+        "strata-balanced",
+        "--mem-fraction-static",
+        "0.80",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "30131",
+        "--random-seed",
+        "42",
+        "--enable-cache-report",
+        "--cuda-graph-backend-decode",
+        "full",
+        "--cuda-graph-backend-prefill",
+        "breakable",
+        "--enable-hierarchical-cache",
+        "--hicache-size",
+        "16",
+        "--hicache-mem-layout",
+        "page_first",
+        "--hicache-io-backend",
+        "kernel",
+        "--hicache-write-policy",
+        "write_through",
+        "--strata-load-compute-ratio",
+        "87",
+        "--strata-delay-hit-threshold",
+        "100",
+        "--enable-strata-bubble-filling"
+      ]
+    }
+  ],
+  "http_text_differences": [
+    {
+      "index": 20,
+      "memcpy": "In 1998, the 57th Medical Company (Air Ambulance) undertook several missions and",
+      "strata": "In 1998, the 57th Medical Company (Air Ambulance) had several key activities:\n\n"
+    }
+  ],
+  "http_text_matches": 31,
+  "http_input_output_lengths_match": true,
+  "limits": [
+    "instrumented timings are event windows, not isolated kernels or performance figures",
+    "Full/tc_piecewise Prefill Bubble, multi-rank, sparse/PD/LoRA/speculative remain unsupported",
+    "Earlier 64-query year/answer differences are not certified resolved by short matching cases",
+    "No new maximum sustainable-load curve, full QA evaluation, or historical v0.4.5 reproduction"
+  ]
+}

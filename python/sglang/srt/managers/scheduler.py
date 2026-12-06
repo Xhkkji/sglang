@@ -5311,6 +5311,7 @@ class Scheduler(
             else self.waiting_queue
         )
         if get_schedule().schedule_policy == "strata-balanced":
+            from sglang.srt.managers.strata_delay_hit import inflight_prefills
             from sglang.srt.managers.strata_hicache import native_admission_order
 
             candidates = native_admission_order(
@@ -5322,7 +5323,9 @@ class Scheduler(
                 # logprob/tail cap, before taking Strata's read-only snapshot.
                 lambda req: req.init_next_round_input(self.tree_cache, cow_mamba=False),
                 get_schedule().strata_load_compute_ratio,
-                inflight=(*self.prefill_launched_reqs, *self.chunked_reqs),
+                inflight=inflight_prefills(
+                    self.prefill_launched_reqs, self.chunked_reqs, self.result_queue
+                ),
                 delay_hit_threshold=get_schedule().strata_delay_hit_threshold,
                 reorder=self.waiting_queue.reorder,
             )
@@ -6054,9 +6057,23 @@ class Scheduler(
                             fwd_kwargs["input_ids_from_graph"] = True
 
                         # FIXME: pp is not compatible with overlap
-                        batch_result = self.model_worker.forward_batch_generation(
-                            batch, **fwd_kwargs
-                        )
+                        # The model runs on forward_stream, not schedule_stream.
+                        # Keep Strata observations inside the same stream scope
+                        # and borrow native isolation/result lifetime unchanged.
+                        with (
+                            self.strata_prefill_hold.costs.measure(
+                                batch,
+                                self.device_module,
+                                filling=self.strata_prefill_hold.batch is not None,
+                            )
+                            if self.strata_prefill_hold is not None
+                            else nullcontext()
+                        ):
+                            batch_result = self.model_worker.forward_batch_generation(
+                                batch, **fwd_kwargs
+                            )
+                        if self.strata_prefill_hold is not None:
+                            batch.strata_bubble_load = None
                         # Deferred decode graph I/O owns this step's relay.
                         if batch.spec_algorithm.is_none() and not input_ids_from_graph:
                             self.future_map.publish(future_indices, batch.seq_lens + 1)

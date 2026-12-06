@@ -18,7 +18,12 @@ def forward_shape(batch, *, next_decode=False):
     """CPU metadata only. Separate modes, exact chunk lengths, 4K history bins."""
     decode = next_decode or batch.forward_mode.is_decode()
     lengths = (
-        [len(r.origin_input_ids) + len(r.output_ids) for r in batch.reqs]
+        [
+            len(r.origin_input_ids)
+            + len(r.output_ids)
+            + getattr(r, "inflight_steps", 0)
+            for r in batch.reqs
+        ]
         if next_decode
         else batch.seq_lens_cpu.tolist()
     )
@@ -127,7 +132,11 @@ class BubbleCosts:
 
     @contextmanager
     def measure(self, batch, device, *, filling=False):
-        """Sample forwards only on the enabled, single-rank non-overlap path."""
+        """Sample on the caller's actual forward stream, including graph replay.
+
+        In overlap mode the caller must enter forward_stream_ctx first. Recording
+        on the schedule stream would measure CPU preparation rather than compute.
+        """
         key = forward_shape(batch)
         self.steps += 1
         load = batch.strata_bubble_load

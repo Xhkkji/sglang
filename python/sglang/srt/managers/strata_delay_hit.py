@@ -7,6 +7,20 @@ native cache matching. A transient tree contains dummy CPU values, never KV.
 """
 
 
+def inflight_prefills(launched, chunked, result_queue=()):
+    """Borrow native owners, including Prefill results not yet processed.
+
+    Overlap can merge the last Prefill into Decode before processing its result,
+    removing it from PREFILL_LAUNCHED. The result snapshot still owns its forward.
+    This view is rebuilt each admission pass; it never publishes ready KV.
+    """
+    requests = [*launched, *chunked]
+    for batch, _ in result_queue:
+        if batch.forward_mode.is_extend():
+            requests.extend(batch.reqs)
+    return tuple({id(req): req for req in requests}.values())
+
+
 def partition_delay_hits(waiting, inflight, threshold=100):
     import torch
 

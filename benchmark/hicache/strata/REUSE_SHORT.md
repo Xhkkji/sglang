@@ -111,6 +111,10 @@ and text differences must accompany any claim of improvement.
 
 ## Reproduce
 
+On the current checkout, add `--execution eager` to `run_experiment.py` to
+reproduce this historical graph-disabled configuration; its new default enables
+graphs and overlap. The raw manifests below retain the original switches.
+
 Use the dedicated conda and existing compiler/CUDA environment. First create the
 trace from the accepted bundle (new output path):
 
