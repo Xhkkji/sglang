@@ -12,7 +12,7 @@ def args():
 
 
 @pytest.mark.parametrize('change', [dict(disable_cuda_graph=False),
-    dict(disable_overlap_schedule=False),dict(enable_mixed_chunk=True),
+    dict(enable_mixed_chunk=True),
     dict(speculative_algorithm='EAGLE'),dict(enable_priority_scheduling=True),
     dict(tp_size=2),dict(pp_size=2)])
 def test_unsupported_execution_rejected_before_pool_or_ssd_access(change):

@@ -31,6 +31,8 @@ class SparseEngineCoordinator:
         self.prefix_catalog = None
         self.experiment_phase = 'legacy'
         self.preserve_prefix_on_reset = False
+        self.shared_request_capacity = 2
+        self.overlap_enabled = False
 
     def reserved_gpu_tokens(self):
         if hasattr(self.resources, 'gpu'):
@@ -61,6 +63,9 @@ class SparseEngineCoordinator:
             return True
 
     def _admit(self, req):
+        if self.overlap_enabled and self.experiment_phase == 'legacy':
+            raise RequestExceedsSparseCapacity(
+                'overlap Mix requires populate/restore; legacy live Prefill handoff remains synchronous')
         if self.experiment_phase == 'populate':
             if req.sampling_params.max_new_tokens != 1:
                 raise RequestExceedsSparseCapacity('populate requires max_new_tokens=1; output is not a formal sample')
@@ -129,8 +134,12 @@ class SparseEngineCoordinator:
     def capture_populate(self, req):
         if self.experiment_phase != 'populate' or req.to_finish is not None:
             return
+        if req.kv.kv_committed_len < len(req.origin_input_ids):
+            raise RuntimeError('populate Prefill is not complete')
         row = self.tree.req_to_token_pool.req_to_token[req.kv.req_pool_idx]
-        self.prefix_catalog.populate(req, self.pool, row[:req.kv.kv_committed_len])
+        # Native overlap may already have queued its one-token lookahead when
+        # the Prefill result is processed. Only the original prompt is stored.
+        self.prefix_catalog.populate(req, self.pool, row[:len(req.origin_input_ids)])
         self.stats['populate_requests'] += 1
 
     def enable_shared(self):
@@ -141,7 +150,9 @@ class SparseEngineCoordinator:
         admission.max_query_tokens = 1024
         admission.workspace_bytes_per_request = (128*1024**2 + self.pool.layer_num*1024*
             admission.query_heads*self.pool.head_dim*self.pool.k_buffer[0].element_size())
-        self.resources = SharedSparseResourceManager(self.resources, self.prefix_catalog)
+        working = admission.config.working_set_bound(admission.query_heads, admission.max_query_tokens)
+        gpu_pages = min(self.pool.size//16, max(2135, working*self.shared_request_capacity))
+        self.resources = SharedSparseResourceManager(self.resources, self.prefix_catalog, gpu_pages=gpu_pages)
 
     def prepare_restore_batch(self, scheduler, running_batch):
         """Sparse-only admission before native Prefill, without fabricated KV rows."""
@@ -221,6 +232,10 @@ class SparseEngineCoordinator:
         return batch,running_batch
 
     def prepare_decode(self, batch):
+        if self.experiment_phase == 'populate':
+            # Keep native lookahead native; populate never creates Sparse KV.
+            from sglang.srt.mem_cache.allocation import alloc_for_decode
+            return alloc_for_decode(batch, token_per_req=1)
         for req, length in zip(batch.reqs, batch.seq_lens_cpu.tolist()):
             session = self.sessions[req.rid]
             if getattr(req, 'granulekv_sparse_owner', None) is not self:
@@ -240,6 +255,10 @@ class SparseEngineCoordinator:
             return False
         owned = getattr(req, 'granulekv_sparse_owner', None) is self
         session.close(cancelled=True)
+        if getattr(getattr(session, 'resources', None), 'shared', False):
+            # Native overlap executes one forward ahead of result processing.
+            # Keep this visible rather than counting discarded work as output.
+            self.stats['discarded_lookahead_request_steps'] += max(0, session.state.step-len(req.output_ids))
         self.stats.update(session.counters)
         if session.mixed_transport is not None:
             for key, value in session.mixed_transport.stats.items():

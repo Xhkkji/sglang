@@ -72,3 +72,36 @@ GitHub HTTPS 查询超时，使用同一用户 fork 的 SSH 地址，不修改�
   原有选择顺序/保护/容量失败回归通过。诊断耗时均不计作正式性能。
 
 原生overlap与B4/长上下文属于后续独立阶段；此阶段不宣布这些路径完成。
+
+## 原生 overlap 与 B4 生命周期
+
+共享两阶段路径允许原生 overlap scheduler，仍禁用 Sparse CUDA Graph、mixed
+chunk、speculation、TP/PP>1。历史 live-Prefill 路径继续拒绝 overlap。populate
+仅保存原始 prompt 的 KV，不把原生 lookahead 混入 SSD 正文；该阶段的额外
+Decode 分配继续调用原生 `alloc_for_decode`。Sparse 请求结果仍由原生队列处理，
+被丢弃的 lookahead 单独计数，不冒充输出 token。
+
+请求行保持原生 CPU int64 Tensor 类型，因此原生 filter/merge 可处理不同长度
+完成与取消；不修改原生分块、采样或过滤算法。B4按保守工作集预算扩充共享
+GPU槽，辅助摘要/workspace按所有活跃请求累计计费并在关闭后归还。
+没有活跃请求能够释放空间的Host不足明确拒绝，避免无法解除的永久等待。
+
+selector参照vLLM的显式pinned控制拷贝：复制有界boolean mask，事件完成后CPU
+提取选中页，避免GPU动态nonzero及临时.tolist拷贝。保持sorted union与数值策略。
+
+- `mix_overlap_pressure512_20261207`：32K/512，两个不同正文各冷热B1以及不同正文
+  冷热B2，真实淘汰/重载六组PASS。包含额外lookahead的执行计数独立核验，正常DMA关闭。
+  该压力诊断仍运行旧的昂贵全表观察器，其时间不计作服务性能。
+- `mix_overlap_b4_lifecycle_final_20261207`：32K/18，冷B1/B2/B4、热B4，输出完全
+  一致；17/18/19/20不同输出长度B4与独立B1一致。取消一个共享owner后另一请求输出
+  与B1参考一致，再次restore通过；5964个层批次收尾，pending0，正常DMA关闭。
+- 首次带逐层FP32/SSD回读的B4实验发现请求行类型错误，已修复；第一次重试则是
+  取消测试自身64输出超出配置context，改为24输出后通过。失败记录原样保留，未算PASS。
+- `mix_attention_b4_20261207`：24组真实Attention单元，B1/B2/B4、跨页和不同映射，
+  对FP32参考最大绝对误差0.000683。`selection-control.json`覆盖0/1/65/2048/8192页
+  与1/17查询、缩容复用和inference-mode边界，CUDA选块结果与原实现完全一致。
+- 全部377项GranuleKV CPU测试通过。此处的CPU测试不能替代真实SSD证据。
+
+64K/128K与正式性能仍单列：64K初验发现跨batch生成不同，尚在诊断，不能据此
+声称长上下文已通过。当前事件队列观察到max_pending1、host_waits0，说明完成及时，
+但这本身不能证明获得计算/搬运重叠收益；正式计时与事件诊断分别运行。

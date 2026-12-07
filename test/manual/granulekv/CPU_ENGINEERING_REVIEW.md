@@ -1,5 +1,10 @@
 # CPU 工程审查（2026-12-04）
 
+2026-12-07续审见 [MIX_CPU_OVERLAP.md](MIX_CPU_OVERLAP.md)：下文列出的首次建页
+二次唯一性扫描、逐缺页重扫LRU、无用CPU补集及每次新建页表缓冲已修正；层后
+备份/收尾事件化，原生overlap与32K B4生命周期已验收。下文保留为当时审查记录，
+不代表这些旧热点仍存在。Attention plan、真实Q控制依赖和部分必要同步仍保留。
+
 审查基线：SGLang `c038515a8a`、GranuleKV `7ebaa2c`，均在
 `xhk/GranuleKV-sglang-cache-linker`；只读参考 vLLM `82816c75c`，
 分支 `xhk/bam-GranuleKV-GPU_CPU`。本轮不改生产调度、原生路径或 Dense。

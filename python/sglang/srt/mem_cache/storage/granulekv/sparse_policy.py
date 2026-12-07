@@ -71,6 +71,27 @@ def page_envelopes(keys: torch.Tensor, page_size: int = 16) -> torch.Tensor:
 class SparseSelector:
     def __init__(self, config: SparseConfig = SparseConfig()):
         self.config = config
+        self._selection_host = None
+
+    def _selected_pages(self, selected):
+        if not selected.is_cuda:
+            return tuple(torch.nonzero(selected).flatten().tolist())
+        # Like vLLM's explicit pinned selection-control copy, wait only at the
+        # CPU allocation dependency. Copy the bounded boolean mask instead of
+        # CUDA nonzero (whose dynamic output size itself synchronizes the host).
+        count = selected.numel()
+        if not count:
+            return ()
+        if self._selection_host is None or self._selection_host.numel() < count:
+            with torch.inference_mode(False):
+                self._selection_host = torch.empty(count, dtype=torch.bool, pin_memory=True)
+        host = self._selection_host[:count]
+        host.copy_(selected, non_blocking=True)
+        ready = torch.cuda.Event()
+        ready.record(torch.cuda.current_stream(selected.device))
+        ready.synchronize()
+        # The event protects buffer reuse as well as the following CPU read.
+        return tuple(host.numpy().nonzero()[0].tolist())
 
     def select(
         self, query: torch.Tensor, representatives: torch.Tensor, history_tokens: int
@@ -127,7 +148,7 @@ class SparseSelector:
             ranked = torch.argsort(scores, dim=-1, descending=True, stable=True)
             indices = ranked[:, : min(cfg.budget, candidates.shape[0])].reshape(-1)
             selected[indices + initial_end] = True
-        complete_selection = tuple(torch.nonzero(selected).flatten().tolist())
+        complete_selection = self._selected_pages(selected)
         history = complete_selection + ((complete,) if partial else ())
         end_page = (history_tokens + tokens + cfg.page_size - 1) // cfg.page_size
         current = tuple(range(complete, end_page))

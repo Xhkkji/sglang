@@ -19,11 +19,10 @@ def attach_to_hicache(cache, model_runner, server_args, *, config=None, selector
     from sglang.srt.mem_cache.memory_pool import MHATokenToKVPool
 
     args = server_args
-    if (not args.disable_cuda_graph or not args.disable_overlap_schedule
-            or args.enable_mixed_chunk or args.speculative_algorithm
+    if (not args.disable_cuda_graph or args.enable_mixed_chunk or args.speculative_algorithm
             or (args.enable_priority_scheduling and not args.disable_priority_preemption)
             or args.tp_size != 1 or args.pp_size != 1):
-        raise ValueError('Sparse Mix requires eager TP1/PP1 without overlap, mixed chunks or preemption')
+        raise ValueError('Sparse Mix requires eager TP1/PP1 without mixed chunks or preemption')
     if (cache.granulekv is not None or getattr(cache, 'granulekv_sparse', None) is not None
             or cache.host_pool_group is None or cache.cache_controller is None):
         raise ValueError('Sparse Mix requires unclaimed native HiCache pools')
@@ -41,7 +40,8 @@ def attach_to_hicache(cache, model_runner, server_args, *, config=None, selector
     # Bound separate summary/Attention allocations against remaining physical
     # memory. They are not slots in the already allocated native KV pool.
     free_bytes, _ = torch.cuda.mem_get_info(pool.k_buffer[0].device)
-    auxiliary_capacity = min(1024**3, free_bytes // 2)
+    request_capacity = max(1, args.max_running_requests or 2)
+    auxiliary_capacity = min(request_capacity * 1024**3, free_bytes // 2)
     admission = SparseAdmissionController(
         host_page_capacity=host.size//16, gpu_page_capacity=pool.size//16,
         config=config, query_heads=heads, max_query_tokens=1,
@@ -58,6 +58,8 @@ def attach_to_hicache(cache, model_runner, server_args, *, config=None, selector
         coordinator = SparseEngineCoordinator(cache, resources, pool, host, runtime, config,
             selector=selector, prefetch_factory=LayerWindowPrefetcher,
             placement=FixedLayerPlacement(frozenset(range(0,pool.layer_num,2))))
+        coordinator.shared_request_capacity = request_capacity
+        coordinator.overlap_enabled = not args.disable_overlap_schedule
         from .sparse_prefix import SparsePrefixCatalog
         import json
         coordinator.prefix_catalog = SparsePrefixCatalog(cache, runtime, json.dumps(

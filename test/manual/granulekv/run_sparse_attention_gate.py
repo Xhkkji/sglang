@@ -38,9 +38,10 @@ def main():
     allocator = PagedTokenToKVPoolAllocator(512, 16, torch.float16, 'cuda', pool, False)
     attention = CompactAttention('cuda')
     results = []
-    for tokens, tail in [(1, 0), (16, 0), (17, 15), (33, 1)]:
+    for tokens, tail, batch in [(t,h,b) for b in (1,2,4)
+                               for t,h in [(1,0),(16,0),(17,15),(33,1)]]:
         lease = SparsePoolLease(allocator, 24, 2)
-        owners = [Owner(f'r{i}', tokens) for i in range(2)]
+        owners = [Owner(f'r{i}', tokens) for i in range(batch)]
         history = 128 + tail
         end = history + tokens
         current = tuple(range(8, (end + 15) // 16))
@@ -122,7 +123,7 @@ def main():
                     ready.synchronize()
                     ledger.complete(ticket, success=True)
                 ledger.release_owner(owner)
-            results.append(dict(tokens=tokens, history=history, layer=layer, batch=2,
+            results.append(dict(tokens=tokens, history=history, layer=layer, batch=batch,
                                 max_abs_error=float((output-reference).abs().max())))
         lease.close(quiescent=True)
         assert allocator.available_size() == 512

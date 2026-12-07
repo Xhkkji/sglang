@@ -4984,7 +4984,8 @@ class Scheduler(
             import json
             from pathlib import Path
 
-            report = dict(phase=sparse.experiment_phase, catalog=sparse.prefix_catalog.report(),
+            report = dict(phase=sparse.experiment_phase, overlap=self.enable_overlap,
+                          catalog=sparse.prefix_catalog.report(),
                           gpu_free=self.token_to_kv_pool_allocator.available_size(),
                           gpu_size=sparse.pool.size,
                           host_free=self.tree_cache.host_pool_group.available_size(),

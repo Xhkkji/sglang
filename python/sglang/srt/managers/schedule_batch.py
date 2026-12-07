@@ -2554,7 +2554,11 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
             req_pool_indices_cpu = self.req_to_token_pool.alloc(reqs)
             if req_pool_indices_cpu is None:
                 raise RuntimeError("Sparse restore lacks an admitted request row")
-            req_pool_indices_tensor = torch.tensor(req_pool_indices_cpu, dtype=torch.int64, device=self.device)
+            req_pool_indices_cpu = torch.tensor(
+                req_pool_indices_cpu, dtype=torch.int64,
+                pin_memory=is_pin_memory_available(self.device),
+            )
+            req_pool_indices_tensor = req_pool_indices_cpu.to(self.device, non_blocking=True)
             out_cache_loc = None
             for req in reqs:
                 req.kv.kv_committed_len = req.extend_range.end

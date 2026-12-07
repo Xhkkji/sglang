@@ -23,6 +23,7 @@ class SharedResources:
     keys: dict
     max_tokens: int
     private_indices: object
+    auxiliary_bytes: int = 0
     shared: bool = True
     closed: bool = False
 
@@ -53,6 +54,9 @@ class SharedSparseResourceManager:
         pages, working = self.admission.requirements(prompt_tokens=prompt_tokens,max_output_tokens=max_output_tokens)
         if working * (len(self.active)+1) > self.gpu_pages:
             return None
+        auxiliary = self.admission.auxiliary_bytes(pages)
+        if self.admission.auxiliary_reserved + auxiliary > self.admission.auxiliary_capacity:
+            return None
         if history_tokens % 16 or not 0 <= history_tokens <= record.tokens:
             raise ValueError('restore history must be complete immutable pages')
         n = history_tokens//16
@@ -62,6 +66,13 @@ class SharedSparseResourceManager:
         rid = json.dumps(['shared-sparse',owner.request,owner.generation])
         keys = dict(enumerate(shared))
         keys.update((p,PageKey(self.namespace,json.dumps([rid,p]),owner)) for p in range(n,pages))
+        missing = [key for key in shared if key not in self.host_indices]
+        required = (len(missing)+pages-n)*16
+        if required > self.cache.host_pool_group.available_size():
+            if not self.active:
+                raise RequestExceedsSparseCapacity(
+                    'shared host backing is full with no active owner to release; reset cache or increase host budget')
+            return None
         if pages-n+len(shared) > self.store.capacity:
             raise RequestExceedsSparseCapacity('restore exceeds approved SSD capacity')
         if not self.store.claim_shared(rid,[k.storage_key for k in shared],
@@ -70,10 +81,6 @@ class SharedSparseResourceManager:
         private = None
         try:
             self.ensure_pool()
-            missing = [key for key in shared if key not in self.host_indices]
-            required = (len(missing)+pages-n)*16
-            if required > self.cache.host_pool_group.available_size():
-                raise CapacityError('shared host pool lacks free backing')
             for key in missing:
                 indices = self.cache.host_pool_group.alloc(16)
                 self.host_indices[key] = indices
@@ -86,7 +93,8 @@ class SharedSparseResourceManager:
                     else:
                         ledger.acquire(key,owner,int(indices[p*16])//16)
             resource = SharedResources(self,owner,rid,self.gpu,indices,keys,
-                                       prompt_tokens+max_output_tokens,private)
+                                       prompt_tokens+max_output_tokens,private,auxiliary)
+            self.admission.auxiliary_reserved += auxiliary
             self.active[owner.request] = resource
             return resource
         except CapacityError:
@@ -109,6 +117,7 @@ class SharedSparseResourceManager:
                     ledger.discard_cancelled_private(key)
         self.store.retire_shared(resource.rid)
         self.cache.host_pool_group.free(resource.private_indices)
+        self.admission.auxiliary_reserved -= resource.auxiliary_bytes
         del self.active[resource.owner.request]
 
     def clear(self, *, host):

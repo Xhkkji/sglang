@@ -68,6 +68,30 @@ def test_populate_rejects_decode_instead_of_using_an_unprepared_sparse_session()
     assert 'max_new_tokens=1' in req.set_finish_with_abort.call_args.args[0]
 
 
+def test_overlap_does_not_silently_enable_legacy_live_prefill_handoff():
+    coordinator = SparseEngineCoordinator(None, None, None, None, None, None)
+    coordinator.overlap_enabled = True
+    req = SimpleNamespace(to_finish=None, set_finish_with_abort=Mock())
+    assert coordinator.admit(req)
+    assert 'populate/restore' in req.set_finish_with_abort.call_args.args[0]
+
+
+def test_populate_capture_excludes_native_overlap_lookahead():
+    import torch
+    row = torch.arange(48).reshape(1,48)
+    cache = SimpleNamespace(req_to_token_pool=SimpleNamespace(req_to_token=row))
+    coordinator = SparseEngineCoordinator(cache,None,object(),None,None,None)
+    coordinator.experiment_phase = 'populate'
+    coordinator.prefix_catalog = SimpleNamespace(populate=Mock())
+    req = SimpleNamespace(to_finish=None,origin_input_ids=list(range(32)),
+                          kv=SimpleNamespace(req_pool_idx=0,kv_committed_len=33))
+    coordinator.capture_populate(req)
+    assert coordinator.prefix_catalog.populate.call_args.args[2].tolist() == list(range(32))
+    req.kv.kv_committed_len = 16
+    with pytest.raises(RuntimeError,match='not complete'):
+        coordinator.capture_populate(req)
+
+
 def test_cold_boundary_preserves_catalog_but_normal_flush_drops_it():
     runtime = SimpleNamespace(drain=Mock(),reset=Mock())
     coordinator = SparseEngineCoordinator(None,SimpleNamespace(active={},quarantine=[]),
@@ -148,7 +172,8 @@ def test_shared_request_cancel_reclaims_private_tail_only():
     key = PageKey('model','history')
     store.commit(store.reserve([key.storage_key]),True)
     store.lookup('catalog',[key.storage_key])
-    original = SimpleNamespace(admission=SimpleNamespace(requirements=lambda **kw:(3,2)),
+    original = SimpleNamespace(admission=SimpleNamespace(requirements=lambda **kw:(3,2),
+        auxiliary_bytes=lambda pages: 10, auxiliary_reserved=0, auxiliary_capacity=20),
         allocator=gpu,cache=SimpleNamespace(host_pool_group=host),store=store,layers=2,namespace='model')
     manager = SharedSparseResourceManager(original,None,gpu_pages=8)
     record = SimpleNamespace(keys=(key,),tokens=16)
@@ -157,6 +182,9 @@ def test_shared_request_cancel_reclaims_private_tail_only():
     assert a.keys[0] == b.keys[0] and a.keys[1] != b.keys[1]
     assert torch.equal(a.indices[:16],b.indices[:16])
     assert not set(a.private_indices.tolist()) & set(b.private_indices.tolist())
+    assert original.admission.auxiliary_reserved == 20
+    assert manager.try_acquire(Owner('c',3),prompt_tokens=32,max_output_tokens=16,
+                               record=record,history_tokens=16) is None
     a.close()
     assert b.gpu.ledgers[0].pages[key].owners == {b.owner}
     assert store.entries[key.storage_key].pins == 2
@@ -164,3 +192,14 @@ def test_shared_request_cancel_reclaims_private_tail_only():
     manager.clear(host=True)
     assert gpu.available_size() == host.available_size() == 1600
     assert not manager.active and not manager.host_indices
+    assert original.admission.auxiliary_reserved == 0
+    # A host shortage with no running owner cannot resolve by waiting. Reject
+    # before claiming SSD slots or leasing a GPU pool, without leaking either.
+    from sglang.srt.mem_cache.storage.granulekv.sparse_admission import RequestExceedsSparseCapacity
+    held = host.alloc(host.available_size()-16)
+    with pytest.raises(RequestExceedsSparseCapacity, match='no active owner'):
+        manager.try_acquire(Owner('small-host',4),prompt_tokens=32,max_output_tokens=16,
+                            record=record,history_tokens=16)
+    assert manager.gpu is None and not manager.active and not store.claims
+    assert original.admission.auxiliary_reserved == 0
+    host.free(held)
