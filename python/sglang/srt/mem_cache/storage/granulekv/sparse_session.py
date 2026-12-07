@@ -203,6 +203,19 @@ class SparseSession:
             self.phase = Phase.FAILED
             raise
 
+    def enqueue_metadata(self, prepared):
+        """Submit on the forward stream; the completion group owns its inputs."""
+        layer, selection = prepared.layer, prepared.selection
+        end_full = (selection.history_tokens + selection.query_tokens)//16
+        for p in range(self.summary_lengths[layer], end_full):
+            slot = self.resources.gpu.ledgers[layer].pages[prepared.page_keys[p]].gpu_slot
+            self.summaries[layer, p].copy_(page_envelopes(
+                self.pool.k_buffer[layer][slot*16:slot*16+16])[0])
+        if self.previous_queries is not None:
+            self.previous_queries[layer, :selection.query_tokens].copy_(prepared.query)
+        prepared.metadata_event = self.executor._event()
+        return prepared.metadata_event
+
     def finish_layer(self, prepared, output):
         request, layer = prepared.request, prepared.layer
         selection, keys, query = prepared.selection, prepared.page_keys, prepared.query
@@ -210,13 +223,8 @@ class SparseSession:
         try:
             result = self.executor.finish_layer(prepared, output)
             end_full = (before + count)//16
-            for p in range(self.summary_lengths[layer], end_full):
-                slot = self.resources.gpu.ledgers[layer].pages[keys[p]].gpu_slot
-                self.summaries[layer, p].copy_(page_envelopes(
-                    self.pool.k_buffer[layer][slot*16:slot*16+16])[0])
-            if self.previous_queries is not None:
-                self.previous_queries[layer, :count].copy_(query)
-            torch.cuda.current_stream(query.device).synchronize()
+            if prepared.metadata_event is None:
+                self.enqueue_metadata(prepared).synchronize()
             self.summary_lengths[layer] = end_full
             self.records.append(dict(step=result.step, layer=layer, selected=len(selection.attention),
                                      gpu_hits=result.gpu_hits, cpu_reads=result.cpu_reads,
@@ -252,6 +260,9 @@ class SparseSession:
     def close(self, *, cancelled=False):
         if self.phase is Phase.CLOSED:
             return
+        completions = getattr(self.resources.manager, 'layer_completions', None)
+        if completions is not None:
+            completions.progress(wait=True)
         if self.phase in (Phase.FAILED, Phase.HANDOFF):
             raise RuntimeError('Sparse failed handoff/I/O needs DMA-safe shutdown, not normal release')
         if self.phase is Phase.RUNNING and not cancelled:

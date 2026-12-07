@@ -28,16 +28,8 @@ class PressureObserver:
     def allocate(self, original, ledger, page, **kwargs):
         if ledger.capacity != self.gpu_pages or page.gpu_slot is not None:
             return original(ledger, page, **kwargs)
-        victim = None
-        previous_slot = None
-        if not ledger.free:
-            candidates = [p for p in ledger.pages.values()
-                          if p.gpu_slot is not None and p.pending is None and not p.readers
-                          and not p.reservations and not p.dirty and (p.host_ready or p.ssd_ready)]
-            if candidates:
-                victim = min(candidates, key=lambda p: p.last_used)
-                previous_slot = victim.gpu_slot
         result = original(ledger, page, **kwargs)
+        victim = result
         seen = self.seen.setdefault(ledger.identity, set())
         if page.epoch in seen:
             self.counts['reallocations'] += 1
@@ -45,7 +37,6 @@ class PressureObserver:
         self.counts['allocations'] += 1
         if victim is not None:
             assert victim.gpu_slot is None and not victim.gpu_ready
-            assert page.gpu_slot == previous_slot
             self.counts['evictions'] += 1
             if self.step is not None:
                 self.steps[self.step] += 1

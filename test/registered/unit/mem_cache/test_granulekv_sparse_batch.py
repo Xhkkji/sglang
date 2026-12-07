@@ -88,3 +88,32 @@ def test_invalid_batch_span_rejected_before_any_reservation():
     with pytest.raises(RuntimeError, match='spans'):
         run_sparse_batch(backends, q, q, q, NS())
     assert not ledger.reservations and not ledger.tickets and not calls
+
+
+def test_deferred_batch_retains_shared_readers_until_all_events_finish():
+    from sglang.srt.mem_cache.storage.granulekv.sparse_completion import LayerCompletionQueue
+
+    backends, sessions, ledger, calls = batch_fixture()
+    queue = LayerCompletionQueue()
+    event = NS(ready=False)
+    event.query = lambda: event.ready
+    event.synchronize = lambda: pytest.fail('non-final layer must not wait on host')
+    pool = NS(layer_num=2)
+    for session in sessions:
+        session.pool = pool
+        session.resources = NS(manager=NS(layer_completions=queue))
+        session.enqueue_metadata = lambda item: event
+        session.executor.enqueue_backup = lambda item, after: event
+    # Replace only the kernel boundary; real ledger/readers/reservations stay.
+    sessions[0].executor.attention.run = lambda q, *args, **kwargs: NS(
+        output=q*2, completion=event)
+    q = torch.arange(16.).reshape(4, 4)
+    layer = NS(layer_id=0, scaling=.5, tp_q_head_num=2, v_head_dim=2)
+    result = run_sparse_batch(backends, q, q, q, layer)
+    assert torch.equal(result, q*2)
+    assert len(queue.pending) == 1
+    assert len(ledger.pages[key := next(iter(ledger.pages))].readers) == 2
+    assert len(ledger.pages[key].reservations) == 2
+    event.ready = True
+    assert queue.progress()
+    assert not ledger.tickets and not ledger.reservations

@@ -46,6 +46,8 @@ class PreparedLayer:
     consumed: bool = False
     finished: bool = False
     scale: float | None = None
+    backups: tuple | None = None
+    metadata_event: object = None
 
 
 def acknowledge(ledger, tickets, wait):
@@ -185,6 +187,30 @@ class SynchronousSparseExecutor:
         acknowledge(self.lease.ledgers[prepared.layer], prepared.consumes, lambda: None)
         prepared.consumed = True
 
+    def enqueue_backup(self, prepared, after_event):
+        """D2H reads may coexist with Attention readers; retain both tickets.
+
+        Reuse the native L2 copy stream, but copy only this layer's valid tail.
+        The full-layer native backup API cannot represent this Sparse mapping.
+        """
+        ledger = self.lease.ledgers[prepared.layer]
+        k_pool, v_pool = self.pool.get_kv_buffer(prepared.layer)
+        stream = self.transport.device_to_host_stream
+        backups = []
+        prepared.backups = backups  # Retain partial submissions on any exception.
+        with torch.cuda.stream(stream):
+            stream.wait_event(after_event)
+            for write in prepared.writes:
+                ticket = ledger.begin_transfer(write.key, Transfer.D2H, read_only_backup=True)
+                backups.append(ticket)
+                valid = ledger.pages[write.key].valid_tokens
+                src = slice(ticket.gpu_slot*16, ticket.gpu_slot*16+valid)
+                dst = slice(ticket.host_slot*16, ticket.host_slot*16+valid)
+                self.host.k_buffer[prepared.layer][dst].copy_(k_pool[src], non_blocking=True)
+                self.host.v_buffer[prepared.layer][dst].copy_(v_pool[src], non_blocking=True)
+            event = self._event()
+        return event
+
     def finish_layer(self, prepared, output):
         if self.failed or not prepared.consumed or prepared.finished:
             raise RuntimeError("Sparse layer has no completed Attention")
@@ -194,8 +220,8 @@ class SynchronousSparseExecutor:
             # All batch consumers must be acknowledged before releasing any
             # shared working set. New private pages gain CPU backing as before.
             k_pool, v_pool = self.pool.get_kv_buffer(layer)
-            backups = []
-            for write in prepared.writes:
+            backups = [] if prepared.backups is None else prepared.backups
+            for write in (prepared.writes if prepared.backups is None else ()):
                 ticket = ledger.begin_transfer(write.key, Transfer.D2H)
                 backups.append(ticket)
                 valid = ledger.pages[write.key].valid_tokens
@@ -203,7 +229,7 @@ class SynchronousSparseExecutor:
                 dst = slice(ticket.host_slot * 16, ticket.host_slot * 16 + valid)
                 self.host.k_buffer[layer][dst].copy_(k_pool[src], non_blocking=True)
                 self.host.v_buffer[layer][dst].copy_(v_pool[src], non_blocking=True)
-            acknowledge(ledger, backups, self._event().synchronize)
+            acknowledge(ledger, backups, self._event().synchronize if prepared.backups is None else lambda: None)
             ledger.release_working_set(prepared.reservation)
             request.complete_layer(request.owner, prepared.step, layer)
             prepared.finished = True

@@ -4992,6 +4992,12 @@ class Scheduler(
                           sparse_reserved_gpu_tokens=sparse.reserved_gpu_tokens(),
                           stats=dict(sparse.stats), io=dict(sparse.runtime.stats),
                           verified_pages=checked)
+            completion = getattr(sparse.resources, 'layer_completions', None)
+            if completion is not None:
+                report['layer_completion'] = dict(
+                    pending=len(completion.pending), completed=completion.completed,
+                    host_waits=completion.host_waits, max_pending=completion.max_pending,
+                    failed=completion.failed)
             Path(report_path).write_text(json.dumps(report, indent=2) + "\n")
 
     def handle_rpc_request(self, recv_req: RpcReqInput):

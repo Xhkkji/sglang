@@ -52,3 +52,23 @@ GitHub HTTPS 查询超时，使用同一用户 fork 的 SSH 地址，不修改�
 
 依次完成512步持续压力、事件化层后备份与回收、原生 overlap scheduler 适配、
 64K/128K及B4验收。Sparse CUDA Graph 后置，不把未运行阶段称为完成。
+
+## 事件化层后收尾
+
+共享恢复路径使用引擎侧 `LayerCompletionQueue` 保留完整批次消费者、工作集、
+输出和元数据。尾页D2H复用原生L2搬运流并等待Attention事件，摘要及前一Q更新
+留在forward stream。D2H仅允许与只读Attention并行；其他transfer仍要求独占。
+事件全部完成后先释放整个批次的reader，再发布backing、释放reservation和推进
+请求状态。每个模型步结束仍排空，未完成/异常事件不得回收或重试发布。
+这没有修改GranuleKV daemon/CQ协议，也没有把Sparse子集发布为原生完整前缀。
+
+- `mix_async_short_20261207/`：1K/8K、输出18、冷热B1/B2及不同尾部，9072次
+  FP32逐层检查，18请求正常释放，DMA关闭，退出码0。
+- `mix_async_pressure_20261207/`：32K/18六组真实压力通过；完整输出及逐step
+  淘汰/重载与CPU优化前后基线一致。completion队列最终为空，正常DMA关闭。
+- CPU completion测试覆盖双消费者、延迟事件、按序发布、失败保留、只读D2H
+  与Attention共同保护源页。实际IO证据来自上述真实盘测试。
+- 后续压力观察器改为读取分配器返回的实际victim，避免诊断自身再次逐页全表扫描；
+  原有选择顺序/保护/容量失败回归通过。诊断耗时均不计作正式性能。
+
+原生overlap与B4/长上下文属于后续独立阶段；此阶段不宣布这些路径完成。

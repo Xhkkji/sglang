@@ -147,6 +147,7 @@ class LayerResidency:
     def _allocate_gpu(self, page, *, victims=None):
         if page.gpu_slot is not None:
             return
+        victim = None
         if not self.free:
             if victims is None:
                 candidates = [
@@ -163,6 +164,9 @@ class LayerResidency:
             self.free.append(victim.gpu_slot)
             victim.gpu_slot, victim.gpu_ready = None, False
         page.gpu_slot = self.free.pop()
+        # Optional diagnostic observers can count actual evictions without
+        # independently rescanning the directory for every allocated page.
+        return victim
 
     def reserve_working_set(self, keys) -> int:
         """Pin the whole actual set BEFORE restoring any of its pages.
@@ -233,11 +237,13 @@ class LayerResidency:
             return "ssd"
         return "missing"
 
-    def begin_transfer(self, key: PageKey, operation: Transfer) -> Ticket:
+    def begin_transfer(self, key: PageKey, operation: Transfer, *, read_only_backup=False) -> Ticket:
         self._check()
         operation = Transfer(operation)
         page = self.pages[key]
-        if not page.owners or page.pending or page.readers:
+        if read_only_backup and operation is not Transfer.D2H:
+            raise ValueError('concurrent read-only backup requires D2H')
+        if not page.owners or page.pending or (page.readers and not read_only_backup):
             raise RuntimeError("transfer requires a live owner and exclusive page access")
         if operation in (Transfer.SSD_GPU, Transfer.SSD_CPU) and not page.ssd_ready:
             raise RuntimeError("SSD read lacks a valid pinned backing page")

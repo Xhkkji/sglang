@@ -42,6 +42,8 @@ class SharedSparseResourceManager:
         self.active, self.quarantine = {}, []
         self.host_indices = {}
         self.gpu = None
+        from .sparse_completion import LayerCompletionQueue
+        self.layer_completions = LayerCompletionQueue()
 
     def ensure_pool(self):
         if self.gpu is None:
@@ -110,6 +112,7 @@ class SharedSparseResourceManager:
         del self.active[resource.owner.request]
 
     def clear(self, *, host):
+        self.layer_completions.progress(wait=True)
         if self.active or self.quarantine:
             raise RuntimeError('cannot clear live shared resources')
         if self.gpu is None:
