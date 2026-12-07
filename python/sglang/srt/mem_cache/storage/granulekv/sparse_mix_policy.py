@@ -100,6 +100,31 @@ class VllmMixPrefetch:
         for layer in range(plan.start,plan.end):
             ledger = self.lease.ledgers[layer]
             initial = layer not in self.backed_layers
+            if not initial:
+                # vLLM _prefetch_next_layer_one: persistent CPU backing uses
+                # this layer's predictions, not the SSD window union. Hits and
+                # in-flight destinations need neither another read nor a lease.
+                # Prediction is opportunistic: never evict a resident page.
+                budget = self.manager.admission.config.working_set_bound(
+                    self.manager.admission.query_heads, self.manager.admission.max_query_tokens)
+                room = min(len(ledger.free), max(0, ledger.capacity-budget))
+                predicted = []
+                for p in plan.predicted[layer-plan.start]:
+                    key = self.keys[p]
+                    page = ledger.pages[key]
+                    if page.gpu_ready or page.pending or not page.host_ready:
+                        continue
+                    if page.gpu_slot is None:
+                        if room == 0:
+                            self.stats['capacity_skips'] += 1
+                            continue
+                        room -= 1
+                    predicted.append(key)
+                if predicted:
+                    window.reservations[layer] = ledger.reserve_working_set(predicted)
+                    reads.extend((layer,key) for key in predicted)
+                self.stats['rolling_h2d_candidates'] += len(predicted)
+                continue
             all_keys = [self.keys[p] for p in (range(pages) if initial else plan.gpu_pages)]
             self._wait_pending(layer,all_keys)
             predicted = [self.keys[p] for p in plan.gpu_pages]
