@@ -18,14 +18,16 @@ def input_digest(ids):
 def validate_case(sample, before, batch, output, validate):
     report = sample['report']
     delta = {k: v-before['stats'].get(k, 0) for k, v in report['stats'].items()}
-    assert delta.get('attention_batch_calls') == output*28
-    assert delta.get('attention_batch_requests') == output*28*batch
-    assert delta.get('attention_multi_request_calls', 0) == (output*28 if batch == 2 else 0)
+    steps = output + int(report.get('overlap', False))
+    assert delta.get('discarded_lookahead_request_steps', 0) == (steps-output)*batch
+    assert delta.get('attention_batch_calls') == steps*28
+    assert delta.get('attention_batch_requests') == steps*28*batch
+    assert delta.get('attention_multi_request_calls', 0) == (steps*28 if batch == 2 else 0)
     assert delta.get('released') == batch
     assert report['sparse_reserved_gpu_tokens'] == (965 if batch == 1 else 1930)*16
     assert report['host_size'] == PERFORMANCE['HOST_PAGES']*16
     if validate:
-        assert delta.get('oracle_attention_layers') == output*28*batch
+        assert delta.get('oracle_attention_layers') == steps*28*batch
         assert delta.get('oracle_ssd_pages', 0) > 0
     else:
         assert not any(delta.get(k, 0) for k in ('oracle_attention_layers', 'oracle_ssd_pages'))

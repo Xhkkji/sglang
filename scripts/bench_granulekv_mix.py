@@ -29,6 +29,12 @@ if os.environ.get('GRANULEKV_PRESSURE_GATE') == '1':
 if os.environ.get('GRANULEKV_STRATA_SHADOW'):
     runpy.run_path(str(REPO/'test/manual/granulekv/strata_shadow.py'))['install']()
 
+if os.environ.get('GRANULEKV_MIX_TIMELINE'):
+    runpy.run_path(str(REPO/'test/manual/granulekv/mix_timeline.py'))['install']()
+
+if os.environ.get('GRANULEKV_MIX_NUMERIC'):
+    runpy.run_path(str(REPO/'test/manual/granulekv/mix_numeric_trace.py'))['install']()
+
 
 def worker(args):
     import sglang as sgl
@@ -39,6 +45,13 @@ def worker(args):
     rows = [json.loads(line) for line in source.read_text().splitlines()]
     result['performance_eligible'] = False
     longest = max(args.tokens)
+    workload = runpy.run_path(str(REPO/'test/manual/granulekv/mix_workloads.py'))
+    extended = (workload['capacities'](longest, args.output, max(args.batches))
+                if longest > 32768 or max(args.batches) > 2 else None)
+    if extended:
+        assert extended['ssd_bytes'] <= IDENTITY['ssd_bytes']
+    result['capacity'] = extended
+    result['overlap'] = args.overlap
     context = max(16384,longest+args.output+16)
     model_override = ({'max_position_embeddings': context} if context > 32768 else {})
     # Same launch-only position-table extension as the old vLLM runner. No
@@ -50,12 +63,15 @@ def worker(args):
                        if args.stage == 'performance' else None)
         host_gb = (runpy.run_path(str(REPO/'test/manual/granulekv/mix_performance.py'))['HOST_GB']
                    if args.pressure else performance['HOST_GB'] if performance else 8)
+        if extended:
+            host_gb = extended['host_gb']
         engine = sgl.Engine(model_path=str(ROOT/'models/Qwen2.5-7B-Instruct'), dtype='float16',
             context_length=context, json_model_override_args=json.dumps(model_override),
-            max_total_tokens=40048, max_running_requests=2,
+            max_total_tokens=extended['native_tokens'] if extended else 40048,
+            max_running_requests=max(2, max(args.batches)),
             page_size=16, mem_fraction_static=.80, random_seed=42,
             attention_backend='flashinfer', cache_io_backend='granulekv',
-            disable_cuda_graph=True, disable_overlap_schedule=True,
+            disable_cuda_graph=True, disable_overlap_schedule=not args.overlap,
             enable_mixed_chunk=False, chunked_prefill_size=1024,
             enable_hierarchical_cache=True, hicache_size=host_gb,
             incremental_streaming_output=False, stream_interval=1,
@@ -71,7 +87,10 @@ def worker(args):
                 bodies = 2 if args.pressure else 1
                 assert (bodies*count//16 + 2*((args.output+31)//16))*917504 <= IDENTITY['ssd_bytes']
             else:
-                ids = next(row['input_ids'][:count] for row in rows if len(row['input_ids']) >= count)
+                # Preserve existing short inputs; long inputs must be a real body,
+                # never the first reconstructed prompt that happens to be long.
+                ids = (workload['body'](ROOT, rows, count) if count > 32768 else
+                       next(row['input_ids'][:count] for row in rows if len(row['input_ids']) >= count))
             assert engine.flush_cache()
             def control(action):
                 path = run / f'{count}-{action}.json'
@@ -106,24 +125,29 @@ def worker(args):
             result['cases'].append(dict(tokens=count,populated=populated,cold=cold,verified=verified,
                 input_sha256=hashlib.sha256(json.dumps(ids,separators=(',',':')).encode()).hexdigest()))
             if performance:
-                result['cases'][-1]['performance'] = performance['run'](engine, control, ids, run)
+                result['cases'][-1]['performance'] = performance['run'](engine, control, ids, run,
+                    batches=tuple(args.batches), output_tokens=args.output,
+                    **(dict(host_pages=extended['host_pages'],gpu_pages=extended['gpu_pages']) if extended else {}))
             if args.pressure:
                 helper = runpy.run_path(str(REPO/'test/manual/granulekv/mix_pressure.py'))
                 result['cases'][-1]['pressure'] = helper['run'](
                     engine, control, ids, rows, run, args.output, args.validate)
             elif args.stage == 'restore':
                 samples = []
-                for batch in (1,2):
+                result['cases'][-1]['restores'] = samples
+                for batch in args.batches:
                     control('cold')
                     previous = control('status')['stats']
-                    outputs = engine.generate(input_ids=ids if batch == 1 else [ids,ids],
+                    outputs = engine.generate(input_ids=ids if batch == 1 else [ids]*batch,
                         sampling_params=dict(temperature=0,max_new_tokens=args.output,ignore_eos=True))
                     report = control('status')
                     # One kernel invocation per layer/step, independent of B1/B2.
                     delta = lambda name: report['stats'].get(name,0)-previous.get(name,0)
-                    assert delta('attention_batch_calls') == args.output*28
-                    assert delta('attention_batch_requests') == args.output*28*batch
-                    assert delta('attention_multi_request_calls') == (args.output*28 if batch==2 else 0)
+                    steps = args.output + int(args.overlap)
+                    assert delta('discarded_lookahead_request_steps') == int(args.overlap)*batch
+                    assert delta('attention_batch_calls') == steps*28
+                    assert delta('attention_batch_requests') == steps*28*batch
+                    assert delta('attention_multi_request_calls') == (steps*28 if batch>1 else 0)
                     values = outputs if isinstance(outputs,list) else [outputs]
                     assert all(v['meta_info']['completion_tokens'] == args.output for v in values)
                     assert all(v['output_ids'] == values[0]['output_ids'] for v in values)
@@ -132,17 +156,18 @@ def worker(args):
                         assert report['stats'].get('oracle_attention_layers',0) > 0
                         assert report['stats'].get('oracle_ssd_pages',0) > 0
                     samples.append(dict(batch=batch,outputs=outputs,report=report))
-                assert samples[0]['outputs']['output_ids'] == samples[1]['outputs'][0]['output_ids']
+                references = [s['outputs'] if isinstance(s['outputs'],dict) else s['outputs'][0] for s in samples]
+                assert all(r['output_ids'] == references[0]['output_ids'] for r in references)
                 if args.hot:
                     before = control('hot')
-                    outputs = engine.generate(input_ids=[ids,ids],sampling_params=dict(
+                    outputs = engine.generate(input_ids=[ids]*max(args.batches),sampling_params=dict(
                         temperature=0,max_new_tokens=args.output,ignore_eos=True))
                     report = control('status')
                     for field in ('mixed_ssd_gpu_pages','mixed_ssd_cpu_pages'):
                         assert report['stats'].get(field,0) == before['stats'].get(field,0), 'hot history reread SSD'
                     assert report['stats']['mixed_h2d_pages'] > before['stats']['mixed_h2d_pages']
                     assert [v['output_ids'] for v in outputs] == [v['output_ids'] for v in samples[-1]['outputs']]
-                    samples.append(dict(batch=2,cache='hot',outputs=outputs,report=report))
+                    samples.append(dict(batch=max(args.batches),cache='hot',outputs=outputs,report=report))
                 result['cases'][-1]['restores'] = samples
                 if args.validate:
                     # Different Q spans/content over the same immutable prefix:
@@ -162,9 +187,14 @@ def worker(args):
                         temperature=0,max_new_tokens=args.output,ignore_eos=True))
                     report = control('status')
                     assert [o['output_ids'] for o in outputs] == independent
-                    assert report['stats']['attention_multi_request_calls']-before.get('attention_multi_request_calls',0) == args.output*28
+                    assert report['stats']['attention_multi_request_calls']-before.get('attention_multi_request_calls',0) == (args.output+int(args.overlap))*28
                     result['cases'][-1]['ragged'] = dict(
                         input_tokens=list(map(len,prompts)),outputs=outputs,reference_ids=independent,report=report)
+                if args.lifecycle:
+                    second_ids = next(r['input_ids'] for r in rows if r.get('token_sha256') ==
+                        '17fd9c227d0ea87a5c5723baa82560675f6f268eeb026596eef770dcd8bfe708')
+                    result['cases'][-1]['lifecycle'] = runpy.run_path(
+                        str(REPO/'test/manual/granulekv/mix_lifecycle.py'))['run'](engine,control,ids,run,second_ids)
         result['status'] = 'PASS'
     finally:
         try:
@@ -189,8 +219,11 @@ def main():
     parser.add_argument('--stage', choices=['populate','restore','performance'], default='populate')
     parser.add_argument('--tokens', type=int, nargs='+', default=[1024,8192])
     parser.add_argument('--output',type=int,default=18)
+    parser.add_argument('--batches', type=int, nargs='+', default=[1,2], choices=[1,2,4])
     parser.add_argument('--validate',action='store_true')
     parser.add_argument('--hot',action='store_true')
+    parser.add_argument('--overlap', action='store_true', help='exercise native overlap scheduler; Graph remains disabled')
+    parser.add_argument('--lifecycle', action='store_true', help='B4 ragged outputs and shared-owner cancellation gate')
     parser.add_argument('--pressure',action='store_true',help='diagnostic B1/965 and distinct-document B2/1930 pressure gate')
     parser.add_argument('--strata-shadow',action='store_true',help='record read-only Strata queue proposals; keep actual Mix order')
     parser.add_argument('--worker', action='store_true', help=argparse.SUPPRESS)
@@ -204,11 +237,22 @@ def main():
         parser.error('Strata shadow is diagnostic and requires restore stage')
     if os.environ.get('GRANULEKV_STRATA_SHADOW') and not args.strata_shadow:
         parser.error('Strata shadow environment requires explicit --strata-shadow')
-    if args.stage == 'performance' and (args.tokens != [32768] or args.output != 512
+    # 64K's frozen body fails cross-batch greedy equality; 128K passed the
+    # short gate. Full-output equality remains mandatory during timing too.
+    if args.stage == 'performance' and (args.tokens not in ([32768], [131072]) or args.output != 512
                                        or args.validate or args.hot):
-        parser.error('performance requires --tokens 32768 --output 512 without --validate/--hot; runs both cache states')
+        parser.error('performance requires tokens32768 or131072/output512 without --validate/--hot; 64K acceptance is pending')
+    if args.batches != sorted(set(args.batches)) or args.batches[:1] != [1] or 2 not in args.batches:
+        parser.error('batches must be 1 2 or 1 2 4, in ascending order')
+    if args.pressure and args.batches != [1,2]:
+        parser.error('pressure gate requires B1/B2')
+    if args.lifecycle and (args.stage != 'restore' or args.batches != [1,2,4] or args.tokens != [32768]):
+        parser.error('lifecycle requires restore, tokens32768 and batches 1 2 4')
     if args.stage == 'performance' and os.environ.get('GRANULEKV_SHARED_ORACLE') == '1':
         parser.error('performance must not enable GRANULEKV_SHARED_ORACLE')
+    if args.stage == 'performance' and any(os.environ.get(key) for key in
+            ('GRANULEKV_MIX_TIMELINE', 'GRANULEKV_MIX_NUMERIC')):
+        parser.error('performance must not enable diagnostic events/logit copies')
     args.run = args.run.resolve()
     if args.worker:
         if os.environ.get('SGLANG_GRANULEKV_CONFIG') != str(CONFIG):
@@ -231,8 +275,30 @@ def main():
     assert status['drivers'][IDENTITY['bdf']] == 'libnvm helper'
     assert all(v == 'nvme' for k,v in status['drivers'].items() if k != IDENTITY['bdf'])
     args.run.mkdir(parents=True,exist_ok=False)
+    revisions = {}
+    for name, repo in (('sglang', REPO), ('GranuleKV', ROOT/'GranuleKV')):
+        revisions[name] = {field: subprocess.check_output(['git', *command],cwd=repo,text=True).strip()
+                           for field,command in (
+                               ('head',['rev-parse','HEAD']),
+                               ('branch',['branch','--show-current']),
+                               ('status',['status','--short']))}
+    (args.run/'revisions.json').write_text(json.dumps(revisions,indent=2)+'\n')
     (args.run/'driver-before.json').write_text(before)
     (args.run/'sglang.patch').write_bytes(subprocess.check_output(['git','diff','--binary'],cwd=REPO))
+    # Include new adapter files too: git diff alone omits untracked code.
+    snapshot = args.run/'source-snapshot'
+    manifest = {}
+    sources = [Path(__file__).resolve(),
+               *sorted((REPO/'python/sglang/srt/mem_cache/storage/granulekv').glob('*.py')),
+               *sorted((REPO/'test/manual/granulekv').glob('*.py'))]
+    for source in sources:
+        relative = source.relative_to(REPO)
+        target = snapshot/relative
+        target.parent.mkdir(parents=True,exist_ok=True)
+        data = source.read_bytes()
+        target.write_bytes(data)
+        manifest[str(relative)] = hashlib.sha256(data).hexdigest()
+    (snapshot/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
     if args.pressure:
         # Include uncommitted/new helpers as well as the tracked patch, so the
         # exact workload and observer remain reviewable after later edits.
@@ -292,9 +358,11 @@ def main():
             completed = subprocess.run([str(PYTHON),str(Path(__file__).resolve()),'--worker',
                 '--run',str(args.run),'--stage',args.stage,'--tokens',*map(str,args.tokens),
                 '--output',str(args.output),*(['--validate'] if args.validate else []),
+                '--batches', *map(str,args.batches),
                 *(['--pressure'] if args.pressure else []),
                 *(['--strata-shadow'] if args.strata_shadow else []),
-                *(['--hot'] if args.hot else [])],
+                *(['--hot'] if args.hot else []), *(['--overlap'] if args.overlap else []),
+                *(['--lifecycle'] if args.lifecycle else [])],
                 cwd=REPO,env=env,stdout=log,stderr=subprocess.STDOUT)
         (args.run/'exit.json').write_text(json.dumps(dict(exit_code=completed.returncode))+'\n')
     finally:

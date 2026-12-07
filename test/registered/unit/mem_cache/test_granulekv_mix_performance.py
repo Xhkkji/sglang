@@ -82,3 +82,19 @@ def test_invalid_hot_batch_evidence_is_rejected(fault):
                               host_size=8200*16))
     with pytest.raises(AssertionError):
         HELPER['validate_sample'](sample, {'stats': {}}, batch=2, output_tokens=512, cache='hot')
+
+
+@pytest.mark.parametrize('batch', [1, 2, 4])
+def test_native_overlap_lookahead_is_counted_as_execution_not_output(batch):
+    steps = 513
+    stats = dict(attention_batch_calls=steps*28, attention_batch_requests=steps*28*batch,
+                 attention_multi_request_calls=steps*28 if batch>1 else 0,
+                 discarded_lookahead_request_steps=batch, released=batch, mixed_h2d_pages=1)
+    sample = dict(report=dict(stats=stats, overlap=True,
+                              sparse_reserved_gpu_tokens=3860*16,host_size=32776*16))
+    HELPER['validate_sample'](sample, {'stats': {}}, batch=batch, output_tokens=512,
+                             cache='hot', host_pages=32776,gpu_pages=3860)
+    stats['discarded_lookahead_request_steps'] = 0
+    with pytest.raises(AssertionError):
+        HELPER['validate_sample'](sample, {'stats': {}}, batch=batch, output_tokens=512,
+                                 cache='hot',host_pages=32776,gpu_pages=3860)

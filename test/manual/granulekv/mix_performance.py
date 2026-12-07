@@ -58,7 +58,9 @@ def measure(engine, control, ids, batch, output_tokens, *, clock=time.perf_count
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, old_alarm)
     assert all(v is not None for v in finished), 'missing final streamed response'
-    assert lengths == [output_tokens] * batch
+    assert lengths == [output_tokens] * batch, (
+        f'actual output lengths {lengths}, expected {output_tokens}; '
+        f'finish reasons {[v["meta_info"].get("finish_reason") for v in outputs]}')
     assert all(v['meta_info']['completion_tokens'] == output_tokens for v in outputs)
     return dict(batch=batch, outputs=outputs, report=report,
         service_with_drain_seconds=end-start, ttft_seconds=ttft,
@@ -67,16 +69,19 @@ def measure(engine, control, ids, batch, output_tokens, *, clock=time.perf_count
         output_tokens_per_second=sum(lengths)/(end-start))
 
 
-def validate_sample(sample, before, *, batch, output_tokens, cache):
+def validate_sample(sample, before, *, batch, output_tokens, cache,
+                    host_pages=HOST_PAGES, gpu_pages=2135):
     after = sample['report']
     delta = {name: value - before['stats'].get(name, 0)
              for name, value in after['stats'].items()}
-    assert delta.get('attention_batch_calls') == output_tokens * 28
-    assert delta.get('attention_batch_requests') == output_tokens * 28 * batch
-    assert delta.get('attention_multi_request_calls', 0) == (output_tokens*28 if batch == 2 else 0)
+    steps = output_tokens + int(after.get('overlap', False))
+    assert delta.get('discarded_lookahead_request_steps', 0) == (steps-output_tokens)*batch
+    assert delta.get('attention_batch_calls') == steps * 28
+    assert delta.get('attention_batch_requests') == steps * 28 * batch
+    assert delta.get('attention_multi_request_calls', 0) == (steps*28 if batch > 1 else 0)
     assert delta.get('released') == batch
-    assert after['sparse_reserved_gpu_tokens'] == 2135 * 16
-    assert after['host_size'] == HOST_PAGES * 16
+    assert after['sparse_reserved_gpu_tokens'] == gpu_pages * 16
+    assert after['host_size'] == host_pages * 16
     assert not any(delta.get(k, 0) for k in ('oracle_attention_layers', 'oracle_ssd_pages'))
     if cache == 'hot':
         assert all(delta.get(k, 0) == 0 for k in ('mixed_ssd_gpu_pages', 'mixed_ssd_cpu_pages'))
@@ -89,8 +94,9 @@ def validate_sample(sample, before, *, batch, output_tokens, cache):
     sample.update(cache=cache, stats_delta=delta, initial=before)
 
 
-def run(engine, control, ids, directory):
-    assert len(ids) == 32768
+def run(engine, control, ids, directory, *, batches=(1, 2), output_tokens=512,
+        host_pages=HOST_PAGES, gpu_pages=2135):
+    assert len(ids) in (32768, 65536, 131072)
     records = []
     path = directory / 'performance-progress.json'
     def save(status, **extra):
@@ -101,22 +107,23 @@ def run(engine, control, ids, directory):
         cold='clear GPU and CPU; retain committed SSD prefix',
         hot='preceding same-count full512 cold sample is warmup; retain CPU; clear GPU',
         warmup='untimed B2 output2 before all samples; cold reset before each cold sample',
-        host_pages=HOST_PAGES, gpu_pages_per_layer=2135,
-        output_tokens=512, service_timeout_seconds=1800, no_progress_seconds=120,
+        host_pages=host_pages, gpu_pages_per_layer=gpu_pages,
+        output_tokens=output_tokens, service_timeout_seconds=1800, no_progress_seconds=120,
         stream='Engine cumulative, interval1; includes frontend overhead, not HTTP/network',
         comparison='single-run A40 system measurement; not a cross-GPU algorithm speedup')
     try:
         control('cold')
         warmup = measure(engine, control, ids, 2, 2)
-        assert warmup['report']['host_size'] == HOST_PAGES * 16
+        assert warmup['report']['host_size'] == host_pages * 16
         reference = None
-        for batch in (1, 2):
+        for batch in batches:
             for cache in ('cold', 'hot'):
                 before = control(cache)
                 save('RUNNING', current=dict(batch=batch, cache=cache))
-                sample = measure(engine, control, ids, batch, 512)
+                sample = measure(engine, control, ids, batch, output_tokens)
                 records.append(sample)
-                validate_sample(sample, before, batch=batch, output_tokens=512, cache=cache)
+                validate_sample(sample, before, batch=batch, output_tokens=output_tokens, cache=cache,
+                                host_pages=host_pages, gpu_pages=gpu_pages)
                 actual = [item['output_ids'] for item in sample['outputs']]
                 if reference is None:
                     reference = actual[0]

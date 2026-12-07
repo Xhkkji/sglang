@@ -105,3 +105,66 @@ selector参照vLLM的显式pinned控制拷贝：复制有界boolean mask，事�
 64K/128K与正式性能仍单列：64K初验发现跨batch生成不同，尚在诊断，不能据此
 声称长上下文已通过。当前事件队列观察到max_pending1、host_waits0，说明完成及时，
 但这本身不能证明获得计算/搬运重叠收益；正式计时与事件诊断分别运行。
+
+## 正式短测与可复现工具
+
+`scripts/bench_granulekv_mix.py --overlap`仅开启原生scheduler机制，策略仍是原有
+vLLM对齐Mix；`--batches 1 2 4 --lifecycle`验证异长退出、取消与两个不同正文的
+B4共享。`mix_b4_distinct_20261207`全部通过；不是把四份KV复制成私有历史。
+新增helper分别负责容量/冻结输入、生命周期、事件诊断和greedy margin记录，
+不向产品添加策略开关。source-snapshot含新增未跟踪文件，revisions记录两个仓库版本。
+
+`mix_formal_32k_overlap_20261207`与旧`mix_formal_32k_512_20261204`使用同一
+Qwen2.5-7B-Instruct FP16/TP1、A40 GPU0、page16、budget32、window4/lead1、
+2135 GPU页/层、8200 CPU页、同一32K正文、输出512。计时包含Engine提交、流式
+输出及最后drain，不是HTTP网络时间。无oracle/回读/压力观察器/事件诊断，四组
+完整输出与旧实验完全一致，DMA关闭且退出码0。
+
+| 样本 | 旧无overlap/秒 | 本次overlap/秒 | 耗时变化 |
+| --- | ---: | ---: | ---: |
+| B1 cold | 96.53 | 92.10 | -4.59% |
+| B1 hot | 88.88 | 88.57 | -0.35% |
+| B2 cold | 167.51 | 163.95 | -2.13% |
+| B2 hot | 160.37 | 160.59 | +0.14% |
+
+单次短跑，不能将整体变化归因到单个优化。热态基本持平，不能宣称显著Decode加速。
+`mix_timeline_20261207`使用独立1K/2-token真实SSD事件诊断，671条记录中尾部D2H
+合计33.76ms，与其他层区间交叠为0：尾部较小，在下一层开始前即完成。事件机制
+允许安全延后回收，但本样本没有测得跨层重叠收益，不能靠去掉依赖来制造重叠。
+
+## 长上下文门禁尚未通过
+
+64K真实正文取LEval narrative_qa记录13，完整token hash与截断长度固定；不是
+重复短prompt。`mix_overlap_64k_diagnose_20261207`的B1/B2/B4在第2个生成token
+分歧，同一batch内部输出一致，IO正常收尾。独立`mix_64k_numeric_20261207`
+输出2-token、逐层FP32 Attention及真实SSD回读均通过，但跨batch完整输出断言
+失败，**结果仍为FAIL**。首个分歧前的greedy logits：
+
+- B1：646=22.203125、1969=22.1875、614=22.171875。
+- B2：1969=22.15625、646=22.140625、614=22.140625。
+- B4诊断：以上三个候选均为22.28125；非诊断运行选择614，诊断运行选择1969。
+
+这支持FP16/GEMM批次形状差异和近并列greedy敏感性的解释，尚不能证明全部
+长序列质量等价。没有修改精度、采样或容差；64K正式performance仍拒绝执行。
+
+`mix_overlap_128k_20261207`：同一冻结正文截断128K、输出18，冷B1/B2/B4与热B4
+全部输出一致。原生Prefill总池131120tokens、共享Sparse池3860页/层、CPU32776页，
+全部8192个历史页真实SSD校验通过，completion无残留，正常DMA关闭。这证明该配置
+容量/恢复和短输出门禁通过，不证明长序列任务质量。128K/512正式验收另列，不与
+64K失败相互替代；正式计时依然强制冷/热和跨batch完整输出一致。
+
+128K/512初次正式测试在输出长度门禁失败：native pool131600按原生
+`pool - ceil_page(input) - page_size - 1`规则将max_new_tokens截到511。
+runner容量公式已补齐这一页余量（131616），不改原生准入或输出长度断言。
+失败实验`mix_formal_128k_overlap_20261207`保留为FAIL，不计入性能。
+
+`mix_formal_128k_overlap_retry_20261207`最终全部PASS：128K/512，B1 cold/hot
+239.26/217.82秒，B2 cold/hot343.36/323.05秒。使用2135 GPU页/层、32776 CPU页、
+原生池131616tokens。四组完整输出一致，最后57540层批次完成、pending0，正常
+DMA关闭、退出码0、libnvm refcnt0；计时没有oracle/回读/压力observer。没有旧同机
+128K计时可作before对照，不据此声称相对vLLM加速。最终380项GranuleKV CPU回归通过。
+
+本轮代码与验收完成：CPU热点、事件化收尾、原生overlap、32K持续淘汰重载、
+B4共享/取消/变批次、128K容量与512输出、短正式计时。仍未完成的是64K特定正文
+跨batch逐token一致门禁，以及长上下文任务质量评测；Sparse CUDA Graph按约定后置，
+Strata策略未接入。本轮不通过改变精度、采样、页规则或验收容差消除64K分歧。

@@ -1,5 +1,13 @@
 # GPU_CPU Mix 复现进度（2026-12-03）
 
+2026-12-07最新进度见 [MIX_CPU_OVERLAP.md](MIX_CPU_OVERLAP.md)：完成CPU热路径
+优化、事件化层后备份/回收、原生overlap scheduler、32K/512真实容量压力与正式
+短测、B4异长退出/共享取消/不同正文共享，以及128K/18冷热B1/B2/B4短门禁和
+128K/512冷热B1/B2完整输出一致验收。
+全部运行仅使用49盘已批准42GiB。64K冻结真实正文存在近并列greedy
+跨batch分歧，仍未通过完整输出一致门禁；Strata与Sparse CUDA Graph仍不在本轮。
+下文是历史记录，不以旧“未验证扩区间/无overlap”等描述覆盖最新证据。
+
 2026-12-04范围更新：用户已授权将后续实验扩大到经完整来源核验的42GiB，
 当前runner读取`/home/xhk/llm-inference/granulekv-local.json`，范围
 `[4096,45097160704)`。下文2GiB限制和成绩是当时的历史验收条件，保留不改。
