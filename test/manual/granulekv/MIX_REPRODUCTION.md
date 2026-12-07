@@ -1,5 +1,10 @@
 # GPU_CPU Mix 复现进度（2026-12-03）
 
+2026-12-07性能对齐续更：[MIX_VLLM_PERFORMANCE_ALIGNMENT.md](MIX_VLLM_PERFORMANCE_ALIGNMENT.md)。
+修正持续H2D错误使用窗口并集/预测淘汰并缓存页标识哈希后，B2/512的32K冷/热
+110.286/106.554秒、128K冷/热169.555/146.983秒，均低于旧vLLM/V100S参考；
+本机完整输出与改动前一致。以下旧性能与限制保留为历史记录。
+
 2026-12-07最新进度见 [MIX_CPU_OVERLAP.md](MIX_CPU_OVERLAP.md)：完成CPU热路径
 优化、事件化层后备份/回收、原生overlap scheduler、32K/512真实容量压力与正式
 短测、B4异长退出/共享取消/不同正文共享，以及128K/18冷热B1/B2/B4短门禁和

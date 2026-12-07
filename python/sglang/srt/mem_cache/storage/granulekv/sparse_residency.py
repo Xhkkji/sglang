@@ -26,10 +26,20 @@ class PageKey:
     namespace: str
     identity: str
     private_owner: Owner | None = None
+    _hash: int = field(init=False, repr=False, compare=False)
 
     def __post_init__(self):
         if not self.namespace or not self.identity:
             raise ValueError("page needs a model/policy namespace and exact identity")
+        object.__setattr__(self, '_hash', hash((self.namespace, self.identity, self.private_owner)))
+
+    def __hash__(self):
+        return self._hash
+
+    def __reduce__(self):
+        # Python string hashes are process-local. Reconstruct the cache instead
+        # of pickling a hash from another interpreter's randomized seed.
+        return type(self), (self.namespace, self.identity, self.private_owner)
 
     @property
     def storage_key(self) -> str:
