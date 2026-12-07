@@ -266,6 +266,7 @@ def main():
         CUDA_VISIBLE_DEVICES=args.gpu, VLLM_GRANULEKV_SERVICE_LIFETIME='io_active',
         CUDA_MPS_PIPE_DIRECTORY=str(mps/'pipe'),CUDA_MPS_LOG_DIRECTORY=str(mps/'log'),
         SGLANG_GRANULEKV_CLOSED_RECEIPT=str(args.run/'dma-closed.json'),
+        TORCH_EXTENSIONS_DIR=str(ROOT.parent/'.cache/torch_extensions/sglang-granulekv-a40'),
         SGLANG_UNIFIED_RADIX_TREE_CORE_BACKEND='python', SGLANG_BUILD_RUST_EXTS='none',
         HF_HUB_OFFLINE='1',TRANSFORMERS_OFFLINE='1')
     env['PYTHONPATH'] = str(REPO/'python')+':'+str(ROOT/'GranuleKV/gids_module')

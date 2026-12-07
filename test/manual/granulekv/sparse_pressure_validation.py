@@ -25,9 +25,9 @@ class PressureObserver:
         self.steps = Counter()
         self.seen = {}  # Ledger identity -> page epochs allocated since reset.
 
-    def allocate(self, original, ledger, page):
+    def allocate(self, original, ledger, page, **kwargs):
         if ledger.capacity != self.gpu_pages or page.gpu_slot is not None:
-            return original(ledger, page)
+            return original(ledger, page, **kwargs)
         victim = None
         previous_slot = None
         if not ledger.free:
@@ -37,7 +37,7 @@ class PressureObserver:
             if candidates:
                 victim = min(candidates, key=lambda p: p.last_used)
                 previous_slot = victim.gpu_slot
-        result = original(ledger, page)
+        result = original(ledger, page, **kwargs)
         seen = self.seen.setdefault(ledger.identity, set())
         if page.epoch in seen:
             self.counts['reallocations'] += 1
@@ -98,8 +98,8 @@ def install():
         assert bound == SINGLE_GPU_PAGES, 'production admission bound changed'
         original_init(self, original, catalog, gpu_pages=observer.gpu_pages)
 
-    def allocate(self, page):
-        return observer.allocate(original_allocate, self, page)
+    def allocate(self, page, **kwargs):
+        return observer.allocate(original_allocate, self, page, **kwargs)
 
     def prepare(self, request, *args, **kwargs):
         previous = observer.step

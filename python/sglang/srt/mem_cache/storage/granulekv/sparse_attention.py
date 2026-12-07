@@ -32,6 +32,19 @@ class CompactAttention:
             self.workspace, kv_layout="NHD", backend="fa2"
         )
         self.pending = None
+        self._metadata_buffers = {}
+
+    def _host_metadata(self, name, values):
+        """Reuse pinned staging, only after the preceding consumer completed."""
+        size = len(values)
+        buffer = self._metadata_buffers.get(name)
+        if buffer is None or buffer.numel() < size:
+            buffer = torch.empty(max(size, 2 * (buffer.numel() if buffer is not None else 0)),
+                                 dtype=torch.int32, pin_memory=True)
+            self._metadata_buffers[name] = buffer
+        result = buffer[:size]
+        result.numpy()[:] = values
+        return result
 
     def run(self, query, pool, layer_id: int, views: tuple[LayerView, ...], *, scale: float):
         from sglang.srt.mem_cache.memory_pool import MHATokenToKVPool
@@ -57,12 +70,17 @@ class CompactAttention:
         if any(page < 0 or (page + 1) * 16 > k.shape[0] for page in indices):
             raise ValueError("Attention page outside native pool")
         device = query.device
-        qo_indptr = torch.tensor([0, *accumulate(view.query_tokens for view in views)],
-                                 dtype=torch.int32)
-        kv_indptr = torch.tensor([0, *accumulate(len(view.physical_pages) for view in views)],
-                                 dtype=torch.int32)
-        page_indices = torch.tensor(indices, dtype=torch.int32, device=device)
-        last_len = torch.tensor([view.last_page_len for view in views], dtype=torch.int32)
+        qo_indptr = self._host_metadata('qo', [0, *accumulate(view.query_tokens for view in views)])
+        kv_indptr = self._host_metadata('kv', [0, *accumulate(len(view.physical_pages) for view in views)])
+        host_indices = self._host_metadata('indices', indices)
+        page_buffer = self._metadata_buffers.get('device_indices')
+        if page_buffer is None or page_buffer.numel() < len(indices):
+            page_buffer = torch.empty(self._metadata_buffers['indices'].numel(),
+                                      dtype=torch.int32, device=device)
+            self._metadata_buffers['device_indices'] = page_buffer
+        page_indices = page_buffer[:len(indices)]
+        page_indices.copy_(host_indices, non_blocking=True)
+        last_len = self._host_metadata('last', [view.last_page_len for view in views])
         self.wrapper.plan(
             qo_indptr, kv_indptr, page_indices, last_len,
             query.shape[1], k.shape[1], query.shape[2], 16,

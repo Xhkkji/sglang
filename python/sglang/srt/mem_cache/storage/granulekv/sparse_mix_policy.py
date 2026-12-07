@@ -27,14 +27,15 @@ def initial_prediction(pages, config):
                         set(range(max(0,pages-config.recent_pages),pages))))
 
 
-def plan_window(start, layers, pages, predictions, config):
+def plan_window(start, layers, pages, predictions, config, *, include_cpu=True):
     end = min(start+config.window_layers,layers)
     predicted = tuple(tuple(predictions(layer)) for layer in range(start,end))
     union = tuple(sorted({p for selection in predicted for p in selection}))
     if any(p < 0 or p >= pages for p in union):
         raise ValueError('window prediction exceeds complete history')
     selected = set(union)
-    return MixWindowPlan(start,end,predicted,union,tuple(p for p in range(pages) if p not in selected))
+    complement = tuple(p for p in range(pages) if p not in selected) if include_cpu else ()
+    return MixWindowPlan(start,end,predicted,union,complement)
 
 
 @dataclass
@@ -90,7 +91,9 @@ class VllmMixPrefetch:
             return
         pages = self.request.history_tokens//16
         plan = plan_window(start,self.request.layers,pages,
-            lambda layer:self.prediction(layer,self.previous.get(layer),pages),self.config)
+            lambda layer:self.prediction(layer,self.previous.get(layer),pages),self.config,
+            include_cpu=any(layer not in self.backed_layers for layer in
+                            range(start,min(start+self.config.window_layers,self.request.layers))))
         window = PendingWindow(plan)
         self.windows[start] = window
         reads,host_only = [],[]

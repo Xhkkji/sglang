@@ -18,3 +18,13 @@ def test_each_window_uses_union_for_gpu_and_complement_for_cpu():
     assert not set(plan.gpu_pages) & set(plan.cpu_pages)
     assert set(plan.gpu_pages) | set(plan.cpu_pages) == set(range(64))
     assert plan.start == 4 and plan.end == 8
+
+
+def test_completed_backing_skips_only_unused_cpu_complement():
+    config = SparseConfig()
+    predictions = lambda layer: (0, layer+1, 2047)
+    first = plan_window(4, 28, 2048, predictions, config)
+    backed = plan_window(4, 28, 2048, predictions, config, include_cpu=False)
+    assert first.predicted == backed.predicted
+    assert first.gpu_pages == backed.gpu_pages
+    assert first.cpu_pages and backed.cpu_pages == ()
