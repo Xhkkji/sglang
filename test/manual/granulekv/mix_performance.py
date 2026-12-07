@@ -83,9 +83,10 @@ def validate_sample(sample, before, *, batch, output_tokens, cache,
     assert after['sparse_reserved_gpu_tokens'] == gpu_pages * 16
     assert after['host_size'] == host_pages * 16
     assert not any(delta.get(k, 0) for k in ('oracle_attention_layers', 'oracle_ssd_pages'))
-    if cache == 'hot':
+    if cache in ('hot', 'retained'):
         assert all(delta.get(k, 0) == 0 for k in ('mixed_ssd_gpu_pages', 'mixed_ssd_cpu_pages'))
-        assert delta.get('mixed_h2d_pages', 0) > 0
+        if cache == 'hot':
+            assert delta.get('mixed_h2d_pages', 0) > 0
     else:
         assert before['host_free'] == before['host_size']
         assert before['gpu_free'] == before['gpu_size']

@@ -20,6 +20,15 @@ PYTHON = ROOT.parent / 'miniconda3/envs/sglang-strata-a40/bin/python'
 CONFIG = ROOT / 'granulekv-local.json'
 IDENTITY = dict(bdf='0000:49:00.0', serial='PHAO235601Q31P9EGN', ssd_offset=4096, ssd_bytes=45097156608)
 
+if os.environ.get('GRANULEKV_PAIR_OBSERVE') == '1':
+    runpy.run_path(str(REPO/'test/manual/granulekv/pair_residency_observer.py'))['install']()
+
+if os.environ.get('GRANULEKV_BOUNDED_DENSE') == '1':
+    runpy.run_path(str(REPO/'test/manual/granulekv/dense_streaming_control.py'))['install']()
+
+if os.environ.get('GRANULEKV_PAIR_DENSE') == '1':
+    runpy.run_path(str(REPO/'test/manual/granulekv/dense_benchmark_control.py'))['install']()
+
 if os.environ.get('GRANULEKV_SHARED_ORACLE') == '1':
     runpy.run_path(str(REPO/'test/manual/granulekv/sparse_shared_validation.py'))['install']()
 
@@ -37,6 +46,8 @@ if os.environ.get('GRANULEKV_MIX_NUMERIC'):
 
 
 def worker(args):
+    if args.stage == 'comparison':
+        return runpy.run_path(str(REPO/'test/manual/granulekv/pair_comparison.py'))['worker'](args, ROOT, REPO)
     import sglang as sgl
 
     run = args.run
@@ -216,7 +227,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--run', type=Path, required=True)
     parser.add_argument('--gpu', default='GPU-c71993c2-1a63-2462-2d0c-33c8bf79108c')
-    parser.add_argument('--stage', choices=['populate','restore','performance'], default='populate')
+    parser.add_argument('--stage', choices=['populate','restore','performance','comparison'], default='populate')
     parser.add_argument('--tokens', type=int, nargs='+', default=[1024,8192])
     parser.add_argument('--output',type=int,default=18)
     parser.add_argument('--batches', type=int, nargs='+', default=[1,2], choices=[1,2,4])
@@ -226,8 +237,23 @@ def main():
     parser.add_argument('--lifecycle', action='store_true', help='B4 ragged outputs and shared-owner cancellation gate')
     parser.add_argument('--pressure',action='store_true',help='diagnostic B1/965 and distinct-document B2/1930 pressure gate')
     parser.add_argument('--strata-shadow',action='store_true',help='record read-only Strata queue proposals; keep actual Mix order')
+    parser.add_argument('--policy', choices=['mix','dense','dense-streaming'], default='mix', help='comparison stage only; existing production policies')
+    parser.add_argument('--allow-shared-gpu', action='store_true', help='explicitly authorized shared-GPU run; timings labelled shared')
     parser.add_argument('--worker', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if os.environ.get('GRANULEKV_BOUNDED_DENSE')=='1' and args.policy!='dense-streaming':
+        parser.error('bounded Dense environment requires explicit dense-streaming policy')
+    if os.environ.get('GRANULEKV_DENSE_ORACLE')=='1' and (args.policy!='dense-streaming' or args.tokens!=[1024]):
+        parser.error('FP32 Dense oracle requires dense-streaming 1024-token gate')
+    if not 0 < int(os.environ.get('GRANULEKV_DENSE_CHUNK_PAGES','1024')) <= 1024:
+        parser.error('Dense chunk pages must be in [1,1024]')
+    if args.policy != 'mix' and args.stage != 'comparison':
+        parser.error('dense requires comparison stage')
+    if args.stage == 'comparison':
+        if args.tokens not in ([1024], [32768], [131072]) or args.output not in (18,32,64,512) or args.batches != [1,2] or args.validate or args.hot or args.pressure or args.lifecycle or args.strata_shadow:
+            parser.error('comparison requires tokens1024/32768/131072, output18/32/64/512 and batches1,2 without diagnostic flags')
+        if any(os.environ.get(k) for k in ('GRANULEKV_SHARED_ORACLE','GRANULEKV_MIX_TIMELINE','GRANULEKV_MIX_NUMERIC','GRANULEKV_PRESSURE_GATE','GRANULEKV_STRATA_SHADOW')):
+            parser.error('comparison cannot include diagnostic hooks')
     if args.pressure and (args.stage != 'restore' or args.tokens != [32768] or not args.hot
                          or args.output not in (18,512) or args.validate != (args.output == 18)):
         parser.error('pressure requires restore, tokens32768, hot, and either output18+validate or output512 without validate')
@@ -263,7 +289,11 @@ def main():
     assert args.gpu.startswith('GPU-') and ',' not in args.gpu
     clients = subprocess.check_output(['nvidia-smi','--query-compute-apps=gpu_uuid,pid',
                                        '--format=csv,noheader'],text=True)
-    assert args.gpu not in clients, 'selected GPU is occupied; do not stop its clients'
+    if args.gpu in clients:
+        assert args.allow_shared_gpu, 'selected GPU is occupied; do not stop its clients'
+        free_mib = int(subprocess.check_output(['nvidia-smi','-i',args.gpu,'--query-gpu=memory.free','--format=csv,noheader,nounits'],text=True).strip())
+        assert free_mib >= 32768, 'shared run needs 32GiB free headroom'
+    gpu_clients_before = clients
     assert Path('/sys/module/libnvm/refcnt').read_text().strip() == '0'
     for name in ('sglang','GranuleKV'):
         branch = subprocess.check_output(['git','branch','--show-current'],cwd=ROOT/name,text=True).strip()
@@ -328,7 +358,7 @@ def main():
             manifest[relative] = hashlib.sha256(data).hexdigest()
         (sources/'sha256.json').write_text(json.dumps(manifest,indent=2)+'\n')
     mps = Path(tempfile.mkdtemp(prefix='xhk-mix-reproduction-'))
-    env = dict(os.environ, SGLANG_GRANULEKV_CONFIG=str(CONFIG), SGLANG_GRANULEKV_POLICY='mix',
+    env = dict(os.environ, SGLANG_GRANULEKV_CONFIG=str(CONFIG), SGLANG_GRANULEKV_POLICY='mix' if args.policy=='dense-streaming' else args.policy,
         CUDA_VISIBLE_DEVICES=args.gpu, VLLM_GRANULEKV_SERVICE_LIFETIME='io_active',
         CUDA_MPS_PIPE_DIRECTORY=str(mps/'pipe'),CUDA_MPS_LOG_DIRECTORY=str(mps/'log'),
         SGLANG_GRANULEKV_CLOSED_RECEIPT=str(args.run/'dma-closed.json'),
@@ -336,6 +366,12 @@ def main():
         SGLANG_UNIFIED_RADIX_TREE_CORE_BACKEND='python', SGLANG_BUILD_RUST_EXTS='none',
         HF_HUB_OFFLINE='1',TRANSFORMERS_OFFLINE='1')
     env['PYTHONPATH'] = str(REPO/'python')+':'+str(ROOT/'GranuleKV/gids_module')
+    if args.stage == 'comparison' and args.policy != 'dense':
+        env['GRANULEKV_PAIR_OBSERVE'] = '1'
+    if args.policy == 'dense-streaming':
+        env['GRANULEKV_BOUNDED_DENSE'] = '1'
+    if args.stage == 'comparison' and args.policy == 'dense':
+        env['GRANULEKV_PAIR_DENSE'] = '1'
     if args.validate:
         env['GRANULEKV_SHARED_ORACLE'] = '1'
     if args.pressure:
@@ -349,15 +385,15 @@ def main():
     env.update(CUDA_HOME=str(toolkit),CC='/usr/bin/gcc-13',CXX='/usr/bin/g++-13',NVCC_CCBIN='/usr/bin/g++-13',
                PATH=str(PYTHON.parent)+':'+str(toolkit/'bin')+':'+env['PATH'])
     (args.run/'deployment.json').write_text(json.dumps(dict(gpu=args.gpu,storage=IDENTITY,dependency=dependency,
-        mps=str(mps),python=str(PYTHON)),indent=2)+'\n')
+        mps=str(mps),python=str(PYTHON),shared_gpu_authorized=args.allow_shared_gpu,gpu_clients_before=gpu_clients_before),indent=2)+'\n')
     helper = ROOT/'GranuleKV/.agents/skills/granulekv-bam-bringup/scripts/mps_control.py'
     common = ['--pipe',env['CUDA_MPS_PIPE_DIRECTORY'],'--log',env['CUDA_MPS_LOG_DIRECTORY'],'--gpu-uuid',args.gpu]
-    subprocess.run([str(PYTHON),str(helper),'start',*common],env=env,check=True)
+    subprocess.run([str(PYTHON),str(helper),'start',*common,*(['--allow-shared-gpu'] if args.allow_shared_gpu else [])],env=env,check=True)
     try:
         with (args.run/'console.log').open('x') as log:
             completed = subprocess.run([str(PYTHON),str(Path(__file__).resolve()),'--worker',
-                '--run',str(args.run),'--stage',args.stage,'--tokens',*map(str,args.tokens),
-                '--output',str(args.output),*(['--validate'] if args.validate else []),
+                '--run',str(args.run),'--stage',args.stage,'--policy',args.policy,'--tokens',*map(str,args.tokens),
+                '--output',str(args.output),*(['--allow-shared-gpu'] if args.allow_shared_gpu else []),*(['--validate'] if args.validate else []),
                 '--batches', *map(str,args.batches),
                 *(['--pressure'] if args.pressure else []),
                 *(['--strata-shadow'] if args.strata_shadow else []),

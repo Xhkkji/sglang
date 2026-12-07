@@ -17,6 +17,7 @@ from .sparse_request import LayerView
 class AttentionResult:
     output: torch.Tensor
     completion: torch.cuda.Event
+    lse: torch.Tensor | None = None
 
     def wait(self):
         self.completion.synchronize()
@@ -46,7 +47,7 @@ class CompactAttention:
         result.numpy()[:] = values
         return result
 
-    def run(self, query, pool, layer_id: int, views: tuple[LayerView, ...], *, scale: float):
+    def run(self, query, pool, layer_id: int, views: tuple[LayerView, ...], *, scale: float, causal=True, return_lse=False):
         from sglang.srt.mem_cache.memory_pool import MHATokenToKVPool
 
         if (type(pool) is not MHATokenToKVPool or pool.kv_cache_layout != 'nhd'
@@ -84,17 +85,21 @@ class CompactAttention:
         self.wrapper.plan(
             qo_indptr, kv_indptr, page_indices, last_len,
             query.shape[1], k.shape[1], query.shape[2], 16,
-            causal=True, pos_encoding_mode="NONE", sm_scale=scale,
+            causal=causal, pos_encoding_mode="NONE", sm_scale=scale,
             q_data_type=query.dtype, kv_data_type=k.dtype, non_blocking=False,
         )
         output = self.wrapper.run(
             query.contiguous(),
             (k.view(-1, 16, k.shape[1], k.shape[2]),
              v.view(-1, 16, v.shape[1], v.shape[2])),
+            return_lse=return_lse,
         )
+        lse = None
+        if return_lse:
+            output, lse = output
         self.pending = torch.cuda.Event()
         self.pending.record(torch.cuda.current_stream(device))
         # Retain metadata allocations through completion, including the CUDA
         # index buffer accessed by the kernel. Replaced only after the wait above.
         self.metadata = qo_indptr, kv_indptr, page_indices, last_len
-        return AttentionResult(output, self.pending)
+        return AttentionResult(output, self.pending, lse)

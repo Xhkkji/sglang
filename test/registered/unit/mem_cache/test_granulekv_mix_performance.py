@@ -98,3 +98,13 @@ def test_native_overlap_lookahead_is_counted_as_execution_not_output(batch):
     with pytest.raises(AssertionError):
         HELPER['validate_sample'](sample, {'stats': {}}, batch=batch, output_tokens=512,
                                  cache='hot',host_pages=32776,gpu_pages=3860)
+
+
+def test_retained_sequential_cache_may_need_no_io():
+    stats = dict(attention_batch_calls=512*28, attention_batch_requests=512*28,
+                 released=1)
+    sample = dict(report=dict(stats=stats,sparse_reserved_gpu_tokens=2135*16,host_size=8200*16))
+    HELPER['validate_sample'](sample,{'stats':{}},batch=1,output_tokens=512,cache='retained')
+    stats['mixed_ssd_gpu_pages']=1
+    with pytest.raises(AssertionError):
+        HELPER['validate_sample'](sample,{'stats':{}},batch=1,output_tokens=512,cache='retained')
