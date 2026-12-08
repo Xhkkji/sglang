@@ -1,4 +1,8 @@
-"""Session-local SSD slot directory. KV policy stays outside the I/O library."""
+"""Session-local SSD slot directory, excluding explicitly reserved corpus bytes.
+
+KV policy stays outside the I/O library; persistent import restores validated
+entries separately. Reset never makes excluded slots writable.
+"""
 
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -17,10 +21,21 @@ class BlockStore:
         if capacity <= 0:
             raise ValueError("SSD region cannot hold one complete KV page")
         self.capacity = capacity
+        self.excluded = set()
         self.entries = OrderedDict()
         self.free = list(range(capacity - 1, -1, -1))
         self.leases = {}
         self.lock = RLock()
+
+    def exclude(self, slots):
+        with self.lock:
+            if self.entries or self.leases:
+                raise RuntimeError("exclude reserved SSD slots before any allocation")
+            slots=set(slots)
+            if any(s<0 or s>=self.capacity for s in slots):
+                raise ValueError("reserved slot outside directory")
+            self.excluded=slots
+            self.free=[s for s in self.free if s not in slots]
 
     def reserve(self, keys):
         """Atomically reserve missing pages; pending duplicates decline admission."""
@@ -32,7 +47,7 @@ class BlockStore:
             victims = [
                 k
                 for k, e in self.entries.items()
-                if k not in keys and e.valid and e.pins == 0
+                if k not in keys and e.valid and e.pins == 0 and e.slot not in self.excluded
             ]
             if len(missing) > len(self.free) + len(victims):
                 return None
@@ -93,4 +108,4 @@ class BlockStore:
             if any(e.pins for e in self.entries.values()):
                 raise RuntimeError("Cannot reset SSD directory with live leases")
             self.entries.clear()
-            self.free = list(range(self.capacity - 1, -1, -1))
+            self.free = [s for s in range(self.capacity - 1, -1, -1) if s not in self.excluded]

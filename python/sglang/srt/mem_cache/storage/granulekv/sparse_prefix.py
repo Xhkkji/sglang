@@ -2,7 +2,9 @@
 
 Populate uses native Prefill pages and temporary host staging, never a Sparse
 GPU working set. Only metadata survives the staging lease. This directory is
-process-local; a new engine must populate again rather than trust raw SSD bytes.
+process-local by default. An explicit persistent_prefix import may rebuild it
+only after checking model identity, metadata and real SSD payload; raw bytes
+alone never establish a reusable prefix.
 """
 
 from dataclasses import dataclass

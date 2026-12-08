@@ -20,6 +20,9 @@ PYTHON = ROOT.parent / 'miniconda3/envs/sglang-strata-a40/bin/python'
 CONFIG = ROOT / 'granulekv-local.json'
 IDENTITY = dict(bdf='0000:49:00.0', serial='PHAO235601Q31P9EGN', ssd_offset=4096, ssd_bytes=45097156608)
 
+if os.environ.get('GRANULEKV_PERSISTENT_RUN') == '1':
+    runpy.run_path(str(REPO/'test/manual/granulekv/persistent_prefix_control.py'))['install']()
+
 if os.environ.get('GRANULEKV_PAIR_OBSERVE') == '1':
     runpy.run_path(str(REPO/'test/manual/granulekv/pair_residency_observer.py'))['install']()
 
@@ -46,6 +49,8 @@ if os.environ.get('GRANULEKV_MIX_NUMERIC'):
 
 
 def worker(args):
+    if args.stage in ('prefix-build','prefix-reuse'):
+        return runpy.run_path(str(REPO/'test/manual/granulekv/persistent_prefix_run.py'))['worker'](args,ROOT,REPO)
     if args.stage == 'comparison':
         return runpy.run_path(str(REPO/'test/manual/granulekv/pair_comparison.py'))['worker'](args, ROOT, REPO)
     import sglang as sgl
@@ -227,7 +232,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--run', type=Path, required=True)
     parser.add_argument('--gpu', default='GPU-c71993c2-1a63-2462-2d0c-33c8bf79108c')
-    parser.add_argument('--stage', choices=['populate','restore','performance','comparison'], default='populate')
+    parser.add_argument('--stage', choices=['populate','restore','performance','comparison','prefix-build','prefix-reuse'], default='populate')
     parser.add_argument('--tokens', type=int, nargs='+', default=[1024,8192])
     parser.add_argument('--output',type=int,default=18)
     parser.add_argument('--batches', type=int, nargs='+', default=[1,2], choices=[1,2,4])
@@ -239,6 +244,7 @@ def main():
     parser.add_argument('--strata-shadow',action='store_true',help='record read-only Strata queue proposals; keep actual Mix order')
     parser.add_argument('--policy', choices=['mix','dense','dense-streaming'], default='mix', help='comparison stage only; existing production policies')
     parser.add_argument('--allow-shared-gpu', action='store_true', help='explicitly authorized shared-GPU run; timings labelled shared')
+    parser.add_argument('--prefix-input-dir',type=Path,default=ROOT/'experiments/prefix256k_input_20261208',help='256K build source tokens.json and source.json')
     parser.add_argument('--worker', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
     if os.environ.get('GRANULEKV_BOUNDED_DENSE')=='1' and args.policy!='dense-streaming':
@@ -254,6 +260,8 @@ def main():
             parser.error('comparison requires tokens1024/32768/131072, output18/32/64/512 and batches1,2 without diagnostic flags')
         if any(os.environ.get(k) for k in ('GRANULEKV_SHARED_ORACLE','GRANULEKV_MIX_TIMELINE','GRANULEKV_MIX_NUMERIC','GRANULEKV_PRESSURE_GATE','GRANULEKV_STRATA_SHADOW')):
             parser.error('comparison cannot include diagnostic hooks')
+    if args.stage in ('prefix-build','prefix-reuse') and (args.policy!='mix' or args.tokens!=[262144] or args.output!=4 or args.batches!=[1] or args.validate or args.pressure or args.lifecycle or args.strata_shadow or not args.overlap):
+        parser.error('persistent corpus requires mix/tokens262144/output4/batches1/overlap without diagnostic policies')
     if args.pressure and (args.stage != 'restore' or args.tokens != [32768] or not args.hot
                          or args.output not in (18,512) or args.validate != (args.output == 18)):
         parser.error('pressure requires restore, tokens32768, hot, and either output18+validate or output512 without validate')
@@ -268,7 +276,7 @@ def main():
     if args.stage == 'performance' and (args.tokens not in ([32768], [131072]) or args.output != 512
                                        or args.validate or args.hot):
         parser.error('performance requires tokens32768 or131072/output512 without --validate/--hot; 64K acceptance is pending')
-    if args.batches != sorted(set(args.batches)) or args.batches[:1] != [1] or 2 not in args.batches:
+    if args.stage not in ('prefix-build','prefix-reuse') and (args.batches != sorted(set(args.batches)) or args.batches[:1] != [1] or 2 not in args.batches):
         parser.error('batches must be 1 2 or 1 2 4, in ascending order')
     if args.pressure and args.batches != [1,2]:
         parser.error('pressure gate requires B1/B2')
@@ -284,6 +292,13 @@ def main():
         if os.environ.get('SGLANG_GRANULEKV_CONFIG') != str(CONFIG):
             raise RuntimeError('worker requires the reviewed real-SSD configuration')
         return worker(args)
+    if args.stage in ('prefix-build','prefix-reuse'):
+        registry_path=REPO/'python/sglang/srt/mem_cache/storage/granulekv/local-prefixes/registry.json'
+        existing=json.loads(registry_path.read_text()) if registry_path.exists() else None
+        if args.stage=='prefix-build' and existing and existing.get('state')=='READY':
+            parser.error('persistent prefix already READY; use prefix-reuse, never implicitly overwrite')
+        if args.stage=='prefix-reuse' and (not existing or existing.get('state')!='READY'):
+            parser.error('prefix-reuse requires a READY corpus; no MPS or IO started')
     assert Path(sys.executable).resolve() == PYTHON.resolve(), 'use the dedicated conda Python'
     assert json.loads(CONFIG.read_text()) == IDENTITY
     assert args.gpu.startswith('GPU-') and ',' not in args.gpu
@@ -366,6 +381,8 @@ def main():
         SGLANG_UNIFIED_RADIX_TREE_CORE_BACKEND='python', SGLANG_BUILD_RUST_EXTS='none',
         HF_HUB_OFFLINE='1',TRANSFORMERS_OFFLINE='1')
     env['PYTHONPATH'] = str(REPO/'python')+':'+str(ROOT/'GranuleKV/gids_module')
+    if args.stage in ('prefix-build','prefix-reuse'):
+        env['GRANULEKV_PERSISTENT_RUN']='1'
     if args.stage == 'comparison' and args.policy != 'dense':
         env['GRANULEKV_PAIR_OBSERVE'] = '1'
     if args.policy == 'dense-streaming':
@@ -393,7 +410,7 @@ def main():
         with (args.run/'console.log').open('x') as log:
             completed = subprocess.run([str(PYTHON),str(Path(__file__).resolve()),'--worker',
                 '--run',str(args.run),'--stage',args.stage,'--policy',args.policy,'--tokens',*map(str,args.tokens),
-                '--output',str(args.output),*(['--allow-shared-gpu'] if args.allow_shared_gpu else []),*(['--validate'] if args.validate else []),
+                '--output',str(args.output),'--prefix-input-dir',str(args.prefix_input_dir),*(['--allow-shared-gpu'] if args.allow_shared_gpu else []),*(['--validate'] if args.validate else []),
                 '--batches', *map(str,args.batches),
                 *(['--pressure'] if args.pressure else []),
                 *(['--strata-shadow'] if args.strata_shadow else []),

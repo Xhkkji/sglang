@@ -46,7 +46,7 @@ class SparseBlockStore(BlockStore):
                 raise RuntimeError("Sparse SSD generation already claimed")
             if any(k in self.claimed_keys or k in self.entries for k in keys):
                 raise RuntimeError("Sparse private storage identity reused")
-            victims = [k for k, e in self.entries.items() if e.valid and e.pins == 0]
+            victims = [k for k, e in self.entries.items() if e.valid and e.pins == 0 and e.slot not in self.excluded]
             if len(keys) > len(self.free) + len(victims):
                 return False
             for key in victims[:max(0, len(keys) - len(self.free))]:

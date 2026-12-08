@@ -43,6 +43,8 @@ class DaemonConnector:
         # Mix. Pass the explicitly configured subrange unchanged to the daemon.
         self.wrapper = bridge()
         self.claim = claim_device()
+        from .persistent_prefix import registry
+        registry()  # Fail closed on corrupt protection metadata while holding device lock.
         self.closed = False
         self.pinned = None
         self.regions = {}
@@ -135,6 +137,9 @@ class DaemonConnector:
         operations = set(descriptors['operations'])
         if len(operations) != 1:
             raise ValueError('one operation per logical transfer required')
+        if any(descriptors['operations']):
+            from .persistent_prefix import protect_writes, registry
+            protect_writes(descriptors,registry())
         return self.client.submit(dict(allocation_mode=MODE, descriptors=descriptors),
                                   operation=operations.pop())
 

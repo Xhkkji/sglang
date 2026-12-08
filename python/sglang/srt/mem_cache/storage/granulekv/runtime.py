@@ -100,6 +100,8 @@ class GranuleKVRuntime:
             self.gpu = Layout(self.pool, self.page_size, io)
             self.host = HostLayout(self.host_pool, self.gpu, io)
             self.store = self.store_factory(self.config["ssd_bytes"] // self.gpu.page_bytes)
+            from .persistent_prefix import excluded_slots, registry
+            self.store.exclude(excluded_slots(self.config,self.gpu.page_bytes,self.store.capacity,registry()))
             self.stream = torch.cuda.Stream()
             io.start()
             self.initialized.set_result(None)

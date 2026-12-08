@@ -41,7 +41,12 @@ def attach_to_hicache(cache, model_runner, server_args, *, config=None, selector
     # memory. They are not slots in the already allocated native KV pool.
     free_bytes, _ = torch.cuda.mem_get_info(pool.k_buffer[0].device)
     request_capacity = max(1, args.max_running_requests or 2)
-    auxiliary_capacity = min(request_capacity * 1024**3, free_bytes // 2)
+    # 256K metadata plus Extend workspace exceeds the old 1GiB/request cap. Bound
+    # the actual summary + maximum supported Extend workspace by free memory.
+    context = model_runner.model_config.context_len
+    extended_workspace = 128*1024**2 + pool.layer_num*1024*heads*pool.head_dim*2
+    per_request = ((context+15)//16)*summary_bytes + extended_workspace
+    auxiliary_capacity = min(request_capacity * max(1024**3, per_request), free_bytes // 2)
     admission = SparseAdmissionController(
         host_page_capacity=host.size//16, gpu_page_capacity=pool.size//16,
         config=config, query_heads=heads, max_query_tokens=1,
