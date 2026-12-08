@@ -260,8 +260,9 @@ def main():
             parser.error('comparison requires tokens1024/32768/131072, output18/32/64/512 and batches1,2 without diagnostic flags')
         if any(os.environ.get(k) for k in ('GRANULEKV_SHARED_ORACLE','GRANULEKV_MIX_TIMELINE','GRANULEKV_MIX_NUMERIC','GRANULEKV_PRESSURE_GATE','GRANULEKV_STRATA_SHADOW')):
             parser.error('comparison cannot include diagnostic hooks')
-    if args.stage in ('prefix-build','prefix-reuse') and (args.policy!='mix' or args.tokens!=[262144] or args.output!=4 or args.batches!=[1] or args.validate or args.pressure or args.lifecycle or args.strata_shadow or not args.overlap):
-        parser.error('persistent corpus requires mix/tokens262144/output4/batches1/overlap without diagnostic policies')
+    prefix_batches = ([1], [1,2]) if args.stage == 'prefix-reuse' else ([1],)
+    if args.stage in ('prefix-build','prefix-reuse') and (args.policy!='mix' or args.tokens!=[262144] or args.output!=4 or args.batches not in prefix_batches or args.validate or args.pressure or args.lifecycle or args.strata_shadow or not args.overlap):
+        parser.error('persistent corpus requires mix/tokens262144/output4/overlap; batches1 for build, batches1 or 1 2 for reuse; no diagnostic policies')
     if args.pressure and (args.stage != 'restore' or args.tokens != [32768] or not args.hot
                          or args.output not in (18,512) or args.validate != (args.output == 18)):
         parser.error('pressure requires restore, tokens32768, hot, and either output18+validate or output512 without validate')

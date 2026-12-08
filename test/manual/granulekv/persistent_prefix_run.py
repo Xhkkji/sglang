@@ -57,9 +57,17 @@ def worker(args,root,repo):
         result['cold']=before
         for batch in args.batches:
             before=control('cold')
+            started=time.perf_counter()
             output=engine.generate(input_ids=ids if batch==1 else [ids]*2,
                 sampling_params=dict(temperature=0,max_new_tokens=4,ignore_eos=True))
             after=control('status')
+            elapsed=time.perf_counter()-started
+            io_delta={k:after['io'].get(k,0)-before['io'].get(k,0)
+                      for k in ('gpu_read_bytes','cpu_read_bytes','cpu_write_bytes','history_h2d_bytes')}
+            # The final page is recomputed by Extend, once per request. All
+            # complete history pages are shared and read only once, even B2.
+            history_bytes=(len(ids)//16-1)*record['page_bytes']
+            assert io_delta['gpu_read_bytes']+io_delta['cpu_read_bytes']==history_bytes
             outputs=[output] if batch==1 else output
             assert all(len(v['output_ids'])==4 for v in outputs)
             assert after['sparse_reserved_gpu_tokens']==2135*16
@@ -68,7 +76,8 @@ def worker(args,root,repo):
             assert after['stats']['restore_extend_tokens']-before['stats'].get('restore_extend_tokens',0)==16*batch
             reference=result['cases'][0]['outputs'][0]['output_ids'] if result['cases'] else outputs[0]['output_ids']
             assert all(v['output_ids']==reference for v in outputs)
-            result['cases'].append(dict(batch=batch,outputs=outputs,before=before,after=after))
+            result['cases'].append(dict(batch=batch,outputs=outputs,before=before,after=after,
+                                      io_delta=io_delta,elapsed_seconds=elapsed))
             (args.run/'result.json').write_text(json.dumps(result,indent=2)+'\n')
         reference_path=directory/'restore-reference.json'
         outputs=result['cases'][0]['outputs'][0]['output_ids']
