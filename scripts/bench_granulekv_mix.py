@@ -46,9 +46,13 @@ if os.environ.get('GRANULEKV_MIX_TIMELINE'):
 
 if os.environ.get('GRANULEKV_MIX_NUMERIC'):
     runpy.run_path(str(REPO/'test/manual/granulekv/mix_numeric_trace.py'))['install']()
+    if os.environ.get('GRANULEKV_PREFIX_COMPARISON') == '1':
+        runpy.run_path(str(REPO/'test/manual/granulekv/prefix_numeric_probe.py'))['install']()
 
 
 def worker(args):
+    if args.stage == 'prefix-comparison':
+        return runpy.run_path(str(REPO/'test/manual/granulekv/prefix_comparison.py'))['worker'](args,ROOT,REPO)
     if args.stage in ('prefix-build','prefix-reuse'):
         return runpy.run_path(str(REPO/'test/manual/granulekv/persistent_prefix_run.py'))['worker'](args,ROOT,REPO)
     if args.stage == 'comparison':
@@ -253,7 +257,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--run', type=Path, required=True)
     parser.add_argument('--gpu', default='GPU-c71993c2-1a63-2462-2d0c-33c8bf79108c')
-    parser.add_argument('--stage', choices=['populate','restore','performance','comparison','prefix-build','prefix-reuse'], default='populate')
+    parser.add_argument('--stage', choices=['populate','restore','performance','comparison','prefix-build','prefix-reuse','prefix-comparison'], default='populate')
     parser.add_argument('--tokens', type=int, nargs='+', default=[1024,8192])
     parser.add_argument('--output',type=int,default=18)
     parser.add_argument('--batches', type=int, nargs='+', default=[1,2], choices=[1,2,4])
@@ -281,6 +285,15 @@ def main():
             parser.error('comparison requires tokens1024/32768/131072, output18/32/64/512 and batches1,2 without diagnostic flags')
         if any(os.environ.get(k) for k in ('GRANULEKV_SHARED_ORACLE','GRANULEKV_MIX_TIMELINE','GRANULEKV_MIX_NUMERIC','GRANULEKV_PRESSURE_GATE','GRANULEKV_STRATA_SHADOW')):
             parser.error('comparison cannot include diagnostic hooks')
+    if args.stage == 'prefix-comparison':
+        if (args.policy != 'mix' or args.tokens != [262144] or args.output not in (32,512)
+                or args.batches != [1,2] or not args.overlap
+                or args.validate or args.hot or args.pressure or args.lifecycle or args.strata_shadow):
+            parser.error('prefix-comparison requires mix/tokens262144/output32 or512/batches1,2/overlap, no diagnostics')
+        if any(os.environ.get(k) for k in ('GRANULEKV_SHARED_ORACLE','GRANULEKV_MIX_TIMELINE','GRANULEKV_BOUNDED_DENSE','SGLANG_GRANULEKV_PREFIX_BUILD')):
+            parser.error('prefix comparison requires uninstrumented read-only corpus reuse')
+        if args.output != 32 and os.environ.get('GRANULEKV_MIX_NUMERIC'):
+            parser.error('numeric trace is allowed only for the short correctness gate')
     prefix_batches = ([1], [1,2]) if args.stage == 'prefix-reuse' else ([1],)
     if args.stage in ('prefix-build','prefix-reuse') and (args.policy!='mix' or args.tokens!=[262144] or args.output!=4 or args.batches not in prefix_batches or args.validate or args.pressure or args.lifecycle or args.strata_shadow or not args.overlap):
         parser.error('persistent corpus requires mix/tokens262144/output4/overlap; batches1 for build, batches1 or 1 2 for reuse; no diagnostic policies')
@@ -314,12 +327,12 @@ def main():
         if os.environ.get('SGLANG_GRANULEKV_CONFIG') != str(CONFIG):
             raise RuntimeError('worker requires the reviewed real-SSD configuration')
         return worker(args)
-    if args.stage in ('prefix-build','prefix-reuse'):
+    if args.stage in ('prefix-build','prefix-reuse','prefix-comparison'):
         registry_path=REPO/'python/sglang/srt/mem_cache/storage/granulekv/local-prefixes/registry.json'
         existing=json.loads(registry_path.read_text()) if registry_path.exists() else None
         if args.stage=='prefix-build' and existing and existing.get('state')=='READY':
             parser.error('persistent prefix already READY; use prefix-reuse, never implicitly overwrite')
-        if args.stage=='prefix-reuse' and (not existing or existing.get('state')!='READY'):
+        if args.stage in ('prefix-reuse','prefix-comparison') and (not existing or existing.get('state')!='READY'):
             parser.error('prefix-reuse requires a READY corpus; no MPS or IO started')
     assert Path(sys.executable).resolve() == PYTHON.resolve(), 'use the dedicated conda Python'
     assert json.loads(CONFIG.read_text()) == IDENTITY
@@ -403,9 +416,11 @@ def main():
         SGLANG_UNIFIED_RADIX_TREE_CORE_BACKEND='python', SGLANG_BUILD_RUST_EXTS='none',
         HF_HUB_OFFLINE='1',TRANSFORMERS_OFFLINE='1')
     env['PYTHONPATH'] = str(REPO/'python')+':'+str(ROOT/'GranuleKV/gids_module')
-    if args.stage in ('prefix-build','prefix-reuse'):
+    if args.stage in ('prefix-build','prefix-reuse','prefix-comparison'):
         env['GRANULEKV_PERSISTENT_RUN']='1'
-    if args.stage == 'comparison' and args.policy != 'dense':
+    if args.stage == 'prefix-comparison':
+        env['GRANULEKV_PREFIX_COMPARISON']='1'
+    if args.stage in ('comparison','prefix-comparison') and args.policy != 'dense':
         env['GRANULEKV_PAIR_OBSERVE'] = '1'
     if args.policy == 'dense-streaming':
         env['GRANULEKV_BOUNDED_DENSE'] = '1'

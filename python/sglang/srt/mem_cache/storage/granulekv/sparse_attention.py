@@ -87,6 +87,10 @@ class CompactAttention:
             query.shape[1], k.shape[1], query.shape[2], 16,
             causal=causal, pos_encoding_mode="NONE", sm_scale=scale,
             q_data_type=query.dtype, kv_data_type=k.dtype, non_blocking=False,
+            # FA2's automatic split count depends on batch size. Fix the
+            # reduction partition in pages so identical compact views do not
+            # change softmax rounding when a second request joins the batch.
+            fixed_split_size=256,
         )
         output = self.wrapper.run(
             query.contiguous(),
