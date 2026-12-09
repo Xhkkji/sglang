@@ -30,7 +30,7 @@ def worker(args, root, repo):
             input_tokens=len(ids), output_tokens=args.output, gpu_pool_tokens=131072,
             sparse_gpu_pages_per_layer=8192, host_pages=65544, context_length=263168,
             cuda_graph=False, overlap=True, seed=42, repeats=1, http=False,
-            numerical_ops='native default', attention_fixed_split_pages=256,
+            numerical_ops='SGLang batch_invariant_ops', attention_fixed_split_pages=256,
             boundary='Engine submission through streamed outputs and writeback/drain',
             excluded='model/import/full SSD verification, warmup and cold reset',
             sequential='A drains before B; keep caches between A and B',

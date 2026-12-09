@@ -90,3 +90,32 @@ CompactAttention固定256页分块，不修改稀疏预算、页映射或预取�
 后续层仍可有原生线性运算的微小batch舍入差异，不声明所有中间tensor逐位相同。
 当前32token门禁已通过，不为追求中间tensor一致额外启用全局确定性推理或改动原生算子。
 正式512token仍保留完整输出一致性门禁。
+
+
+## 512token首次正式轮与数值适配
+
+`prefix256k_half_pair_gpu0_20261209`：实际串行234.425秒（A149.864/B84.561），
+同时B2为196.224秒，暂测比值1.195；B4各8token为45.399秒。所有请求长度完整，
+B2真实合批14364次、处理28728个请求层；B4真实合批252次。冷历史均只读一份
+15031468032字节，串行B历史SSD读取0。B2检查66个尾页、写33页、复用33页。
+
+本轮最终FAIL：串行A/B512token一致，B2内部一致，但B1/B2第260个输出开始有14处
+不同，不能将上述时间宣称为全部正确性门禁通过的正式性能。B4短输出一致，前后SSD
+完整校验与元数据指纹、DMA关闭均通过。固定FA2分块解决了最早的Attention归约差异，
+但原生模型矩阵计算剩余的跨batch舍入差异会在更长输出中放大。
+
+下一数值适配仅在显式prefix-comparison中调用SGLang现有batch_invariant_ops，
+保留逐请求选块的bmm（其形状本来不随请求batch变化）。不使用全局deterministic开关，
+因为本机该开关还会禁用FlashInfer radix/HiCache；不改变生命周期来迁就数值对照。
+SM86原FP16 GEMM三阶段需106496字节shared memory，超出A40的101376；局部改为
+两阶段，tile及归约顺序不变，其他架构/精度配置不变。四种Qwen矩阵尺寸的独立GPU
+验证在batch1/2/4/16/32逐位一致，FP32对照按既定atol=rtol=.002通过。
+
+首次直接启用全部原生invariant算子和第二次BMM配置不兼容的失败分别保留在
+prefix256k_invariant_gate_20261209、prefix256k_invariant_gate2_20261209；均收到
+runtime DMA关闭、refcnt0后清理本轮残留进程与自有MPS。没有重建前缀、切驱动或扩大SSD区间。
+
+
+`prefix256k_invariant_gate3_20261209` PASS：保留原生逐请求bmm，仅复用原生invariant
+矩阵算子后，256K真实SSD冷B1/B2各32token全序列一致、原四token参考不变；前后完整
+16384页校验、元数据指纹不变、正常DMA关闭/MPS退出。之后按此相同数值配置复测512token。

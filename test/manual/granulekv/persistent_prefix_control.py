@@ -41,5 +41,12 @@ def install():
             assert self.model_runner.max_total_num_tokens == 131072
             info[4] = self.model_config.context_len - 1
             info[5] = info[4] - 5
+            # Use the native numerical implementation only in this explicit
+            # comparison recipe. The global deterministic flag also disables
+            # FlashInfer radix/HiCache; do not change those lifecycle settings.
+            from sglang.srt.batch_invariant_ops import enable_batch_invariant_mode
+            # Selector einsum is already per-request with identical shapes;
+            # keep its existing bmm and only stabilize model-wide mm/addmm.
+            enable_batch_invariant_mode(enable_bmm=False)
             return tuple(info)
         TpModelWorker.get_worker_info = worker_info

@@ -222,7 +222,11 @@ def _matmul_persistent_triton(
             "num_warps": 8,
         },
     }
-    # print(a.device, b.device, c.device)
+    # SM86 has 99 KiB shared memory per block. The FP16 three-stage
+    # configuration compiles to 104 KiB; two stages retain the same tile and
+    # reduction order while fitting that hardware limit. Other paths unchanged.
+    if dtype == torch.float16 and torch.cuda.get_device_capability(a.device) == (8, 6):
+        configs[dtype]["num_stages"] = 2
     matmul_kernel_persistent[grid](
         a,
         b,

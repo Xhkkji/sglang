@@ -101,6 +101,21 @@ class TestBatchInvariantOps(CustomTestCase):
             f"{test_name}: diff_range must be 0 in batch-invariant mode, got {diff_range} for {dtype}",
         )
 
+    def test_fp16_sm86_shared_memory_and_batch_invariance(self):
+        if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (8, 6):
+            self.skipTest("SM86 FP16 shared-memory regression")
+        torch.manual_seed(42)
+        a = torch.randn(32, 3584, device="cuda", dtype=torch.float16) * 0.1
+        weight = torch.randn(4608, 3584, device="cuda", dtype=torch.float16) * 0.1
+        bias = torch.randn(4608, device="cuda", dtype=torch.float16) * 0.1
+        reference = a.float() @ weight.float().t() + bias.float()
+        with set_batch_invariant_mode(True):
+            single = torch.cat([torch.addmm(bias, row[None], weight.t()) for row in a])
+            for batch in (1, 2, 4, 16, 32):
+                actual = torch.addmm(bias, a[:batch], weight.t())
+                torch.testing.assert_close(actual, single[:batch], atol=0, rtol=0)
+        torch.testing.assert_close(single.float(), reference, atol=0.002, rtol=0.002)
+
     def test_small_matrices(self):
         """Test batch invariance with small matrix sizes"""
         test_cases = [
