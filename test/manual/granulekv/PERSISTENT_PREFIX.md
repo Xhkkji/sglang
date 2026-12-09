@@ -149,3 +149,7 @@ CPU重放与地址分析：`experiments/prefix256k_b2_io_audit_20261208`。
 Engine生成加status/drain耗时B1 30.761秒、B2 35.434秒，排除启动/导入/完整回读
 与cold准备；仅4token短恢复，不作为持续decode吞吐。共有14笔约2GiB mixed
 window正常完成；单笔IO期限与上述整条恢复耗时不同，不应混淆。
+
+2026-12-09补齐写回前完整token序列与KV字节匹配，详情见[尾页写回去重](TAIL_WRITEBACK.md)。
+上表B2双份尾页写回是修改前记录；后续相同尾页可共享一份SSD存储，
+不同前缀或末token仍分别写回。

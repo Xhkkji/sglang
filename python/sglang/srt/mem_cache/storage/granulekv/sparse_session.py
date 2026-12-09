@@ -71,6 +71,7 @@ class SparseSession:
             dtype=pool.k_buffer[0].dtype, device=pool.k_buffer[0].device)
         self.summary_lengths = [0] * pool.layer_num
         self.persisted_pages = 0
+        self.tail_tokens = None
         self.records = deque(maxlen=256)
         self.counters = Counter()
         self.previous_queries = (torch.empty(
@@ -161,8 +162,12 @@ class SparseSession:
     def _persist_new_full_pages(self):
         end = self.state.history_tokens // 16
         if end > self.persisted_pages:
-            self.executor.persist([self.resources.keys[p]
-                                   for p in range(self.persisted_pages, end)])
+            if self.tail_tokens is not None:
+                for page in range(self.persisted_pages, end):
+                    self.resources.manager.tail_writeback.persist(self, page)
+            else:
+                self.executor.persist([self.resources.keys[p]
+                                       for p in range(self.persisted_pages, end)])
             self.persisted_pages = end
 
     def begin(self, query_tokens):

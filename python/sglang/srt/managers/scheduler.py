@@ -4994,6 +4994,9 @@ class Scheduler(
                           stats=dict(sparse.stats), io=dict(sparse.runtime.stats),
                           verified_pages=checked)
             completion = getattr(sparse.resources, 'layer_completions', None)
+            tail_writeback = getattr(sparse.resources, 'tail_writeback', None)
+            if tail_writeback is not None:
+                report['tail_writeback'] = dict(tail_writeback.stats)
             if completion is not None:
                 report['layer_completion'] = dict(
                     pending=len(completion.pending), completed=completion.completed,

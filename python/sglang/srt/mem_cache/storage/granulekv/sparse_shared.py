@@ -42,6 +42,8 @@ class SharedSparseResourceManager:
         self.catalog, self.gpu_pages = catalog, gpu_pages
         self.active, self.quarantine = {}, []
         self.host_indices = {}
+        from .sparse_tail import TailWriteback
+        self.tail_writeback = TailWriteback(self)
         self.gpu = None
         from .sparse_completion import LayerCompletionQueue
         self.layer_completions = LayerCompletionQueue()
@@ -115,6 +117,7 @@ class SharedSparseResourceManager:
             for key in own:
                 if key.private_owner == resource.owner:
                     ledger.discard_cancelled_private(key)
+        self.tail_writeback.retire(resource.rid)
         self.store.retire_shared(resource.rid)
         self.cache.host_pool_group.free(resource.private_indices)
         self.admission.auxiliary_reserved -= resource.auxiliary_bytes

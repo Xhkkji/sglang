@@ -206,6 +206,27 @@ def worker(args):
                     assert report['stats']['attention_multi_request_calls']-before.get('attention_multi_request_calls',0) == (args.output+int(args.overlap))*28
                     result['cases'][-1]['ragged'] = dict(
                         input_tokens=list(map(len,prompts)),outputs=outputs,reference_ids=independent,report=report)
+                    # Same length and identical prefix, ONLY the final input
+                    # token differs after the populated SSD prefix. No generated
+                    # page can share a full prefix. Do not alter catalog matching.
+                    prompts = [ids+[ids[-1]], ids+[(ids[-1]+1)%151000]]
+                    independent = []
+                    for prompt in prompts:
+                        control('cold')
+                        single = engine.generate(input_ids=prompt,sampling_params=dict(
+                            temperature=0,max_new_tokens=args.output,ignore_eos=True))
+                        independent.append(single['output_ids'])
+                        control('status')
+                    control('cold')
+                    before = control('status')['tail_writeback']
+                    outputs = engine.generate(input_ids=prompts,sampling_params=dict(
+                        temperature=0,max_new_tokens=args.output,ignore_eos=True))
+                    report = control('status')
+                    assert [o['output_ids'] for o in outputs] == independent
+                    assert report['tail_writeback'].get('deduplicated_pages',0) == before.get('deduplicated_pages',0)
+                    result['cases'][-1]['different_last_token'] = dict(
+                        last_tokens=[p[-1] for p in prompts],outputs=outputs,
+                        reference_ids=independent,before=before,report=report)
                 if args.lifecycle:
                     second_ids = next(r['input_ids'] for r in rows if r.get('token_sha256') ==
                         '17fd9c227d0ea87a5c5723baa82560675f6f268eeb026596eef770dcd8bfe708')

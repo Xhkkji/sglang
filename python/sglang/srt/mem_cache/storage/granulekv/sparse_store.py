@@ -12,6 +12,9 @@ class SparseBlockStore(BlockStore):
         super().__init__(capacity)
         self.claims = {}
         self.claimed_keys = {}
+        # A request's private logical key may reference a canonical, verified
+        # SSD page. Canonical storage lives until the final request retires.
+        self.shared_aliases = {}
 
     def claim_shared(self, rid, shared, private):
         """Pin committed immutable pages and reserve only private growth."""
@@ -28,12 +31,58 @@ class SparseBlockStore(BlockStore):
 
     def retire_shared(self, rid):
         with self.lock:
-            private = self.claims[rid]
-            shared = [key for key in self.leases[rid] if key not in private]
+            slots = self.claims[rid]
+            if any(k in self.entries and (not self.entries[k].valid
+                   or self.entries[k].pins != 1) for k in slots):
+                raise RuntimeError('Sparse SSD slots have pending writes or external readers')
+            aliases = self.shared_aliases.get(rid, {})
+            shared = [k for k in self.leases[rid] if k not in slots and k not in aliases]
             for key in shared:
                 self.entries[key].pins -= 1
                 del self.leases[rid][key]
+            for private, canonical in self.shared_aliases.pop(rid, {}).items():
+                entry = self.entries[canonical]
+                entry.pins -= 1
+                del self.leases[rid][private]
+                if entry.pins == 0:
+                    self.free.append(self.entries.pop(canonical).slot)
             self.retire(rid, quiescent=True)
+
+    def alias_claim(self, rid, private_key, canonical_key):
+        """Turn a reserved private slot into a ref to an existing verified KV page."""
+        with self.lock:
+            if canonical_key not in self.entries or not self.entries[canonical_key].valid:
+                raise RuntimeError('canonical SSD page is not committed')
+            if private_key not in self.claims.get(rid, {}):
+                raise RuntimeError('private SSD slot is not reserved by this request')
+            if private_key in self.entries:
+                raise RuntimeError('cannot alias a private page after it was written')
+            slot = self.claims[rid].pop(private_key)
+            del self.claimed_keys[private_key]
+            self.free.append(slot)
+            self.entries[canonical_key].pins += 1
+            self.leases[rid][private_key] = self.entries[canonical_key].slot
+            self.shared_aliases.setdefault(rid, {})[private_key] = canonical_key
+
+    def promote_claim(self, rid, private_key, canonical_key):
+        """Publish a just-written private page under its verified token identity."""
+        with self.lock:
+            if canonical_key in self.entries:
+                raise RuntimeError('canonical SSD key already exists')
+            if private_key not in self.claims.get(rid, {}):
+                raise RuntimeError('private SSD slot is not reserved by this request')
+            entry = self.entries.get(private_key)
+            if entry is None or not entry.valid or entry.pins != 1:
+                raise RuntimeError('private SSD write is not committed and exclusively leased')
+            del self.entries[private_key]
+            slot = self.claims[rid].pop(private_key)
+            del self.claimed_keys[private_key]
+            # Keep the request's storage key as a lease alias for in-flight
+            # reads; the canonical key owns storage until the last alias retires.
+            entry.pins = 1
+            self.entries[canonical_key] = entry
+            self.leases[rid][private_key] = slot
+            self.shared_aliases.setdefault(rid, {})[private_key] = canonical_key
 
     def claim(self, rid, keys):
         keys = tuple(keys)
@@ -60,6 +109,8 @@ class SparseBlockStore(BlockStore):
     def reserve(self, keys):
         keys = list(dict.fromkeys(keys))
         with self.lock:
+            if any(key in aliases for aliases in self.shared_aliases.values() for key in keys):
+                raise RuntimeError('immutable aliased tail cannot be overwritten')
             owners = {self.claimed_keys.get(k) for k in keys}
             if owners == {None} or not keys:
                 return super().reserve(keys)
@@ -104,6 +155,8 @@ class SparseBlockStore(BlockStore):
 
     def retire(self, rid, *, quiescent):
         with self.lock:
+            if self.shared_aliases.get(rid):
+                raise RuntimeError('aliased tail requires shared retirement')
             if not quiescent:
                 raise RuntimeError("cannot release Sparse SSD slots before I/O quiescence")
             slots = self.claims[rid]
@@ -122,3 +175,4 @@ class SparseBlockStore(BlockStore):
             if self.claims:
                 raise RuntimeError("cannot reset live Sparse SSD capacity")
             super().reset()
+            self.shared_aliases.clear()

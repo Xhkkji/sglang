@@ -54,3 +54,26 @@ def install():
         return result
 
     SparseSession.finish_layer = checked
+
+    # Independently read each completed tail through its request lease. This
+    # covers both original and aliased SSD locations without a mock IO path.
+    from sglang.srt.mem_cache.storage.granulekv.sparse_tail import TailWriteback, full_host_page
+    persist = TailWriteback.persist
+    def checked_tail(self, session, page):
+        persist(self, session, page)
+        key = session.resources.keys[page]
+        source = full_host_page(session,key)*16
+        cache = session.resources.manager.cache
+        indices = cache.host_pool_group.alloc(16)
+        if indices is None:
+            raise RuntimeError('tail readback scratch allocation failed')
+        reads = [SparseRead(key.storage_key,layer,host_page=int(indices[0])//16)
+                 for layer in range(session.pool.layer_num)]
+        session.runtime.read_sparse_async(session.resources.rid,reads,[]).result(timeout=120)
+        for layer in range(session.pool.layer_num):
+            for buffers in (session.host.k_buffer,session.host.v_buffer):
+                assert torch.equal(buffers[layer][source:source+16].view(torch.uint8),
+                                   buffers[layer][indices].view(torch.uint8)), 'tail SSD bytes differ'
+        cache.host_pool_group.free(indices)
+        self.stats['oracle_tail_pages'] += 1
+    TailWriteback.persist = checked_tail

@@ -209,6 +209,12 @@ class SparseEngineCoordinator:
                 selector=self.selector,placement=FixedLayerPlacement(frozenset(range(self.pool.layer_num))),
                 prefetch_factory=partial(VllmMixPrefetch,manager=self.resources))
             session.restore_prefix(record,history)
+            from .sparse_tail import TailTokens
+            import json
+            # Manager-local candidates already share weights/pools. Include
+            # model/config namespace, cache isolation and Sparse policy too.
+            session.tail_tokens = TailTokens(req.origin_input_ids, history,
+                json.dumps([self.prefix_catalog.namespace, req.extra_key, req.cache_salt, repr(self.config)], sort_keys=True))
             self.sessions[req.rid],self.requests[req.rid] = session,req
             self.backends[req.rid] = GranuleKVSparseBackend(session,session.state,session.plan_layer)
             req.granulekv_sparse_owner = self
@@ -334,8 +340,15 @@ class SparseDispatchBackend:
         if fb.batch_size != len(fb.rids) or fb.out_cache_loc is not None:
             raise RuntimeError('Sparse decode has native write locations or invalid request IDs')
         prepared = []
+        offset = 0
         for rid in fb.rids:
             backend = self.coordinator.backends[rid]
+            session = self.coordinator.sessions[rid]
+            count = session.state.query_tokens
+            if session.tail_tokens is not None:
+                session.tail_tokens.capture(fb.input_ids[offset:offset+count],
+                                            session.state.history_tokens, count)
+            offset += count
             local = SimpleNamespace(batch_size=1, forward_mode=fb.forward_mode)
             backend.init_forward_metadata(local)
             prepared.append((backend, local))
