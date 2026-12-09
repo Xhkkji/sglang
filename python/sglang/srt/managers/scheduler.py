@@ -2397,16 +2397,19 @@ class Scheduler(
         # into the waiting queue but can never be scheduled, blocking the queue
         # and eventually making health checks fail.
         paged_input_len = -(-input_len // self.page_size) * self.page_size
+        physical_output_limit = (
+            self.max_total_num_tokens * get_parallel().attn_dcp_size
+            - paged_input_len - self.page_size - 1
+        )
+        sparse = getattr(getattr(self, "tree_cache", None), "granulekv_sparse", None)
+        if sparse is not None and sparse.experiment_phase in ("cold", "hot"):
+            # Restore bypasses PrefillAdder: committed SSD history does not
+            # consume a full native GPU row. Sparse admission still checks the
+            # matching prefix, suffix, working set and private tail capacity.
+            physical_output_limit = self.max_req_len - input_len - 1
         req.sampling_params.max_new_tokens = max(
-            0,
-            min(
-                max_new_tokens,
-                self.max_req_len - input_len - 1,
-                self.max_total_num_tokens * get_parallel().attn_dcp_size
-                - paged_input_len
-                - self.page_size
-                - 1,
-            ),
+            0, min(max_new_tokens, self.max_req_len - input_len - 1,
+                   physical_output_limit),
         )
         # Clipping above can push max_new_tokens below min_new_tokens, which
         # would suppress EOS for the whole generation. Restore the invariant.

@@ -151,7 +151,11 @@ class SparseEngineCoordinator:
         admission.workspace_bytes_per_request = (128*1024**2 + self.pool.layer_num*1024*
             admission.query_heads*self.pool.head_dim*self.pool.k_buffer[0].element_size())
         working = admission.config.working_set_bound(admission.query_heads, admission.max_query_tokens)
-        gpu_pages = min(self.pool.size//16, max(2135, working*self.shared_request_capacity))
+        gpu_pages = getattr(self, 'shared_gpu_pages', None)
+        if gpu_pages is None:
+            gpu_pages = min(self.pool.size//16, max(2135, working*self.shared_request_capacity))
+        elif not working*self.shared_request_capacity <= gpu_pages <= self.pool.size//16:
+            raise ValueError('explicit shared GPU budget cannot fit capacity/working set')
         self.resources = SharedSparseResourceManager(self.resources, self.prefix_catalog, gpu_pages=gpu_pages)
 
     def prepare_restore_batch(self, scheduler, running_batch):
