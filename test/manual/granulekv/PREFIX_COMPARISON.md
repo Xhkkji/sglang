@@ -119,3 +119,26 @@ runtime DMA关闭、refcnt0后清理本轮残留进程与自有MPS。没有重�
 `prefix256k_invariant_gate3_20261209` PASS：保留原生逐请求bmm，仅复用原生invariant
 矩阵算子后，256K真实SSD冷B1/B2各32token全序列一致、原四token参考不变；前后完整
 16384页校验、元数据指纹不变、正常DMA关闭/MPS退出。之后按此相同数值配置复测512token。
+
+
+## 512token正式对比完成
+
+`prefix256k_invariant_pair_20261209` PASS。GPU0、Qwen2.5-7B FP16/TP1/page16、
+131072-token物理GPU池（约7GiB）、8192页/层共享Mix预算、CPU65544页、原生overlap、
+固定256K SSD前缀。两组各从GPU/CPU冷态开始，排除导入/完整校验/warmup/reset计时；
+A排空后B串行和同时B2各输出512token，另做B4各8token短测。
+
+串行A→B总258.285秒，A/B均512且输出完全一致；同时B2为209.670秒，两个请求
+均512且输出完全一致，实际合批attention_batch_size_2=14448。B2相对串行约1.232×，
+说明同前缀合批确实减少总工作。B4短测45.563秒，4请求均8token、真实
+attention_batch_size_4=252，仅作机制/生命周期检查，不作长程性能结论。
+
+冷历史读取保持一份：本轮正式样本各组按持久目录复用14GiB前缀，尾页写回按完整
+前缀+当前token校验；总写回92,667,904字节，其中101页实际写入、37页去重共享。
+结束时GPU/CPU池全部释放、pending completion=0、前缀16384页再次完整回读校验，
+manifest/摘要/权重元数据指纹未变，runtime DMA关闭、自有MPS退出、49保持BaM、
+其他盘驱动不变。
+
+与上一轮默认数值相比，固定FA2分块+A40 SM86局部batch-invariant矩阵配置后，
+512token串行/B2/B4完整输出门禁均通过；时间变化包含数值算子开销，不能与未通过
+一致性门禁的上一轮直接作性能结论。后续仅分析更长上下文/更多batch，当前不执行。
