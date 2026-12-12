@@ -8,13 +8,15 @@ alone never establish a reusable prefix.
 """
 
 from dataclasses import dataclass
-from .precision import tensor_bytes
 
 import hashlib
 import json
 
 import torch
 
+from .host_resources import host_resources
+
+from .precision import tensor_bytes
 from .sparse_policy import page_envelopes
 from .sparse_residency import CapacityError, PageKey
 
@@ -59,10 +61,7 @@ class SparsePrefixCatalog:
         if len(keys) > self.runtime.store.capacity:
             raise CapacityError('populate exceeds the approved SSD region')
         count = len(keys) * 16
-        indices = self.cache.host_pool_group.alloc(count)
-        if indices is None:
-            self.cache.evict_host(count)
-            indices = self.cache.host_pool_group.alloc(count)
+        indices = host_resources(self.cache).allocate(count)
         if indices is None:
             raise CapacityError('populate cannot acquire host staging')
         self.failed_staging.append(indices)
@@ -78,7 +77,7 @@ class SparsePrefixCatalog:
         torch.cuda.current_stream(pool.k_buffer[0].device).synchronize()
         if not self.runtime.write_async(identity, indices).result(timeout=120):
             # No submission was made when the directory declines capacity.
-            self.cache.host_pool_group.free(indices)
+            host_resources(self.cache).free(indices)
             self.failed_staging.pop()
             raise CapacityError('SSD directory cannot reserve the populate prefix')
         self.runtime.drain()
@@ -89,7 +88,7 @@ class SparsePrefixCatalog:
             raise RuntimeError('populate commit did not publish the complete SSD prefix')
         record = CommittedPrefix(keys, count, torch.stack(summaries), tuple(digests), lease)
         self.records[identity] = record
-        self.cache.host_pool_group.free(indices)
+        host_resources(self.cache).free(indices)
         self.failed_staging.pop()
         return record
 
@@ -112,7 +111,7 @@ class SparsePrefixCatalog:
             raise RuntimeError('cannot verify a failed populate')
         checked = 0
         for record in self.records.values():
-            indices = self.cache.host_pool_group.alloc(record.tokens)
+            indices = host_resources(self.cache).alloc(record.tokens)
             if indices is None:
                 raise CapacityError('readback requires temporary host staging')
             self.failed_staging.append(indices)
@@ -129,7 +128,7 @@ class SparsePrefixCatalog:
                 if actual != expected:
                     raise RuntimeError(f'SSD populate readback mismatch at layer {layer}')
             self.runtime.drain()
-            self.cache.host_pool_group.free(indices)
+            host_resources(self.cache).free(indices)
             self.failed_staging.pop()
             checked += len(keys)
         return checked

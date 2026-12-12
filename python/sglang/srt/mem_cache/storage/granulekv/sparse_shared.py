@@ -8,6 +8,8 @@ import json
 
 import torch
 
+from .host_resources import host_resources
+
 from .sparse_request import SparsePoolLease
 from .sparse_residency import CapacityError, PageKey
 from .sparse_admission import RequestExceedsSparseCapacity
@@ -70,7 +72,7 @@ class SharedSparseResourceManager:
         keys.update((p,PageKey(self.namespace,json.dumps([rid,p]),owner)) for p in range(n,pages))
         missing = [key for key in shared if key not in self.host_indices]
         required = (len(missing)+pages-n)*16
-        if required > self.cache.host_pool_group.available_size():
+        if required > host_resources(self.cache).available_size():
             if not self.active:
                 raise RequestExceedsSparseCapacity(
                     'shared host backing is full with no active owner to release; reset cache or increase host budget')
@@ -84,9 +86,9 @@ class SharedSparseResourceManager:
         try:
             self.ensure_pool()
             for key in missing:
-                indices = self.cache.host_pool_group.alloc(16)
+                indices = host_resources(self.cache).alloc(16)
                 self.host_indices[key] = indices
-            private = self.cache.host_pool_group.alloc((pages-n)*16)
+            private = host_resources(self.cache).alloc((pages-n)*16)
             indices = torch.cat([self.host_indices[k] for k in shared]+[private])
             for p,key in enumerate(shared):
                 for ledger in self.gpu.ledgers:
@@ -102,7 +104,7 @@ class SharedSparseResourceManager:
         except CapacityError:
             self.store.retire_shared(rid)
             if private is not None:
-                self.cache.host_pool_group.free(private)
+                host_resources(self.cache).free(private)
             return None
         except BaseException:
             self.quarantine.append((owner,rid,private))
@@ -119,7 +121,7 @@ class SharedSparseResourceManager:
                     ledger.discard_cancelled_private(key)
         self.tail_writeback.retire(resource.rid)
         self.store.retire_shared(resource.rid)
-        self.cache.host_pool_group.free(resource.private_indices)
+        host_resources(self.cache).free(resource.private_indices)
         self.admission.auxiliary_reserved -= resource.auxiliary_bytes
         del self.active[resource.owner.request]
 
@@ -140,5 +142,5 @@ class SharedSparseResourceManager:
             self.gpu.close(quiescent=True)
             self.gpu = None
             for indices in self.host_indices.values():
-                self.cache.host_pool_group.free(indices)
+                host_resources(self.cache).free(indices)
             self.host_indices.clear()

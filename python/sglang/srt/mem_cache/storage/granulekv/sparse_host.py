@@ -8,6 +8,8 @@ All methods run on the scheduler thread, like the HiCache tree operations.
 
 import torch
 
+from .host_resources import host_resources
+
 from .sparse_residency import CapacityError
 
 
@@ -58,7 +60,7 @@ class SparseHostLease:
             source = spec.host_value.clone()
             pages = self._pages(source)
             destination = self.allocate(len(source) // 16)
-            pool = self.cache.host_pool_group.anchor_entry.host_pool
+            pool = host_resources(self.cache).pool
             for source_page, destination_page in zip(pages, self._pages(destination)):
                 page = pool.get_data_page(source_page * 16, flat=True).clone()
                 pool.set_from_flat_data_page(destination_page * 16, page)
@@ -71,13 +73,7 @@ class SparseHostLease:
         self._check()
         if count <= 0:
             raise ValueError("positive host page count required")
-        indices = self.cache.host_pool_group.alloc(count * 16)
-        if indices is None and hasattr(self.cache, 'evict_host'):
-            # Native host nodes retain their native eviction/lock rules. Never
-            # free an allocator slot by inspecting another owner's page list.
-            available = self.cache.host_pool_group.available_size()
-            self.cache.evict_host(max(0, count * 16 - available))
-            indices = self.cache.host_pool_group.alloc(count * 16)
+        indices = host_resources(self.cache).allocate(count * 16)
         if indices is None:
             raise CapacityError("HiCache cannot grant sparse host backing")
         # Keep ownership even if a malformed allocator result fails validation.
@@ -98,6 +94,6 @@ class SparseHostLease:
             raise RuntimeError("host backing still referenced by a layer ledger")
         self.borrowed.clear()
         while self.owned:
-            self.cache.host_pool_group.free(self.owned[-1])
+            host_resources(self.cache).free(self.owned[-1])
             self.owned.pop()
         self.closed = True
