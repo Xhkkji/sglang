@@ -8,6 +8,8 @@ alone never establish a reusable prefix.
 """
 
 from dataclasses import dataclass
+from .precision import tensor_bytes
+
 import hashlib
 import json
 
@@ -72,7 +74,7 @@ class SparsePrefixCatalog:
             host.v_buffer[layer][indices] = v[native_indices[:count].long()].cpu()
             staged_k, staged_v = host.k_buffer[layer][indices], host.v_buffer[layer][indices]
             summaries.append(page_envelopes(staged_k))
-            digests.append(hashlib.sha256(staged_k.numpy().tobytes() + staged_v.numpy().tobytes()).hexdigest())
+            digests.append(hashlib.sha256(tensor_bytes(staged_k) + tensor_bytes(staged_v)).hexdigest())
         torch.cuda.current_stream(pool.k_buffer[0].device).synchronize()
         if not self.runtime.write_async(identity, indices).result(timeout=120):
             # No submission was made when the directory declines capacity.
@@ -123,7 +125,7 @@ class SparsePrefixCatalog:
                 raise RuntimeError('committed populate page disappeared')
             for layer, expected in enumerate(record.payload_sha256):
                 k, v = host.k_buffer[layer][indices], host.v_buffer[layer][indices]
-                actual = hashlib.sha256(k.numpy().tobytes() + v.numpy().tobytes()).hexdigest()
+                actual = hashlib.sha256(tensor_bytes(k) + tensor_bytes(v)).hexdigest()
                 if actual != expected:
                     raise RuntimeError(f'SSD populate readback mismatch at layer {layer}')
             self.runtime.drain()

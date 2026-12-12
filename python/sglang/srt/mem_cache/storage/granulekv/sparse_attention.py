@@ -56,8 +56,8 @@ class CompactAttention:
         if not views or any(view.page_size != 16 for view in views):
             raise ValueError("compact Attention requires page16 layer views")
         if (query.ndim != 3 or query.shape[0] != sum(view.query_tokens for view in views)
-                or query.dtype != torch.float16 or not query.is_cuda):
-            raise ValueError("invalid FP16 CUDA query batch")
+                or query.dtype not in (torch.float16, torch.bfloat16) or not query.is_cuda):
+            raise ValueError("invalid FP16/BF16 CUDA query batch")
         k, v = pool.get_kv_buffer(layer_id)
         if (query.shape[-1] != k.shape[-1] or query.shape[1] % k.shape[1]
                 or k.device != query.device or k.dtype != query.dtype

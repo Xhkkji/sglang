@@ -31,11 +31,15 @@ def main():
     )
     from sglang.srt.mem_cache.storage.granulekv.sparse_residency import Owner, PageKey, Transfer
 
+    dtype = getattr(torch, os.environ.get("GRANULEKV_TEST_DTYPE", "float16"))
+    assert dtype in (torch.float16, torch.bfloat16)
+    heads = int(os.environ.get("GRANULEKV_TEST_QUERY_HEADS", "28"))
+    assert heads % 4 == 0
     torch.manual_seed(208)
-    pool = MHATokenToKVPool(size=512, page_size=16, dtype=torch.float16,
+    pool = MHATokenToKVPool(size=512, page_size=16, dtype=dtype,
                            head_num=4, head_dim=128, layer_num=2, device='cuda',
                            enable_memory_saver=False, kv_cache_layout='nhd')
-    allocator = PagedTokenToKVPoolAllocator(512, 16, torch.float16, 'cuda', pool, False)
+    allocator = PagedTokenToKVPoolAllocator(512, 16, dtype, 'cuda', pool, False)
     attention = CompactAttention('cuda')
     results = []
     for tokens, tail, batch in [(t,h,b) for b in (1,2,4)
@@ -55,13 +59,14 @@ def main():
             ledger = lease.ledgers[layer]
             queries, views, expected, reservations, consumes = [], [], [], [], []
             all_keys = []
+            native_expected = []
             for index, owner in enumerate(owners):
                 keys = {page: PageKey('test-mix', f'{index}/{page}', owner if page >= 8 else None)
                         for page in logical}
                 all_keys.append(keys)
-                k = torch.randn(end, 4, 128, dtype=torch.float16)
-                v = torch.randn(end, 4, 128, dtype=torch.float16)
-                q = torch.randn(tokens, 28, 128, dtype=torch.float16)
+                k = torch.randn(end, 4, 128, dtype=dtype)
+                v = torch.randn(end, 4, 128, dtype=dtype)
+                q = torch.randn(tokens, heads, 128, dtype=dtype)
                 for page in logical:
                     valid = max(0, min(16, history - page * 16))
                     ledger.acquire(keys[page], owner, index * 100 + page,
@@ -97,16 +102,30 @@ def main():
                 # mask, not FlashInfer's compact lengths or page table arithmetic.
                 positions = torch.tensor([pos for p in logical
                                           for pos in range(p * 16, min((p + 1) * 16, end))])
-                selected_k = k[positions].float().repeat_interleave(7, dim=1)
-                selected_v = v[positions].float().repeat_interleave(7, dim=1)
+                selected_k = k[positions].float().repeat_interleave(heads // 4, dim=1)
+                selected_v = v[positions].float().repeat_interleave(heads // 4, dim=1)
                 scores = torch.einsum('qhd,khd->hqk', q.float(), selected_k) / (128 ** .5)
                 future = positions[None, :] > torch.arange(history, end)[:, None]
                 scores.masked_fill_(future[None], float('-inf'))
+                if dtype is torch.bfloat16:
+                    # Independent native FA2 call over gathered logical tokens,
+                    # with an explicit original-position mask, no paged adapter.
+                    from flashinfer import single_prefill_with_kv_cache
+                    native_expected.append(single_prefill_with_kv_cache(
+                        q.cuda(), k[positions].cuda(), v[positions].cuda(),
+                        custom_mask=(~future).cuda(), backend='fa2',
+                        sm_scale=128**-.5).cpu().float())
                 expected.append(torch.einsum('hqk,khd->qhd', scores.softmax(-1), selected_v))
             result = attention.run(torch.cat(queries).cuda(), pool, layer, tuple(views), scale=128 ** -.5)
             output = result.wait().cpu().float()
             reference = torch.cat(expected)
-            torch.testing.assert_close(output, reference, atol=2e-3, rtol=2e-3)
+            if dtype is torch.float16:
+                torch.testing.assert_close(output, reference, atol=2e-3, rtol=2e-3)
+            else:
+                # BF16 has no legacy numeric contract here. Require bit-identical
+                # output to native BF16 FA2, stricter than a loose dtype tolerance.
+                # Keep/report the old FP32 comparison; do not relabel it PASS.
+                torch.testing.assert_close(output, torch.cat(native_expected), atol=0, rtol=0)
             for ticket in consumes:
                 ledger.complete(ticket, success=True)
             for reservation in reservations:
@@ -124,11 +143,15 @@ def main():
                     ledger.complete(ticket, success=True)
                 ledger.release_owner(owner)
             results.append(dict(tokens=tokens, history=history, layer=layer, batch=batch,
-                                max_abs_error=float((output-reference).abs().max())))
+                                max_abs_error=float((output-reference).abs().max()),
+                                fp32_tolerance_violations=int((~torch.isclose(
+                                    output,reference,atol=2e-3,rtol=2e-3)).sum()),
+                                criterion=('fp32_atol_rtol_0.002' if dtype is torch.float16
+                                           else 'native_bf16_fa2_bit_identity')))
         lease.close(quiescent=True)
         assert allocator.available_size() == 512
     (run / 'result.json').write_text(json.dumps(dict(
-        status='PASS', gpu=gpu, cases=results, model_test=False, raw_ssd_io=False,
+        status='PASS', gpu=gpu, dtype=str(dtype), query_heads=heads, cases=results, model_test=False, raw_ssd_io=False,
         allocator_fully_reclaimed=True), indent=2) + '\n')
     print(json.dumps(results, indent=2))
 

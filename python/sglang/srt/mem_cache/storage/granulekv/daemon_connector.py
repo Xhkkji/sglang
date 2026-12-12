@@ -19,8 +19,8 @@ from .config import load_config, verify_bound_device
 from .ownership import claim_device
 
 MODE = 'registered_regions_v1'
-ROOT = Path('/home/xhk/llm-inference/GranuleKV')
-BRIDGE = Path('/home/xhk/llm-inference/dependencies/sglang-granulekv-torch-bridge')
+ROOT = Path(os.environ.get('SGLANG_GRANULEKV_ROOT', '/home/xhk/llm-inference/GranuleKV')).resolve()
+BRIDGE = Path(os.environ.get('SGLANG_GRANULEKV_BRIDGE', '/home/xhk/llm-inference/dependencies/sglang-granulekv-torch-bridge')).resolve()
 _QUARANTINE = []
 
 
