@@ -205,7 +205,10 @@ Path(os.environ['GRANULEKV_TP_GATE_RUN'],'preflight.json').write_text(json.dumps
                 childlog=(args.run/f'client-{rank}.log').open('x')
                 children.append(subprocess.Popen([sys.executable,'-u',entry,'--rank',str(rank),
                     '--deployment',str(deployment)],env=env,stdout=childlog,stderr=subprocess.STDOUT))
-        codes=[proc.wait() if curve else proc.wait(timeout=1800 if model_gate else 180) for proc in children]
+        # The paired PRP matrix has its own per-request progress watchdog.
+        # Keep the DMA owner supervised through all measured requests.
+        matrix = model_gate and os.environ.get('GRANULEKV_TP_PRP_MATRIX') == '1'
+        codes=[proc.wait() if curve or matrix else proc.wait(timeout=1800 if model_gate else 180) for proc in children]
         # Keep the launcher alive through owner teardown even if an engine
         # child fails. Exiting the outer command can make its supervisor reap
         # remaining descendants before the driver's close receipt is emitted.
