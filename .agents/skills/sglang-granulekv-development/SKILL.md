@@ -75,7 +75,8 @@ description: 在 xhk 的 SGLang、GranuleKV 与 Strata 项目中执行计划、�
 ## Git 管理与阶段验收
 
 - g202 只保留 `/home/xhk/llm-inference/sglang` 和同级 `GranuleKV` 两个主目录。
-  在各自目录用 Git 管理版本。未经用户要求不再新建并行工作树，不擅自合并分支。
+  新建或切换分支时，直接在各仓库原目录中用 Git 管理版本、开发和测试。
+  不为分支另建项目目录、添加 Git 工作树、重新克隆或复制仓库。不擅自合并分支。
   双卡开发使用两仓同名分支 `xhk/GranuleKV-sglang-multigpu`。单卡基线保留在
   `xhk/GranuleKV-sglang-cache-linker`。测试前核对两仓分支、提交和导入路径。
   切换 GranuleKV 版本后重新构建对应的用户态扩展，核对实际动态库路径。
