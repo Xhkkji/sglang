@@ -5,7 +5,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
-DEFAULT_MODE = "16"
+# TP2 paired 128K gate: automatic K/V pairing by default, four layers by opt-in.
+DEFAULT_MODE = "32"
 AUTO_KIB = 128
 CAPABILITY = "readv_16k_v1"
 

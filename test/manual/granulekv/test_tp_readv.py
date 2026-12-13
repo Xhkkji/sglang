@@ -58,6 +58,7 @@ def test_mixed_layers(limit, mask):
 
 def test_explicit_mode_requires_support():
     assert select_mode(None, ()) == 16
+    assert select_mode(None, (CAPABILITY,)) == 32
     assert select_mode("16", (CAPABILITY,)) == 16
     assert select_mode("auto", (CAPABILITY,)) == 128
     with pytest.raises(ValueError):
