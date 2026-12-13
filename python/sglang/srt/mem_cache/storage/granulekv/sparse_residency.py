@@ -8,6 +8,7 @@ The scheduler thread serializes calls; this object is not shared with I/O worker
 
 from dataclasses import dataclass, field
 from enum import Enum
+from functools import cached_property
 import hashlib
 
 
@@ -41,7 +42,7 @@ class PageKey:
         # of pickling a hash from another interpreter's randomized seed.
         return type(self), (self.namespace, self.identity, self.private_owner)
 
-    @property
+    @cached_property
     def storage_key(self) -> str:
         """Stable directory key; private ownership is deliberately not identity."""
         digest = hashlib.sha256(

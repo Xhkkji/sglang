@@ -83,3 +83,30 @@ def test_duplicate_completion_cannot_partially_publish_a_group():
         acknowledge(ledger, [tickets[0], tickets[0]], lambda: None)
     assert len(ledger.tickets) == 2
     assert not any(p.gpu_ready for p in ledger.pages.values())
+
+
+def test_storage_key_is_lazy_per_instance_and_pickle_safe(monkeypatch):
+    import hashlib
+    import pickle
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from sglang.srt.mem_cache.storage.granulekv import sparse_residency
+
+    digest = Mock(wraps=hashlib.sha256)
+    monkeypatch.setattr(sparse_residency, "hashlib", SimpleNamespace(sha256=digest))
+    keys = [PageKey("模型/TP2/rank0", f"page-{i}:chunk-7") for i in range(8191)]
+    assert digest.call_count == 0
+    first = [key.storage_key for key in keys]
+    for _ in range(47):
+        assert [key.storage_key for key in keys] == first
+    assert digest.call_count == len(keys)
+    key = keys[0]
+    expected = hashlib.sha256(key.namespace.encode() + b"\0" + key.identity.encode())
+    assert first[0] == f"granulekv-sparse-v1:{expected.hexdigest()}"
+    restored = pickle.loads(pickle.dumps(key))
+    assert key == restored and hash(key) == hash(restored)
+    assert restored.storage_key == key.storage_key
+    assert digest.call_count == len(keys) + 1
+    assert PageKey("模型/TP2/rank1", key.identity).storage_key != first[0]
+    assert PageKey(key.namespace, "page-0:chunk-8").storage_key != first[0]

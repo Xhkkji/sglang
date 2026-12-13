@@ -11,6 +11,9 @@ SG=Path(__file__).resolve().parents[3]
 PERFORMANCE = os.environ.get('GRANULEKV_TP_PERFORMANCE') == '1'
 OVERLAP = os.environ.get('GRANULEKV_TP_GATE_OVERLAP') == '1'
 PRP_MATRIX = os.environ.get("GRANULEKV_TP_PRP_MATRIX") == "1"
+COLD_REPEATS = int(os.environ.get("GRANULEKV_TP_COLD_REPEATS", "0"))
+if COLD_REPEATS and (not PERFORMANCE or PRP_MATRIX or COLD_REPEATS not in (1, 2)):
+    raise ValueError("short cold gate requires performance, 1 or 2 runs, no matrix")
 if PRP_MATRIX and not PERFORMANCE:
     raise ValueError("PRP matrix requires the performance harness")
 PROBE = os.environ.get('GRANULEKV_TP_PREFIX_PROBE') == '1'
@@ -38,6 +41,9 @@ if PERFORMANCE and __name__ == '__mp_main__':
     if PRP_MATRIX:
         import prp_performance
         prp_performance.install()
+    if COLD_REPEATS:
+        import cold_restore_gate
+        cold_restore_gate.install()
 
 if os.environ.get('GRANULEKV_TP_GATE_DIAGNOSTICS')=='1':
     from multigpu_model_validation import install
@@ -122,6 +128,8 @@ def worker(run):
                 from multigpu_performance import run as benchmark
                 if PRP_MATRIX:
                     from prp_performance import run as benchmark
+                if COLD_REPEATS:
+                    from cold_restore_gate import run as benchmark
                 benchmark(engine,control,ids[:count],output,run,results,native)
                 continue
             cold=control('cold')
