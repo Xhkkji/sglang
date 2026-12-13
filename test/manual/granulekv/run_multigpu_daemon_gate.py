@@ -120,17 +120,22 @@ native = sys.modules['granulekv_native.granulekv_native']
 paths = dict(engine=Path(sglang.__file__).resolve(), gkv=Path(granulekv.__file__).resolve(),
              native=Path(native.__file__).resolve(), ipc=(g/'gids_module/build/libgranulekv_cuda_ipc.so').resolve())
 for key, path in paths.items():
-    expected = g.parent/'sglang-multigpu' if key=='engine' else g
+    expected = g.parent/'sglang' if key=='engine' else g
     if not path.is_file() or not path.is_relative_to(expected):
         raise RuntimeError(f'wrong {key} checkout: {path}')
 if not (g/'gids_module/granulekv/multigpu').is_dir() or not hasattr(native, 'SharedController'):
     raise RuntimeError('Rebuild the GranuleKV multi-GPU extension before running TP2')
-def git(*args):
-    return subprocess.check_output(['git', '-C', str(g), *args], text=True).strip()
-version = dict(branch=git('branch', '--show-current'), commit=git('rev-parse', 'HEAD'),
-               changes=git('status', '--porcelain'),
-               native_sha256=hashlib.sha256(paths['native'].read_bytes()).hexdigest())
-Path(sys.argv[1]).with_name('granulekv-version.json').write_text(json.dumps(version, indent=2))
+def revision(repo):
+    def git(*args):
+        return subprocess.check_output(['git', '-C', str(repo), *args], text=True).strip()
+    return dict(branch=git('branch', '--show-current'), commit=git('rev-parse', 'HEAD'),
+                changes=git('status', '--porcelain'))
+output = Path(sys.argv[1])
+engine = revision(g.parent/'sglang')
+version = revision(g)
+version['native_sha256'] = hashlib.sha256(paths['native'].read_bytes()).hexdigest()
+output.with_name('sglang-version.json').write_text(json.dumps(engine, indent=2))
+output.with_name('granulekv-version.json').write_text(json.dumps(version, indent=2))
 Path(sys.argv[1]).write_text(json.dumps(paths, default=str, indent=2))
 """
     subprocess.run([sys.executable,'-c',check_paths,str(args.run/'paths.json')],env=env,check=True)

@@ -7,8 +7,9 @@
 
 - SGLang：`/home/xhk/llm-inference/sglang`
 - GranuleKV：`/home/xhk/llm-inference/GranuleKV`
-- 两仓库集成分支：`xhk/GranuleKV-sglang-cache-linker`
-- 独立原生Strata：`/home/xhk/llm-inference/sglang-strata`，分支
+- 双卡开发使用两仓同名分支 `xhk/GranuleKV-sglang-multigpu`。
+- 单卡基线保留在两仓 `xhk/GranuleKV-sglang-cache-linker`。
+- 原生 Strata 在同一 sglang 目录切换到分支
   `xhk/sglang-strata-reproduction`；conda `sglang-strata-native-a40`。
   已冻结上游基点为`2b71d22d6a0acd96b045d87c8e71de2c1cc9a4a7`。
 - vLLM只读参考：`/home/xhk/llm-inference/vllm-granulekv`，
@@ -17,7 +18,8 @@
   已有编译配置使用`/usr/bin/gcc-13`、`/usr/bin/g++-13`。
 - 模型起点：`/home/xhk/llm-inference/models/Qwen2.5-7B-Instruct`；
   FP16/TP1/A40已有验收。不同模型、TP、多GPU与更长上下文不能沿用旧验收结论。
-- 总入口：SGLang `scripts/run_cache_backend.sh` / `.py`；
+- 双卡入口为 `sglang/test/manual/granulekv/run_multigpu_model_gate.py`，参见同目录 `IO_TRACE.md`。
+- 单卡总入口：SGLang `scripts/run_cache_backend.sh` / `.py`；
   新共享Mix两阶段实验：`scripts/bench_granulekv_mix.py`。
 - 原生/Dense/Mix共用的私有FlashInfer修复见`sglang/scripts/dependencies/flashinfer-4401/`。
 

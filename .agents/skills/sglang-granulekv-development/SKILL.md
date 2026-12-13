@@ -74,11 +74,14 @@ description: 在 xhk 的 SGLang、GranuleKV 与 Strata 项目中执行计划、�
 
 ## Git 管理与阶段验收
 
-- GranuleKV集成工作：两个仓库均使用 `xhk/GranuleKV-sglang-cache-linker`。
-  2026-12-05用户另行批准原生Strata复现：在独立worktree
-  `/home/xhk/llm-inference/sglang-strata` 使用 `xhk/sglang-strata-reproduction`，
-  从实施时最新upstream/main冻结基点。原集成工作区不切换、不整体升级；原生分支
-  不导入GranuleKV/Sparse代码。使用独立用户conda `sglang-strata-native-a40`。
+- g202 只保留 `/home/xhk/llm-inference/sglang` 和同级 `GranuleKV` 两个主目录。
+  在各自目录用 Git 管理版本。未经用户要求不再新建并行工作树，不擅自合并分支。
+  双卡开发使用两仓同名分支 `xhk/GranuleKV-sglang-multigpu`。单卡基线保留在
+  `xhk/GranuleKV-sglang-cache-linker`。测试前核对两仓分支、提交和导入路径。
+  切换 GranuleKV 版本后重新构建对应的用户态扩展，核对实际动态库路径。
+- 原生 Strata 复现使用同一 sglang 目录下的 `xhk/sglang-strata-reproduction` 分支，
+  使用独立用户 conda 环境 `sglang-strata-native-a40`，保持原生分支与 GranuleKV 隔离。
+  切换前检查工作区和使用该目录的进程，保护本地前缀元数据与未提交文件。
   公共策略、benchmark与原生生命周期适配分开提交，便于未来PR和最小回接。
   写入前核对，禁止在main或vLLM参考分支上实现。遇到不符先检查工作区和上下文，
   不带着未知未提交改动强制切分支、reset、clean或覆盖用户代码。
