@@ -77,7 +77,20 @@ def main():
     p.add_argument('--rank',type=int)
     p.add_argument('--deployment',type=Path)
     p.add_argument('--run',type=Path)
+    p.add_argument('--curve-trace',type=Path,
+                   help='Run independent real IO curves using a closed 128K trace. Overwrites rank scratch.')
     args=p.parse_args()
+    curve = args.curve_trace is not None
+    if curve:
+        if (not args.run or not args.run.is_absolute() or args.rank is not None
+                or os.environ.get('GRANULEKV_TP_MODEL_GATE') == '1'):
+            p.error('IO curves require a dedicated absolute --run and no model/child options')
+        if not (args.curve_trace/'analysis.json').is_file():
+            p.error('analyze the 128K trace before replay')
+        sys.path.insert(0,str(GKV/'tests/manual'))
+        from io_geometry import windows
+        for rank in (0, 1):
+            windows(args.curve_trace,rank)
     if args.rank is not None:
         child(args.rank,args.deployment); return
     users=subprocess.check_output(['nvidia-smi','--query-compute-apps=gpu_uuid,pid','--format=csv,noheader'],text=True)
@@ -96,6 +109,23 @@ def main():
         CUDA_MPS_PIPE_DIRECTORY=str(control/'mps-pipe'),CUDA_MPS_LOG_DIRECTORY=str(control/'mps-log'),
         SGLANG_GRANULEKV_ROOT=str(GKV),PYTHONDONTWRITEBYTECODE='1',
         PYTHONPATH=str(GKV/'gids_module')+':'+str(SG/'python'))
+    # Fail before opening the controller if a baseline checkout shadows this experiment.
+    check_paths = """
+import json, os, sys
+from pathlib import Path
+import sglang, granulekv
+from granulekv.io import granulekv_native
+g = Path(os.environ['SGLANG_GRANULEKV_ROOT'])
+native = sys.modules['granulekv_native.granulekv_native']
+paths = dict(engine=Path(sglang.__file__).resolve(), gkv=Path(granulekv.__file__).resolve(),
+             native=Path(native.__file__).resolve(), ipc=(g/'gids_module/build/libgranulekv_cuda_ipc.so').resolve())
+for key, path in paths.items():
+    expected = g.parent/'sglang-multigpu' if key=='engine' else g
+    if not path.is_file() or not path.is_relative_to(expected):
+        raise RuntimeError(f'wrong {key} checkout: {path}')
+Path(sys.argv[1]).write_text(json.dumps(paths, default=str, indent=2))
+"""
+    subprocess.run([sys.executable,'-c',check_paths,str(args.run/'paths.json')],env=env,check=True)
     model_gate=os.environ.get('GRANULEKV_TP_MODEL_GATE')=='1'
     if model_gate:
         runpy.run_path(str(SG/'scripts/dependencies/flashinfer-4401/runtime.py'))['configure'](env)
@@ -140,14 +170,18 @@ Path(os.environ['GRANULEKV_TP_GATE_RUN'],'preflight.json').write_text(json.dumps
 '''
         env['GRANULEKV_TP_GATE_RUN']=str(args.run)
         subprocess.run([sys.executable,'-c',check],env=env,check=True)
+    if curve:
+        env.update(GKV_CURVE_RUN=str(args.run), GKV_CURVE_TRACE=str(args.curve_trace.resolve()),
+                   OMP_NUM_THREADS='6', MKL_NUM_THREADS='6')
     helper=GKV/'.agents/skills/granulekv-bam-bringup/scripts/mps_control.py'
     mps=[sys.executable,str(helper)]
     options=['--pipe',env['CUDA_MPS_PIPE_DIRECTORY'],'--log',env['CUDA_MPS_LOG_DIRECTORY'],
              '--gpu-uuid',env['CUDA_VISIBLE_DEVICES']]
     subprocess.run(mps+['start']+options,env=env,check=True)
     with (args.run/'owner.log').open('x') as log:
-        owner=subprocess.Popen([sys.executable,'-u','-m',
-            'sglang.srt.mem_cache.storage.granulekv.multigpu.owner','--deployment',str(deployment)],
+        owner_entry = ([str(GKV/'tests/manual/io_curve_owner.py')] if curve else
+                       ['-m','sglang.srt.mem_cache.storage.granulekv.multigpu.owner'])
+        owner=subprocess.Popen([sys.executable,'-u',*owner_entry,'--deployment',str(deployment)],
             env=env,stdout=log,stderr=subprocess.STDOUT)
         deadline=time.monotonic()+120
         while not all((control/'control'/f'rank-{i}'/'control.bin').exists() for i in range(2)):
@@ -166,11 +200,15 @@ Path(os.environ['GRANULEKV_TP_GATE_RUN'],'preflight.json').write_text(json.dumps
                      '--worker',str(args.run)]
             children.append(subprocess.Popen(command,env=env,stdout=model_log,stderr=subprocess.STDOUT))
         else:
+            entry = str(GKV/'tests/manual/io_curve.py') if curve else __file__
             for rank in range(2):
                 childlog=(args.run/f'client-{rank}.log').open('x')
-                children.append(subprocess.Popen([sys.executable,'-u',__file__,'--rank',str(rank),
+                children.append(subprocess.Popen([sys.executable,'-u',entry,'--rank',str(rank),
                     '--deployment',str(deployment)],env=env,stdout=childlog,stderr=subprocess.STDOUT))
-        codes=[proc.wait(timeout=1800 if model_gate else 180) for proc in children]
+        # The paired PRP matrix has its own per-request progress watchdog.
+        # Keep the DMA owner supervised through all measured requests.
+        matrix = model_gate and os.environ.get('GRANULEKV_TP_PRP_MATRIX') == '1'
+        codes=[proc.wait() if curve or matrix else proc.wait(timeout=1800 if model_gate else 180) for proc in children]
         # Keep the launcher alive through owner teardown even if an engine
         # child fails. Exiting the outer command can make its supervisor reap
         # remaining descendants before the driver's close receipt is emitted.
@@ -196,6 +234,14 @@ Path(os.environ['GRANULEKV_TP_GATE_RUN'],'preflight.json').write_text(json.dumps
     for name in (('deployment.json',) if model_gate else ('result-rank-0.json','result-rank-1.json','deployment.json')):
         (args.run/name).write_bytes((control/name).read_bytes())
     (args.run/'owner-closed.json').write_bytes((control/'control'/'owner-closed.json').read_bytes())
+    if curve:
+        for rank in (0,1):
+            receipt=control/'control'/f'rank-{rank}'/'rank-closed.json'
+            record=json.loads(receipt.read_text())
+            if (not record.get('dma_closed') or record.get('failed') or record['rank']!=rank
+                    or record['deployment_id']!=data['deployment_id']):
+                raise RuntimeError('rank closure unconfirmed; retain MPS')
+            (args.run/f'rank-{rank}-closed.json').write_bytes(receipt.read_bytes())
     subprocess.run(mps+['stop']+options,env=env,check=True)
     if Path('/sys/module/libnvm/refcnt').read_text().strip()!='0':
         raise RuntimeError('SSD references remain')

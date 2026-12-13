@@ -10,7 +10,19 @@ SG=Path(__file__).resolve().parents[3]
 
 PERFORMANCE = os.environ.get('GRANULEKV_TP_PERFORMANCE') == '1'
 OVERLAP = os.environ.get('GRANULEKV_TP_GATE_OVERLAP') == '1'
+PRP_MATRIX = os.environ.get("GRANULEKV_TP_PRP_MATRIX") == "1"
+if PRP_MATRIX and not PERFORMANCE:
+    raise ValueError("PRP matrix requires the performance harness")
 PROBE = os.environ.get('GRANULEKV_TP_PREFIX_PROBE') == '1'
+TRACE = os.environ.get('GRANULEKV_TP_IO_TRACE') == '1'
+if TRACE:
+    if os.environ.setdefault("GRANULEKV_TP_IO_MODE", "16") != "16":
+        raise ValueError("legacy descriptor capture requires unmerged 16 KiB IO")
+    if PERFORMANCE or PROBE or os.environ.get('GRANULEKV_TP_GATE_DIAGNOSTICS') == '1':
+        raise ValueError('trace is a separate non-timing experiment')
+    import io_trace
+    if __name__ == '__mp_main__':
+        io_trace.install()
 if PROBE:
     if PERFORMANCE or OVERLAP or os.environ.get('GRANULEKV_TP_GATE_DIAGNOSTICS') == '1':
         raise ValueError('native DCA probe needs a separate synchronous run')
@@ -23,10 +35,16 @@ if PERFORMANCE and os.environ.get('GRANULEKV_TP_GATE_DIAGNOSTICS') == '1':
 if PERFORMANCE and __name__ == '__mp_main__':
     from multigpu_performance import install
     install()
+    if PRP_MATRIX:
+        import prp_performance
+        prp_performance.install()
 
 if os.environ.get('GRANULEKV_TP_GATE_DIAGNOSTICS')=='1':
     from multigpu_model_validation import install
     install()
+    if __name__ == "__mp_main__" and os.environ.get("GRANULEKV_TP_DEMAND_PROBE") == "1":
+        from multigpu_model_validation import install_demand_probe
+        install_demand_probe()
 
 
 def worker(run):
@@ -87,6 +105,8 @@ def worker(run):
             return
         for count in counts:
             assert engine.flush_cache()
+            if TRACE:
+                io_trace.phase(run, count, 'populate')
             control('populate')
             native=engine.generate(input_ids=ids[:count],sampling_params=dict(temperature=0,max_new_tokens=1,ignore_eos=True))
             populated=control('status')
@@ -94,8 +114,14 @@ def worker(run):
                 assert r['overlap'] == OVERLAP
                 assert r['catalog']['pages']==count//16 and r['io']['cpu_write_bytes']>0
                 assert r['sparse_reserved_gpu_tokens']==0
+            if TRACE:
+                results['cases'].append(io_trace.measure(run,engine,control,ids[:count],output,populated))
+                (run/'partial.json').write_text(json.dumps(results,indent=2))
+                continue
             if PERFORMANCE:
                 from multigpu_performance import run as benchmark
+                if PRP_MATRIX:
+                    from prp_performance import run as benchmark
                 benchmark(engine,control,ids[:count],output,run,results,native)
                 continue
             cold=control('cold')
@@ -127,6 +153,10 @@ def worker(run):
             if os.environ.get('GRANULEKV_TP_GATE_DIAGNOSTICS')=='1':
                 from multigpu_model_validation import lifecycle
                 case['lifecycle']=lifecycle(engine,control,ids,count)
+                if os.environ.get("GRANULEKV_TP_DEMAND_PROBE") == "1":
+                    from multigpu_model_validation import demand_probe
+                    first = case["samples"][0]["generated"][0]["output_ids"]
+                    case["demand"] = demand_probe(engine, control, ids[:count], run, first)
                 (run/'partial.json').write_text(json.dumps(results,indent=2)+'\n')
         results['status']='PASS'
     finally:

@@ -1,5 +1,6 @@
 """Bounded diagnostics only; never enabled by the product factory."""
 def install():
+    verify_vectors()
     import torch
     from multigpu_numeric_reference import logical_reference, high_precision_metrics, native_reference
     from sglang.srt.mem_cache.storage.granulekv.sparse_session import SparseSession
@@ -126,3 +127,78 @@ def lifecycle(engine, control, ids, count):
     return dict(status='PASS',different_final_token=generated,before=before,
                 after_different=after,cancelled=cancelled[-1],cancel_status=cancel_status,
                 released=cold,rejected=rejected,after_reject=after_reject)
+
+
+def verify_vectors():
+    """Diagnostic only. Expand every multi-segment request against legacy layout."""
+    import numpy as np
+    from sglang.srt.mem_cache.storage.granulekv.multigpu import readv
+    from sglang.srt.mem_cache.storage.granulekv.sparse_io import read_descriptors
+
+    original = readv.plan
+
+    def checked(gpu, host, reads, slots, base, capacity, limit):
+        result = original(gpu, host, reads, slots, base, capacity, limit)
+        legacy = read_descriptors(gpu, host, reads, slots, base)
+        v = result.vector
+        expected = sorted(zip(legacy["ssd_byte_offsets"], legacy["region_ids"],
+                              legacy["region_offsets"], legacy["lengths"], strict=True))
+        actual = sorted(zip(v.expand(), v.ids, v.offsets,
+                            np.full(len(v.ids), 16384), strict=True))
+        if actual != expected:
+            raise AssertionError("vector and logical KV destinations disagree")
+        return result
+
+    readv.plan = checked
+
+
+def install_demand_probe():
+    """Only in the explicit diagnostic harness, omit page 0 from the first window.
+
+    Page 0 always participates in Attention. Neither destination is prefetched,
+    so the normal demand path must acquire and complete the four missing pairs.
+    """
+    import os
+    from dataclasses import replace
+    from pathlib import Path
+    from sglang.srt.mem_cache.storage.granulekv import sparse_mix_policy
+    from sglang.srt.mem_cache.storage.granulekv.runtime import GranuleKVRuntime
+
+    marker = Path(os.environ["GRANULEKV_TP_GATE_RUN"]) / "omit-first-page"
+    original = sparse_mix_policy.plan_window
+    read = GranuleKVRuntime.read_sparse_async
+
+    def omit(*args, **kwargs):
+        plan = original(*args, **kwargs)
+        if plan.start == 0 and marker.exists():
+            return replace(plan, gpu_pages=tuple(p for p in plan.gpu_pages if p != 0),
+                           cpu_pages=tuple(p for p in plan.cpu_pages if p != 0))
+        return plan
+
+    def observe(self, rid, reads, ready, *, speculative=False):
+        if not speculative:
+            self.stats["diagnostic_demand_pages"] = (
+                self.stats.get("diagnostic_demand_pages", 0) + len(reads))
+        return read(self, rid, reads, ready, speculative=speculative)
+
+    sparse_mix_policy.plan_window = omit
+    GranuleKVRuntime.read_sparse_async = observe
+
+
+def demand_probe(engine, control, ids, directory, reference):
+    before = control("cold")
+    marker = directory / "omit-first-page"
+    marker.touch(exist_ok=False)
+    try:
+        actual = engine.generate(input_ids=ids,
+            sampling_params=dict(temperature=0, max_new_tokens=len(reference), ignore_eos=True))
+        after = control("status")
+    finally:
+        marker.unlink()
+    assert actual["output_ids"] == reference
+    for a,b in zip(before["ranks"], after["ranks"], strict=True):
+        io = {k:v-a["io"].get(k,0) for k,v in b["io"].items()}
+        assert io["diagnostic_demand_pages"] == 4
+        assert io["readv_segments"] == (len(ids)//16-1)*48*2
+        assert b["stats"]["released"] - a["stats"]["released"] == 1
+    return dict(missing_pages=4, outputs=actual["output_ids"], after=after)
