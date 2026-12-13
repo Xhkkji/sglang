@@ -131,10 +131,10 @@ args=NS(tp_size=2,pp_size=1,page_size=16,disable_cuda_graph=True,
     disable_overlap_schedule=True,enable_hierarchical_cache=False,enable_mixed_chunk=False,
     speculative_algorithm=None,attention_backend='dual_chunk_flash_attn',
     hicache_size=16*1024**3/1e9 if longest>65536 else 8,chunked_prefill_size=1024)
-validate_model(args,NS(hf_config=hf,dtype='bfloat16',context_len=max(16384,longest+output+32)))
+validate_model(args,NS(hf_config=hf,dtype='bfloat16',context_len=max(16384,longest+max(output+32,2048))))
 checks=[capacity(hf.to_dict(),input_tokens=n,output_tokens=output,batch=2,
     rank_bytes=lease.length,host_bytes=int(args.hicache_size*1e9),
-    gpu_tokens=max(65536,longest+512)) for n in counts for lease in leases]
+    gpu_tokens=max(65536,longest+2048)) for n in counts for lease in leases]
 Path(os.environ['GRANULEKV_TP_GATE_RUN'],'preflight.json').write_text(json.dumps(checks,indent=2)+'\\n')
 '''
         env['GRANULEKV_TP_GATE_RUN']=str(args.run)

@@ -35,8 +35,10 @@ def worker(run):
                  output_tokens=output,real_ssd=True,overlap=False,cases=[])
     engine=None
     try:
+        # Leave room for the 128-output cancellation and >1024-token suffix
+        # rejection probes; their requests must reach the Sparse admission gate.
         engine=sgl.Engine(model_path=model,dtype='bfloat16',tp_size=2,
-            context_length=max(16384,longest+output+32),max_total_tokens=max(65536,longest+512),
+            context_length=max(16384,longest+max(output+32,2048)),max_total_tokens=max(65536,longest+2048),
             max_running_requests=2,page_size=16,mem_fraction_static=.8,random_seed=42,
             attention_backend='dual_chunk_flash_attn',cache_io_backend='granulekv',
             disable_cuda_graph=True,disable_overlap_schedule=True,enable_mixed_chunk=False,

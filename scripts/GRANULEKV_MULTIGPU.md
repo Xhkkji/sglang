@@ -26,7 +26,7 @@ BF16原始字节完全一致。rank/owner关闭凭据齐全、MPS已停、libnvm
 
 本机证据：`experiments/gkv_tp2_daemon_20261213`、
 `experiments/gkv_bf16_native_contract_20261213`。
-当前仅完成独立IO/IPC/Attention阶段；TP2模型、跨rank选块及生命周期仍待实现验收。
+该早期阶段仅完成独立IO/IPC/Attention；后续TP2模型及生命周期进展见下文。
 
 ## 阶段 3：资源解耦与原生 DCA 第一 chunk
 
@@ -93,7 +93,7 @@ GPU分配握手、无Host分配、owner已退出、驱动引用为0，之后才�
 对应standalone3/cleanup.json保留异常回收依据，不伪造正常DMA关闭回执。
 测试runner现会保持父进程存活，等待owner关闭后才处理失败；后续失败均正常回收。
 
-已推送的只有通过独立验收的Host资源解耦提交f6535a3890；当前TP2模型/DCA运行
+该历史停点时只推送了Host资源解耦提交f6535a3890；当时TP2模型/DCA运行
 集成、扩展门禁和本节记录保留在本地，未合并或推回原单卡分支。
 
 ## BF16 验证修正（2026-12-13）
@@ -155,3 +155,52 @@ GRANULEKV_TP_GATE_DIAGNOSTICS=1 /home/xhk/miniconda3/envs/sglang-strata-a40/bin/
 128K仍沿用同一脚本，加GRANULEKV_TP_GATE_TOKENS=131072，不修改策略；
 输出默认32，native Prefill允许完整上下文驻留，正式Sparse GPU池每rank65536
 slots（6GiB），Host每rank16GiB，SSD每rank14GiB，只在已批准scratch内写入。
+
+
+## 128K门禁：首次运行与测试边界修正
+
+experiments/gkv_tp2_model_128k_20261213：128K完整Prefill、每rank12GiB真实
+SSD写入及逐层SHA回读通过；B1/B2各生成32token，B2两输出一致，首token与
+native Prefill均为40。不同尾token双请求生成通过，新增尾页未错误去重；
+每rank30次首/中/末层恢复/首Decode数值检查通过。
+该次未算全门禁PASS：取消用例申请128输出，超过为主测试32输出预留的上下文
+上限131136，先被Tokenizer拒绝，未测试到取消路径。所有DMA已正常关闭、
+私有MPS停止。修正仅在测试脚本：上下文上限预留2048 token，128K时为133120，
+涵盖取消和1056-token后缀拒绝用例；实际输入/正式输出、KV池和策略不变。
+
+原生DCA Prefill出现缓存分配重试日志，回收后继续完成，未发生终止性OOM。
+这是应保留的A40加载峰值/缓存行为记录，不能当作性能已经优化的证明。
+正式Sparse逻辑工作集每rank6GiB；为native Prefill分配的约12GiB GPU底池仍保留，
+不应把逻辑6GiB工作集说成整个进程仅占用6GiB KV显存。
+
+
+第二轮experiments/gkv_tp2_model_128k_lifecycle_fixed_20261213还确认了128K取消：
+每rank36次数值检查通过，released计数从5增到6，随后cold释放全部CPU/GPU页。
+最终探针仍未进入Sparse尾段检查，因为native max_req_input_len同时取物理底池
+容量与context上限的较小值。该次失败属于测试只修了context但未修池余量；
+已保留失败和正常关闭凭据，不标为整门禁PASS。
+最终脚本将两者都预留2048 token（128K时133120），Prefill底池约12.1875GiB，
+Sparse逻辑池仍6GiB。补测主B1/B2输出1（32输出已独立完成两轮），生命周期
+不同末token仍32输出、取消仍申请128输出。不是调整生产策略来绕过验收。
+
+
+## 128K最终验收完成
+
+experiments/gkv_tp2_model_128k_probe_final_20261213整体PASS。配置仍为14B-1M、
+BF16、TP2、page16、eager/synchronous、native Prefill chunk1024；input131072，
+context/Prefill底池上限133120，正式Sparse工作集65536 slots/rank，Host16GiB/rank，
+SSD14GiB/rank。完整12GiB/rank落盘、清驻留、SHA回读、冷恢复通过。
+本次主B1/B2各1输出作为最终边界补测；此前两次B1/B2各32输出已通过，不能将
+1输出耗时混入32输出结果。不同末token B2各32输出通过且不去重；申请128输出
+的流式取消通过；1056-token未知后缀被Sparse的1024-token Extend门禁拒绝，
+两rank IO计数/CPU及GPU空闲页不变。本次每rank27次数值检查全部通过。
+两rank/owner正常DMA关闭，MPS停止，libnvm引用0；原256K前缀保护区未用于写入。
+
+已完成的128K B1/B2 32输出统计中，每rank每组真实SSD读字节均相同：
+SSD→GPU 56,623,104 bytes，SSD→CPU 12,826,705,920 bytes；B2共享前缀没有重复
+读两遍，尾页每rank去重2页。不同尾token的用例去重增量0。该数据是IO/共享
+正确性证据，不代表吞吐性能结论；所有实测均带独立数值诊断和额外回读。
+
+本轮BF16数值阻塞、资源解耦、TP2短/128K模型及取消/拒绝/释放阶段已完成。
+仍不宣称跨DCA chunk、1M、跨主机、PD、TP2 CUDA Graph/overlap或性能复现已完成。
+两个仓库继续独立多卡分支，未合并任何原单卡分支。GranuleKV核心本轮无新增改动。
