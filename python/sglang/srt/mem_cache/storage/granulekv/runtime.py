@@ -183,6 +183,9 @@ class GranuleKVRuntime:
         self._record_io(descriptors)
 
     def _record_io(self, descriptors):
+        if hasattr(descriptors, "record"):
+            descriptors.record(self.stats)
+            return
         host_region = self.host.regions[0][0][0].region_id
         for op, region, size in zip(descriptors["operations"], descriptors["region_ids"], descriptors["lengths"]):
             self.stats["cpu_write_bytes" if op else "cpu_read_bytes" if region == host_region else "gpu_read_bytes"] += size
@@ -248,9 +251,15 @@ class GranuleKVRuntime:
         slots = self.store.locations(rid, [read.key for read in reads])
         from .sparse_io import read_descriptors
 
-        descriptors = read_descriptors(
-            self.gpu, self.host, reads, slots, self.config["ssd_offset"]
-        )
+        limit = getattr(getattr(self, "connector", None), "read_limit", 16)
+        if limit == 16:
+            descriptors = read_descriptors(
+                self.gpu, self.host, reads, slots, self.config["ssd_offset"]
+            )
+        else:
+            from .multigpu.readv import plan
+            descriptors = plan(self.gpu, self.host, reads, slots,
+                               self.config["ssd_offset"], self.config["ssd_bytes"], limit)
         # Demand reads keep priority 0; bounded speculation yields to correction.
         return self._submit("sparse_read", descriptors, tuple(ready),
                             priority=1 if speculative else 0)

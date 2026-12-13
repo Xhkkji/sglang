@@ -1,5 +1,6 @@
 """Bounded diagnostics only; never enabled by the product factory."""
 def install():
+    verify_vectors()
     import torch
     from multigpu_numeric_reference import logical_reference, high_precision_metrics, native_reference
     from sglang.srt.mem_cache.storage.granulekv.sparse_session import SparseSession
@@ -126,3 +127,26 @@ def lifecycle(engine, control, ids, count):
     return dict(status='PASS',different_final_token=generated,before=before,
                 after_different=after,cancelled=cancelled[-1],cancel_status=cancel_status,
                 released=cold,rejected=rejected,after_reject=after_reject)
+
+
+def verify_vectors():
+    """Diagnostic only. Expand every multi-segment request against legacy layout."""
+    import numpy as np
+    from sglang.srt.mem_cache.storage.granulekv.multigpu import readv
+    from sglang.srt.mem_cache.storage.granulekv.sparse_io import read_descriptors
+
+    original = readv.plan
+
+    def checked(gpu, host, reads, slots, base, capacity, limit):
+        result = original(gpu, host, reads, slots, base, capacity, limit)
+        legacy = read_descriptors(gpu, host, reads, slots, base)
+        v = result.vector
+        expected = sorted(zip(legacy["ssd_byte_offsets"], legacy["region_ids"],
+                              legacy["region_offsets"], legacy["lengths"], strict=True))
+        actual = sorted(zip(v.expand(), v.ids, v.offsets,
+                            np.full(len(v.ids), 16384), strict=True))
+        if actual != expected:
+            raise AssertionError("vector and logical KV destinations disagree")
+        return result
+
+    readv.plan = checked
