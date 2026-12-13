@@ -1,11 +1,11 @@
 # TP2 Mix 实际描述符采集
 
-仅在 g202 的多卡工作区执行，先核对 49 盘租约、持久前缀清单、两张卡的 UUID 和空闲状态。使用 sglang-strata-a40 环境，从 sglang-multigpu 根目录运行。并列的 GranuleKV-multigpu 必须单独构建用户态扩展，启动时会记录实际导入路径。保留既有 7B 前缀，实验将覆盖两个 rank 各自的 14 GiB 临时区中的模型数据。
+仅在 g202 的多卡工作区执行，先核对 49 盘租约、持久前缀清单、两张卡的 UUID 和空闲状态。使用 sglang-strata-a40 环境，从 sglang-multigpu 根目录运行。相邻的 GranuleKV 目录使用同名多卡分支 `xhk/GranuleKV-sglang-multigpu`，切换分支后请重新构建用户态扩展。启动时会在 paths.json 记录导入路径，在 granulekv-version.json 记录分支、提交、工作区改动和扩展 SHA256。保留既有 7B 前缀，实验将覆盖两个 rank 各自的 14 GiB 临时区中的模型数据。
 
 ```bash
 export GRANULEKV_TP_GATE_OVERLAP=1 GRANULEKV_TP_IO_TRACE=1
-export PYTHONPATH="$PWD/python:$PWD/../GranuleKV-multigpu/gids_module"
-export SGLANG_GRANULEKV_ROOT="$(realpath ../GranuleKV-multigpu)"
+export PYTHONPATH="$PWD/python:$PWD/../GranuleKV/gids_module"
+export SGLANG_GRANULEKV_ROOT="$(realpath ../GranuleKV)"
 t=test/manual/granulekv
 GRANULEKV_TP_GATE_TOKENS=8192,34816 GRANULEKV_TP_GATE_OUTPUT=4 python "$t/run_multigpu_model_gate.py" --run "$SHORT"
 python "$t/analyze_io_trace.py" "$SHORT"

@@ -13,7 +13,7 @@ import uuid
 GPUS = ('GPU-0529adb3-1539-ef40-052c-5f4e3ed26832',
         'GPU-b5512704-0747-e21a-204b-11eee2cae440')
 SG = Path(__file__).resolve().parents[3]
-GKV = SG.parent/'GranuleKV-multigpu'
+GKV = SG.parent / 'GranuleKV'
 
 
 def child(rank, deployment):
@@ -111,7 +111,7 @@ def main():
         PYTHONPATH=str(GKV/'gids_module')+':'+str(SG/'python'))
     # Fail before opening the controller if a baseline checkout shadows this experiment.
     check_paths = """
-import json, os, sys
+import hashlib, json, os, subprocess, sys
 from pathlib import Path
 import sglang, granulekv
 from granulekv.io import granulekv_native
@@ -123,6 +123,14 @@ for key, path in paths.items():
     expected = g.parent/'sglang-multigpu' if key=='engine' else g
     if not path.is_file() or not path.is_relative_to(expected):
         raise RuntimeError(f'wrong {key} checkout: {path}')
+if not (g/'gids_module/granulekv/multigpu').is_dir() or not hasattr(native, 'SharedController'):
+    raise RuntimeError('Rebuild the GranuleKV multi-GPU extension before running TP2')
+def git(*args):
+    return subprocess.check_output(['git', '-C', str(g), *args], text=True).strip()
+version = dict(branch=git('branch', '--show-current'), commit=git('rev-parse', 'HEAD'),
+               changes=git('status', '--porcelain'),
+               native_sha256=hashlib.sha256(paths['native'].read_bytes()).hexdigest())
+Path(sys.argv[1]).with_name('granulekv-version.json').write_text(json.dumps(version, indent=2))
 Path(sys.argv[1]).write_text(json.dumps(paths, default=str, indent=2))
 """
     subprocess.run([sys.executable,'-c',check_paths,str(args.run/'paths.json')],env=env,check=True)
