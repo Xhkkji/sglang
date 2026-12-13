@@ -10,6 +10,14 @@ SG=Path(__file__).resolve().parents[3]
 
 PERFORMANCE = os.environ.get('GRANULEKV_TP_PERFORMANCE') == '1'
 OVERLAP = os.environ.get('GRANULEKV_TP_GATE_OVERLAP') == '1'
+PROBE = os.environ.get('GRANULEKV_TP_PREFIX_PROBE') == '1'
+if PROBE:
+    if PERFORMANCE or OVERLAP or os.environ.get('GRANULEKV_TP_GATE_DIAGNOSTICS') == '1':
+        raise ValueError('native DCA probe needs a separate synchronous run')
+    os.environ['GRANULEKV_TP_GATE_TOKENS'] = '35840'
+    if __name__ == '__mp_main__':
+        from multigpu_prefix_probe import install
+        install()
 if PERFORMANCE and os.environ.get('GRANULEKV_TP_GATE_DIAGNOSTICS') == '1':
     raise ValueError('performance and diagnostic profiles are mutually exclusive')
 if PERFORMANCE and __name__ == '__mp_main__':
@@ -70,6 +78,13 @@ def worker(run):
                     if 'idle engine' not in str(exc) or time.monotonic()>deadline: raise
                     time.sleep(.05)
             return json.loads(path.read_text())
+        if PROBE:
+            from multigpu_prefix_probe import run as compare
+            results['real_ssd'] = False
+            results['output_tokens'] = 1
+            results['probe'] = compare(engine, control, ids, run)
+            results['status'] = 'PASS'
+            return
         for count in counts:
             assert engine.flush_cache()
             control('populate')

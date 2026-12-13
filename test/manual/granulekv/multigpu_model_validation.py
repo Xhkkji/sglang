@@ -64,10 +64,23 @@ def lifecycle(engine, control, ids, count):
     before = control('status')
     prompt = ids[:count]
     different = prompt[:-1] + [(prompt[-1]+1)%151000]
-    generated = engine.generate(input_ids=[prompt,different],
-        sampling_params=dict(temperature=0,max_new_tokens=32,ignore_eos=True))
+    if count > 32768:
+        try:
+            engine.generate(input_ids=different,
+                sampling_params=dict(temperature=0,max_new_tokens=1,ignore_eos=True))
+        except ValueError as exc:
+            assert 'matching SSD prefix' in str(exc)
+            generated = dict(rejected=str(exc))
+        else:
+            raise AssertionError('unsafe DCA fork was restored')
+    else:
+        generated = engine.generate(input_ids=[prompt,different],
+            sampling_params=dict(temperature=0,max_new_tokens=32,ignore_eos=True))
     after = control('status')
     for a,b in zip(before['ranks'],after['ranks']):
+        if count > 32768:
+            assert a['io'] == b['io'] and a['gpu_free'] == b['gpu_free'] and a['host_free'] == b['host_free']
+            continue
         assert b['stats']['released']-a['stats']['released']==2
         assert b['tail_writeback'].get('deduplicated_pages',0)==a['tail_writeback'].get('deduplicated_pages',0)
         assert b['stats'].get('oracle_native_bf16_layers',0)>a['stats'].get('oracle_native_bf16_layers',0)
@@ -103,7 +116,7 @@ def lifecycle(engine, control, ids, count):
             sampling_params=dict(temperature=0,max_new_tokens=1,ignore_eos=True))
     except ValueError as error:
         # SGLang exposes status400 through Engine.generate as ValueError.
-        assert '1024-token Extend' in str(error)
+        assert ('matching SSD prefix' if count > 32768 else '1024-token Extend') in str(error)
         rejected = dict(type='abort', message=str(error))
     else:
         raise AssertionError('oversized restore suffix was accepted')

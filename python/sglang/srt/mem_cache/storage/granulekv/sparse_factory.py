@@ -91,7 +91,12 @@ def attach_to_hicache(cache, model_runner, server_args, *, config=None, selector
         coordinator.overlap_enabled = not args.disable_overlap_schedule
         from .sparse_prefix import SparsePrefixCatalog
         import json
-        coordinator.prefix_catalog = SparsePrefixCatalog(cache, runtime, json.dumps(
+        catalog_type = SparsePrefixCatalog
+        if multi:
+            from .multigpu.radix import TPPrefixCatalog
+            from functools import partial
+            catalog_type = partial(TPPrefixCatalog, threshold=model_runner.attn_backend.sparse_attention_threshold)
+        coordinator.prefix_catalog = catalog_type(cache, runtime, json.dumps(
             dict(model=args.model_path, config=model_runner.model_config.hf_config.to_dict(),
                  dtype=str(pool.k_buffer[0].dtype), layout='nhd', page_size=16,
                  **(dict(tp_size=2,rank=tp_context.rank,local_kv_heads=pool.head_num) if multi else {})), sort_keys=True))

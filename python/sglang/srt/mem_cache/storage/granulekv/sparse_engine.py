@@ -145,8 +145,15 @@ class SparseEngineCoordinator:
         row = self.tree.req_to_token_pool.req_to_token[req.kv.req_pool_idx]
         # Native overlap may already have queued its one-token lookahead when
         # the Prefill result is processed. Only the original prompt is stored.
-        self.prefix_catalog.populate(req, self.pool, row[:len(req.origin_input_ids)])
+        record = self.prefix_catalog.populate(req, self.pool, row[:len(req.origin_input_ids)])
         self.stats['populate_requests'] += 1
+        return record
+
+    def match_request(self, req):
+        keys = self.prefix_catalog.keys(req.origin_input_ids, extra_key=req.extra_key,
+                                        cache_salt=req.cache_salt)
+        limit = req._compute_max_prefix_len(len(req.origin_input_ids)) // 16 * 16
+        return self.prefix_catalog.match_restore(keys, limit)
 
     def enable_shared(self):
         if hasattr(self.resources, 'gpu'):
@@ -195,9 +202,7 @@ class SparseEngineCoordinator:
                 reject(req,'Sparse restore supports plain text generation without input logprobs/beam')
                 continue
             req.init_next_round_input()
-            keys = self.prefix_catalog.keys(req.origin_input_ids,extra_key=req.extra_key,cache_salt=req.cache_salt)
-            limit = req._compute_max_prefix_len(len(req.origin_input_ids))//16*16
-            match = self.prefix_catalog.match_restore(keys, limit)
+            match = self.match_request(req)
             if match is None:
                 reject(req,'formal Sparse restore requires a populated matching SSD prefix')
                 continue

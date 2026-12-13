@@ -92,20 +92,30 @@ class TPCoordinator(SparseEngineCoordinator):
         super().enable_shared()
         self.resources.tp_context = self.tp_context
 
+    def _admit(self, req):
+        n = len(req.origin_input_ids)
+        if self.experiment_phase == 'populate' and n > self.prefix_catalog.logical.threshold and n % 1024:
+            raise RequestExceedsSparseCapacity('sparse DCA populate requires complete 1024-token chunks')
+        return super()._admit(req)
+
+    def match_request(self, req):
+        return self.prefix_catalog.logical.match(req, strict=True)
+
     def capture_populate(self, req):
         if self.experiment_phase != 'populate' or req.to_finish is not None:
             return
-        self.tp_context.agree('populate-input', (req.rid,
+        self.tp_context.agree('populate-input', (req.rid, req.extra_key, req.cache_salt,
             hashlib.sha256(json.dumps(list(req.origin_input_ids)).encode()).hexdigest()))
-        return self.tp_context.stage('populate-commit',
+        record = self.tp_context.stage('populate-commit',
             lambda: super(TPCoordinator,self).capture_populate(req))
+        self.tp_context.stage('publish-native-prefix',
+                              lambda: self.prefix_catalog.logical.publish(req, record))
 
     def prepare_restore_batch(self, scheduler, running_batch):
         snapshot = []
         for req in scheduler.waiting_queue:
-            keys=self.prefix_catalog.keys(req.origin_input_ids,extra_key=req.extra_key,cache_salt=req.cache_salt)
-            match=self.prefix_catalog.match_restore(keys,req._compute_max_prefix_len(len(req.origin_input_ids))//16*16)
-            snapshot.append((req.rid, len(req.origin_input_ids),
+            match = self.match_request(req)
+            snapshot.append((req.rid, req.extra_key, req.cache_salt, len(req.origin_input_ids),
                 hashlib.sha256(json.dumps(list(req.origin_input_ids)).encode()).hexdigest(),
                 None if match is None else match[1]))
         self.tp_context.agree('restore-candidates', snapshot)
