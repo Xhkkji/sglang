@@ -46,6 +46,7 @@ class PendingWindow:
     completed: bool = False
     gpu_completed: bool = False
     backups: list = field(default_factory=list)
+    dependency: object = field(default_factory=object)
 
 
 class VllmMixPrefetch:
@@ -58,9 +59,9 @@ class VllmMixPrefetch:
         from .sparse_policy import SparseSelector
         self.predictor = SparseSelector(config)
         self.step = None
-        if not hasattr(manager,'prefetchers'):
-            manager.prefetchers = []
-        manager.prefetchers.append(self)
+        # One entry per outstanding window, never a second page directory.
+        if not hasattr(manager, "pending_windows"):
+            manager.pending_windows = {}
 
     def begin(self):
         if self.step is not None:
@@ -68,23 +69,32 @@ class VllmMixPrefetch:
         self.step = self.request.step
 
     def _wait_pending(self, layer, keys):
-        # Only the scheduler thread publishes completion. A second request
-        # joins the existing read rather than changing its destination epoch.
+        # Only actual Q demand joins another request's window. A GPU ticket
+        # does not require its unrelated host-only complement to be complete.
+        ledger = self.lease.ledgers[layer]
         for key in keys:
-            if self.lease.ledgers[layer].pages[key].pending is None:
+            page = ledger.pages[key]
+            ticket = page.pending
+            if ticket is None:
                 continue
-            found = False
-            for other in tuple(self.manager.prefetchers):
-                for window in tuple(other.windows.values()):
-                    if window.mixed is not None and any(l == layer and t.key == key
-                            for l,t in window.mixed.io_tickets + window.mixed.h2d_tickets):
-                        other._complete(window)
-                        found = True
-                        break
-                if found:
-                    break
-            if self.lease.ledgers[layer].pages[key].pending is not None:
+            entry = self.manager.pending_windows.get(ticket.dependency)
+            if entry is None:
                 raise RuntimeError('shared page has an untracked pending transfer')
+            other, window = entry
+            if (other.lease.ledgers[layer] is not ledger or ticket.key != key
+                    or ticket.ledger_identity is not ledger.identity
+                    or ticket.epoch != page.epoch or ticket is not ledger.tickets.get(ticket.number)
+                    or self.request.owner not in page.owners
+                    or window.mixed.dependency is not ticket.dependency
+                    or ticket.operation not in (Transfer.SSD_GPU, Transfer.SSD_CPU, Transfer.H2D)):
+                raise RuntimeError('stale shared prefetch dependency')
+            # The producer validates its own generation, step, slots and
+            # reservation before publishing. Unknown completion stays pinned.
+            gpu_only = ticket.operation is not Transfer.SSD_CPU
+            other._complete(window, gpu_only=gpu_only)
+            if page.pending is not None or not (page.gpu_ready if gpu_only else page.host_ready):
+                raise RuntimeError('shared prefetch did not publish the requested destination')
+            self.stats['selected_gpu_joins' if gpu_only else 'selected_cpu_joins'] += 1
 
     def _arm(self,start):
         if start >= self.request.layers or start in self.windows:
@@ -125,9 +135,10 @@ class VllmMixPrefetch:
                     reads.extend((layer,key) for key in predicted)
                 self.stats['rolling_h2d_candidates'] += len(predicted)
                 continue
-            all_keys = [self.keys[p] for p in (range(pages) if initial else plan.gpu_pages)]
-            self._wait_pending(layer,all_keys)
-            predicted = [self.keys[p] for p in plan.gpu_pages]
+            # A pending host-only read must not gain a GPU slot here: doing
+            # so would invalidate the producer's captured destination.
+            predicted = [self.keys[p] for p in plan.gpu_pages
+                         if ledger.pages[self.keys[p]].pending is None]
             skipped = False
             if predicted:
                 try:
@@ -137,19 +148,23 @@ class VllmMixPrefetch:
                     predicted = []
                     skipped = True
             reads.extend((layer,key) for key in predicted if not ledger.pages[key].gpu_ready)
-            for key in all_keys:
-                if ledger.pages[key].gpu_ready and not ledger.pages[key].host_ready:
-                    window.backups.append((layer,key))
-            for p in ((range(pages) if skipped else plan.cpu_pages) if initial else ()):
+            for p in range(pages):
                 key = self.keys[p]
                 page = ledger.pages[key]
-                if not page.host_ready and not page.gpu_ready:
+                if page.pending is None and page.gpu_ready and not page.host_ready:
+                    window.backups.append((layer,key))
+            for p in (range(pages) if skipped else plan.cpu_pages):
+                key = self.keys[p]
+                page = ledger.pages[key]
+                if page.pending is None and not page.host_ready and not page.gpu_ready:
                     if not page.ssd_ready:
                         raise RuntimeError('CPU supplement has no committed SSD source')
                     reads.append((layer,key))
                     host_only.append((layer,key))
         if reads:
-            window.mixed = self.mixed_transport.submit(reads,self.rid,speculative=True,host_only=host_only)
+            window.mixed = self.mixed_transport.submit(
+                reads, self.rid, speculative=True, host_only=host_only, dependency=window.dependency)
+            self.manager.pending_windows[window.dependency] = (self, window)
             self.stats['submitted_windows'] += 1
         self.stats['predicted_pages'] += len(plan.gpu_pages)*(plan.end-plan.start)
         self.stats['cpu_complement_pages'] += len(host_only)
@@ -162,9 +177,12 @@ class VllmMixPrefetch:
                 self.mixed_transport.wait_gpu(window.mixed)
             else:
                 self.mixed_transport.progress(window.mixed,wait=True)
-            window.backups.extend((layer,t.key) for layer,t in
-                                  window.mixed.io_tickets + window.mixed.gpu_io_tickets
-                                  if t.operation is Transfer.SSD_GPU)
+            if not window.gpu_completed:
+                # wait_gpu moves the GPU subset out of io_tickets. A full
+                # completion taken first instead leaves it in io_tickets.
+                tickets = window.mixed.gpu_io_tickets or window.mixed.io_tickets
+                window.backups.extend((layer, t.key) for layer, t in tickets
+                                      if t.operation is Transfer.SSD_GPU)
         # Build backing for GPU-only predictions too, once, before they can be
         # evicted. CPU supplement remains on CPU until actual demand/prediction.
         tickets = []
@@ -186,6 +204,8 @@ class VllmMixPrefetch:
         window.backups.clear()
         window.gpu_completed = True
         if not gpu_only:
+            if window.mixed is not None:
+                del self.manager.pending_windows[window.dependency]
             window.completed = True
             self.backed_layers.update(range(window.plan.start,window.plan.end))
 
@@ -224,4 +244,3 @@ class VllmMixPrefetch:
 
     def close(self):
         self.drain()
-        self.manager.prefetchers.remove(self)

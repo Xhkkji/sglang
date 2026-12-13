@@ -69,6 +69,8 @@ class Ticket:
     host_slot: int
     ledger_identity: object
     valid_tokens: int | None = None
+    # Scheduler-local identity of the owning speculative window, if any.
+    dependency: object | None = None
 
 
 @dataclass
@@ -225,12 +227,12 @@ class LayerResidency:
             self.pages[key].reservations.remove(reservation)
         del self.reservations[reservation]
 
-    def _ticket(self, key, operation, valid_tokens=None):
+    def _ticket(self, key, operation, valid_tokens=None, *, dependency=None):
         page = self.pages[key]
         self._touch(page)
         ticket = Ticket(
             self.clock, key, page.epoch, operation, page.gpu_slot, page.host_slot,
-            self.identity, valid_tokens,
+            self.identity, valid_tokens, dependency,
         )
         self.tickets[ticket.number] = ticket
         return ticket
@@ -248,7 +250,9 @@ class LayerResidency:
             return "ssd"
         return "missing"
 
-    def begin_transfer(self, key: PageKey, operation: Transfer, *, read_only_backup=False) -> Ticket:
+    def begin_transfer(
+        self, key: PageKey, operation: Transfer, *, read_only_backup=False, dependency=None
+    ) -> Ticket:
         self._check()
         operation = Transfer(operation)
         page = self.pages[key]
@@ -273,7 +277,7 @@ class LayerResidency:
             if operation == Transfer.SSD_CPU and page.dirty:
                 raise RuntimeError("cannot replace current backing with old SSD data")
             page.host_ready = False
-        ticket = self._ticket(key, operation)
+        ticket = self._ticket(key, operation, dependency=dependency)
         page.pending = ticket
         return ticket
 

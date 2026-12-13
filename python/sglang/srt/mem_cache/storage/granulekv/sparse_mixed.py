@@ -28,6 +28,7 @@ class MixedRestore:
     host_only: frozenset = frozenset()
     gpu_published: bool = False
     gpu_io_tickets: list = field(default_factory=list)
+    dependency: object | None = None
 
 
 class MixedSparseTransport:
@@ -64,14 +65,15 @@ class MixedSparseTransport:
             return
         tickets = []
         for layer, key in pages:
-            pair = (layer, self.lease.ledgers[layer].begin_transfer(key, Transfer.H2D))
+            pair = (layer, self.lease.ledgers[layer].begin_transfer(
+                key, Transfer.H2D, dependency=group.dependency))
             tickets.append(pair)
             group.h2d_tickets.append(pair)
         # Keep tickets before dispatch, even if the submission itself raises.
         group.completions.append(self.submit_h2d(tickets))
         self.stats['h2d_pages'] += len(tickets)
 
-    def submit(self, pages, rid, *, speculative=False, host_only=()):
+    def submit(self, pages, rid, *, speculative=False, host_only=(), dependency=None):
         self._check()
         pages = tuple(pages)
         host_only = frozenset(host_only)
@@ -88,7 +90,7 @@ class MixedSparseTransport:
             if source not in ('gpu', 'cpu', 'ssd_gpu', 'ssd_cpu'):
                 raise RuntimeError('mixed restore lacks completed backing')
             sources.append((layer, key, source))
-        group = MixedRestore(self.owner, self.request.step)
+        group = MixedRestore(self.owner, self.request.step, dependency=dependency)
         group.host_only = host_only
         self.active.append(group)
         try:
@@ -101,7 +103,8 @@ class MixedSparseTransport:
                     group.cpu_hits += 1
                 else:
                     operation = Transfer.SSD_GPU if source == 'ssd_gpu' else Transfer.SSD_CPU
-                    ticket = self.lease.ledgers[layer].begin_transfer(key, operation)
+                    ticket = self.lease.ledgers[layer].begin_transfer(
+                        key, operation, dependency=dependency)
                     group.io_tickets.append((layer, ticket))
                     reads.append(SparseRead(key.storage_key, layer,
                         gpu_page=ticket.gpu_slot if operation is Transfer.SSD_GPU else None,
