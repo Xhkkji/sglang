@@ -32,9 +32,14 @@ class FirstChunkDCADispatch(SparseDispatchBackend):
     def forward(self,q,k,v,layer,fb,save_kv_cache=True,**kwargs):
         if self.prepared is not None:
             limit=self.coordinator.dca_first_chunk_limit
-            if any(s.state.history_tokens+s.state.query_tokens>limit
-                   for s in self.coordinator.sessions.values()):
-                raise ValueError('cross-chunk DCA Sparse is not implemented')
+            # A new Extend can run while a live Decode session is between
+            # steps. Only the requests prepared for this forward have a Q span.
+            for backend, _ in self.prepared[1]:
+                state = backend.request
+                if state.query_tokens is None:
+                    raise RuntimeError('DCA Sparse forward has no active query')
+                if state.history_tokens + state.query_tokens > limit:
+                    raise ValueError('cross-chunk DCA Sparse is not implemented')
             width=layer.tp_q_head_num*layer.head_dim
             q = intra_query(q, width)
         return super().forward(q,k,v,layer,fb,save_kv_cache=save_kv_cache,**kwargs)

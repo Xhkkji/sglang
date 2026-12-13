@@ -33,6 +33,15 @@ if PROBE:
     if __name__ == '__mp_main__':
         from multigpu_prefix_probe import install
         install()
+STAGGER = os.environ.get("GRANULEKV_TP_STAGGER") == "1"
+if STAGGER:
+    if (not OVERLAP or os.environ.get("GRANULEKV_TP_GATE_DIAGNOSTICS") != "1"
+            or os.environ.get("GRANULEKV_TP_GATE_TOKENS") != "8192"):
+        raise ValueError("stagger requires the 8K overlap diagnostic profile")
+    if __name__ == "__mp_main__":
+        import multigpu_stagger
+        multigpu_stagger.install()
+
 if PERFORMANCE and os.environ.get('GRANULEKV_TP_GATE_DIAGNOSTICS') == '1':
     raise ValueError('performance and diagnostic profiles are mutually exclusive')
 if PERFORMANCE and __name__ == '__mp_main__':
@@ -161,6 +170,11 @@ def worker(run):
             if os.environ.get('GRANULEKV_TP_GATE_DIAGNOSTICS')=='1':
                 from multigpu_model_validation import lifecycle
                 case['lifecycle']=lifecycle(engine,control,ids,count)
+                if STAGGER:
+                    from multigpu_stagger import run as stagger
+                    case["stagger"] = stagger(
+                        engine, control, ids[:count], case["lifecycle"]["different_final_token"]
+                    )
                 if os.environ.get("GRANULEKV_TP_DEMAND_PROBE") == "1":
                     from multigpu_model_validation import demand_probe
                     first = case["samples"][0]["generated"][0]["output_ids"]

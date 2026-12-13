@@ -85,3 +85,31 @@ def test_first_chunk_bound_preserves_native_prefill_policy():
     before=copy.deepcopy(config)
     assert first_chunk_limit(config)==253952
     assert config==before
+
+
+def test_dca_checks_only_prepared_requests_during_staggered_extend(monkeypatch):
+    import torch
+    from sglang.srt.mem_cache.storage.granulekv.multigpu.dca import (
+        FirstChunkDCADispatch, SparseDispatchBackend,
+    )
+
+    idle = NS(history_tokens=100, query_tokens=None)
+    active = NS(history_tokens=48, query_tokens=16)
+    coordinator = NS(dca_first_chunk_limit=64, sessions={
+        "decoding": NS(state=idle), "incoming": NS(state=active),
+    })
+    dispatch = FirstChunkDCADispatch(None, coordinator)
+    fb = NS(rids=["incoming"])
+    dispatch.prepared = fb, [(NS(request=active), NS())]
+    monkeypatch.setattr(SparseDispatchBackend, "forward", lambda self, q, *a, **kw: q)
+    q = torch.arange(80).reshape(16, 5)
+    layer = NS(tp_q_head_num=1, head_dim=1)
+    assert torch.equal(dispatch.forward(q, None, None, layer, fb), q[:, :1])
+    # An inactive or out-of-bounds member of the actual batch must still fail.
+    fb.rids.append("decoding")
+    dispatch.prepared[1].append((NS(request=idle), NS()))
+    with pytest.raises(RuntimeError, match="no active query"):
+        dispatch.forward(q, None, None, layer, fb)
+    idle.query_tokens = 1
+    with pytest.raises(ValueError, match="cross-chunk"):
+        dispatch.forward(q, None, None, layer, fb)
