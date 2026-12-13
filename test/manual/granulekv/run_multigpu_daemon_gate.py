@@ -13,7 +13,7 @@ import uuid
 GPUS = ('GPU-0529adb3-1539-ef40-052c-5f4e3ed26832',
         'GPU-b5512704-0747-e21a-204b-11eee2cae440')
 SG = Path(__file__).resolve().parents[3]
-GKV = SG.parent/'GranuleKV-multigpu'
+GKV = SG.parent/'GranuleKV-io-opt'
 
 
 def child(rank, deployment):
@@ -96,6 +96,23 @@ def main():
         CUDA_MPS_PIPE_DIRECTORY=str(control/'mps-pipe'),CUDA_MPS_LOG_DIRECTORY=str(control/'mps-log'),
         SGLANG_GRANULEKV_ROOT=str(GKV),PYTHONDONTWRITEBYTECODE='1',
         PYTHONPATH=str(GKV/'gids_module')+':'+str(SG/'python'))
+    # Fail before opening the controller if a baseline checkout shadows this experiment.
+    check_paths = """
+import json, os, sys
+from pathlib import Path
+import sglang, granulekv
+from granulekv.io import granulekv_native
+g = Path(os.environ['SGLANG_GRANULEKV_ROOT'])
+native = sys.modules['granulekv_native.granulekv_native']
+paths = dict(engine=Path(sglang.__file__).resolve(), gkv=Path(granulekv.__file__).resolve(),
+             native=Path(native.__file__).resolve(), ipc=(g/'gids_module/build/libgranulekv_cuda_ipc.so').resolve())
+for key, path in paths.items():
+    expected = g.parent/'sglang-io-opt' if key=='engine' else g
+    if not path.is_file() or not path.is_relative_to(expected):
+        raise RuntimeError(f'wrong {key} checkout: {path}')
+Path(sys.argv[1]).write_text(json.dumps(paths, default=str, indent=2))
+"""
+    subprocess.run([sys.executable,'-c',check_paths,str(args.run/'paths.json')],env=env,check=True)
     model_gate=os.environ.get('GRANULEKV_TP_MODEL_GATE')=='1'
     if model_gate:
         runpy.run_path(str(SG/'scripts/dependencies/flashinfer-4401/runtime.py'))['configure'](env)
@@ -104,9 +121,9 @@ def main():
             SGLANG_GRANULEKV_CLOSED_RECEIPT=str(args.run/'runtime-closed.json'),
             CUDA_HOME=cuda,PATH=cuda+'/bin:'+env['PATH'],CXX='/usr/bin/g++-13',CC='/usr/bin/gcc-13',
             NVCC_CCBIN='/usr/bin/g++-13',
-            SGLANG_JIT_CACHE_DIR='/home/xhk/.cache/sglang/jit-multigpu',
-            TORCH_EXTENSIONS_DIR='/home/xhk/.cache/torch_extensions/sglang-multigpu',
-            FLASHINFER_WORKSPACE_BASE='/home/xhk/llm-inference/dependencies/flashinfer-multigpu-workspace',
+            SGLANG_JIT_CACHE_DIR='/home/xhk/.cache/sglang/jit-io-opt',
+            TORCH_EXTENSIONS_DIR='/home/xhk/.cache/torch_extensions/sglang-io-opt',
+            FLASHINFER_WORKSPACE_BASE='/home/xhk/llm-inference/dependencies/flashinfer-io-opt-workspace',
             OMP_NUM_THREADS='8',MKL_NUM_THREADS='8')
         # Before MPS/controller/DMA: prove range/protected-prefix identity and
         # exact per-rank model capacity, including recompute/private tails.
