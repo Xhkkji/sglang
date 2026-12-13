@@ -1,0 +1,111 @@
+"""Bounded BF16 14B TP2 populate/cold/SSD restore gate on GPU2/GPU3."""
+import json
+import os
+from pathlib import Path
+import runpy
+import sys
+import time
+
+SG=Path(__file__).resolve().parents[3]
+
+if os.environ.get('GRANULEKV_TP_GATE_DIAGNOSTICS')=='1':
+    from multigpu_model_validation import install
+    install()
+
+
+def worker(run):
+    from multigpu_dca_reference import run as reference
+    (run/'dca-reference.json').write_text(json.dumps(reference(),indent=2)+'\n')
+    import sglang as sgl
+    counts=[int(x) for x in os.environ.get('GRANULEKV_TP_GATE_TOKENS','1024,8192').split(',')]
+    output=int(os.environ.get('GRANULEKV_TP_GATE_OUTPUT','32'))
+    model='/data/xhk/models/Qwen2.5-14B-Instruct-1M'
+    from transformers import AutoTokenizer
+    tokenizer=AutoTokenizer.from_pretrained(model,local_files_only=True)
+    source=SG.parent/'experiments/strata_a40_20261128_071856/inputs.jsonl'
+    rows=[json.loads(line) for line in source.read_text().splitlines()]
+    # Same local long-context corpus, token IDs retokenized for model identity.
+    base=max((row['input_ids'] for row in rows),key=len)
+    text=tokenizer.decode(base,skip_special_tokens=True)
+    ids=tokenizer.encode(text,add_special_tokens=False)
+    if len(ids)<max(counts):
+        raise ValueError('existing real corpus too short; do not pad/repeat for the gate')
+    longest=max(counts)
+    results=dict(status='FAIL',model=model,dtype='bfloat16',tp_size=2,page_size=16,
+                 output_tokens=output,real_ssd=True,overlap=False,cases=[])
+    engine=None
+    try:
+        engine=sgl.Engine(model_path=model,dtype='bfloat16',tp_size=2,
+            context_length=max(16384,longest+output+32),max_total_tokens=max(65536,longest+512),
+            max_running_requests=2,page_size=16,mem_fraction_static=.8,random_seed=42,
+            attention_backend='dual_chunk_flash_attn',cache_io_backend='granulekv',
+            disable_cuda_graph=True,disable_overlap_schedule=True,enable_mixed_chunk=False,
+            chunked_prefill_size=1024,enable_hierarchical_cache=False,
+            hicache_size=(16*1024**3/1e9) if longest>65536 else 8,
+            hicache_mem_layout='layer_first',hicache_io_backend='kernel',
+            hicache_host_memory_mode='cache',hicache_write_policy='write_through',
+            dist_timeout=120)
+        sequence=0
+        def control(action):
+            nonlocal sequence
+            sequence+=1
+            path=run/f'{sequence:03d}-{action}.json'
+            deadline=time.monotonic()+120
+            while True:
+                try:
+                    engine.collective_rpc('granulekv_experiment',action=action,report_path=str(path))
+                    break
+                except AssertionError as exc:
+                    if 'idle engine' not in str(exc) or time.monotonic()>deadline: raise
+                    time.sleep(.05)
+            return json.loads(path.read_text())
+        for count in counts:
+            assert engine.flush_cache()
+            control('populate')
+            native=engine.generate(input_ids=ids[:count],sampling_params=dict(temperature=0,max_new_tokens=1,ignore_eos=True))
+            populated=control('status')
+            for r in populated['ranks']:
+                assert r['catalog']['pages']==count//16 and r['io']['cpu_write_bytes']>0
+                assert r['sparse_reserved_gpu_tokens']==0
+            cold=control('cold')
+            for r in cold['ranks']:
+                assert r['gpu_free']==r['gpu_size'] and r['host_free']==r['host_size']
+            verified=control('verify')
+            assert all(r['verified_pages']==count//16 for r in verified['ranks'])
+            case=dict(tokens=count,populated=populated,cold=cold,verified=verified,samples=[])
+            results['cases'].append(case)
+            for batch in (1,2):
+                control('cold')
+                before=control('status')
+                started=time.monotonic()
+                generated=engine.generate(input_ids=[ids[:count]]*batch,
+                    sampling_params=dict(temperature=0,max_new_tokens=output,ignore_eos=True))
+                elapsed=time.monotonic()-started
+                after=control('status')
+                assert len(generated)==batch
+                for sample in generated:
+                    assert sample['meta_info']['completion_tokens']==output
+                if batch==2:
+                    assert generated[0]['output_ids']==generated[1]['output_ids']
+                for r0,r1 in zip(before['ranks'],after['ranks']):
+                    assert r1['io']['gpu_read_bytes']+r1['io']['cpu_read_bytes']>r0['io']['gpu_read_bytes']+r0['io']['cpu_read_bytes']
+                    assert r1['stats'].get('released',0)-r0['stats'].get('released',0)==batch
+                case['samples'].append(dict(batch=batch,elapsed=elapsed,generated=generated,
+                    before=before,after=after,native_prefill_first_token=native.get('output_ids')))
+                (run/'partial.json').write_text(json.dumps(results,indent=2)+'\n')
+            if os.environ.get('GRANULEKV_TP_GATE_DIAGNOSTICS')=='1':
+                from multigpu_model_validation import lifecycle
+                case['lifecycle']=lifecycle(engine,control,ids,count)
+                (run/'partial.json').write_text(json.dumps(results,indent=2)+'\n')
+        results['status']='PASS'
+    finally:
+        if engine is not None: engine.shutdown()
+        (run/'model-result.json').write_text(json.dumps(results,indent=2)+'\n')
+
+
+if __name__=='__main__':
+    if len(sys.argv)>1 and sys.argv[1]=='--worker':
+        worker(Path(sys.argv[2]))
+    else:
+        os.environ['GRANULEKV_TP_MODEL_GATE']='1'
+        runpy.run_path(str(Path(__file__).with_name('run_multigpu_daemon_gate.py')),run_name='__main__')

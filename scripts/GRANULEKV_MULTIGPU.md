@@ -12,8 +12,9 @@ rank0 批准区间 `[15032389632,30064775168)`，rank1 `[30064775168,45097160704
 部署、GPU UUID、rank 身份、区域范围在 IPC 分配前校验；CPU 是唯一写回源。
 
 BF16 改动只涉及原始字节散列与 compact Attention 的 dtype 支持。FP16 散列不变。
-FP16 原 FP32 oracle 门槛 atol=rtol=0.002 保留。BF16 新门槛为独立原生 FA2 对照
-逐位相等（显式逻辑位置 mask、非分页输入）。24 组 B1/B2/B4 的结果全相等；相对
+FP16 原 FP32 oracle 门槛 atol=rtol=0.002 保留。BF16 最初使用独立原生 FA2 对照
+逐位相等（显式逻辑位置 mask、非分页输入），但该参考的自动分段与生产不一致，
+已由下文的同固定分段 ragged 参考取代。最初24组 B1/B2/B4的结果全相等；相对
 FP32 的旧门槛仍单独记录：4 组各有 1 个数值超限，原生 FA2 存在完全相同偏差，
 不能称 BF16 通过了旧 FP16/FP32 门槛。模型级质量仍需下一阶段验证。
 
@@ -26,3 +27,131 @@ BF16原始字节完全一致。rank/owner关闭凭据齐全、MPS已停、libnvm
 本机证据：`experiments/gkv_tp2_daemon_20261213`、
 `experiments/gkv_bf16_native_contract_20261213`。
 当前仅完成独立IO/IPC/Attention阶段；TP2模型、跨rank选块及生命周期仍待实现验收。
+
+## 阶段 3：资源解耦与原生 DCA 第一 chunk
+
+独立 HostResources 已提交 f6535a3890：CPU KV 的物理分配、DMA 注册继续由
+GranuleKV daemon 持有；SGLang 借用原生 HostKVCache 页分配与传输组件，不开启
+HiCache Controller 或 radix 树。TP2 使用 GranuleKVChunkCache，只增加 Sparse
+reset/progress/close 生命周期，原生 ChunkCache 的 Prefill 行管理保持不变。
+原单卡仍按原 HiCache 路线；两个原始工作区与原始分支没有切换或合并。
+
+DCA 保留原权重、RoPE、五种 Q 视图和原生 Prefill。Sparse restore/decode 只在
+input+output<=253952 的第一 chunk 使用 intra Q，K 位置及长度缩放保持原语义。
+注意 SGLang 会另外加载模型的 sparse_attention_config.json，超过32768 token
+的原生 Prefill 会启用模型自带 sparse 策略；没有删除或关闭该配置。
+
+2026-12-13 短模型门禁通过：Qwen2.5-14B-Instruct-1M，BF16、TP2、page16、
+eager、同步 scheduler、Prefill chunk1024，GPU2/GPU3。1K/8K 各 B1/B2、输出32；
+每组先完整原生 Prefill 写入各rank SSD区间，再排空、清空GPU/CPU驻留，独立
+SSD回读逐层散列一致后恢复Mix。每rank GPU Sparse池4096页（65536 tokens），
+短测Host预算8十进制GB。B2两请求输出完全一致，1K/8K首token与原生Prefill一致。
+同前缀同token尾页两个rank各成功去重；完整前缀写入每rank分别96MiB/768MiB。
+全部rank/owner正常关闭回执齐全，私有MPS已停止，libnvm refcnt=0。
+
+证据：experiments/gkv_tp2_model_standalone6_20261213。
+1K B1包含首次FlashInfer JIT，不能用于性能比较；本轮不是性能基准。
+独立native DCA Attention数值门禁4例，atol=rtol=0.002；旧单卡FP16 compact
+Attention24例维持原FP32门槛。CPU最终全量432项通过。
+不同尾token、取消与实际模型BF16逐层数值诊断，以及128K门禁仍在继续，不声称完成。
+
+预检在MPS/controller/DMA前验证模型、保护区间、两rank独占范围及完整前缀+尾页
+容量。恢复过程仍由引擎维护共享引用、逻辑位置、页代次及在途完成；异步IO协议
+和GranuleKV resident CQ未改。未启用跨chunk、跨主机、PD、TP2 overlap或CUDA Graph。
+
+重新只读获取upstream main 6bc65fea5a：DCA此前已由c0b790cf7f（#32114）移除，
+未发现能直接替代本次保留DCA语义的HiCache修复；未升级或合并上游。
+
+## 历史验收停点：真实模型 BF16 数值口径（下文记录修正与重新验收）
+
+短请求功能/IO通过不等于数值验收完成。进一步对真实14B模型第一层的16-token
+Extend做独立非分页BF16 FA2逐位对照，两个rank均失败。每rank输出40960元素：
+rank0有11724个不逐位一致，最大差0.0078125；rank1有11885个，最大差0.015625。
+未放宽阈值，也未把不同内核的BF16结果重命名为通过。
+
+已保存真实Q/K/V、逻辑位置与输出，在GPU0离线重算（无SSD/IPC/TP参与）：
+- 独立重新创建的分页FA2与线上结果逐位相同，两个rank差异均为0。
+- 非分页FA2的causal与显式逻辑mask两种参考都复现同一差异。
+- 原生DCA第一chunk与线上最大差0.00390625；按atol=rtol=0.002，
+  rank0仍有1个、rank1有3个元素超限。
+- 以FP32 Attention为参考，线上及原生DCA分别都出现rank0 1个/rank1 5个
+  超限；非分页FA2则为7个/22个。不能仅凭非分页参考不等就判SSD读错，
+  也不能仅凭贪心输出相同就宣称完整正确性验收通过。
+
+证据指向BF16 Attention内核数值差异，而非本次SSD内容或rank地址错配；仍需明确
+跨内核BF16验收口径，或者决定是否改变该路线的Attention计算。遵循skill的
+“保持现有数值标准，不为通过而放宽”，没有跳过失败门禁继续128K或推送模型运行代码。
+不同末token、取消和拒绝路径的扩展硬件脚本已准备，但本轮在数值检查处停止，
+不计为通过。128K、跨chunk与更长上下文未执行。
+
+证据：experiments/gkv_tp2_model_numeric_20261213/numeric-analysis.json；
+诊断入口test/manual/granulekv/analyze_multigpu_numeric.py。所有本轮模型进程已结束，
+最终两个rank及owner均有正常DMA关闭回执，私有MPS已停止，49盘保持BaM，其他盘未动。
+一次早期启动失败发生在rank1设备索引检查：外层测试进程过早退出导致owner未给出
+正常回执。该次未提交任何IO，已核实全部请求槽request_id/generation=0、控制槽仍在
+GPU分配握手、无Host分配、owner已退出、驱动引用为0，之后才停止该次私有MPS。
+对应standalone3/cleanup.json保留异常回收依据，不伪造正常DMA关闭回执。
+测试runner现会保持父进程存活，等待owner关闭后才处理失败；后续失败均正常回收。
+
+已推送的只有通过独立验收的Host资源解耦提交f6535a3890；当前TP2模型/DCA运行
+集成、扩展门禁和本节记录保留在本地，未合并或推回原单卡分支。
+
+## BF16 验证修正（2026-12-13）
+
+本轮保持生产 CompactAttention 固定256 pages（page16即4096 tokens），不改SSD
+IO或BF16存储，不改FP16原atol=rtol=.002门槛。修正仅在manual门禁：独立整理
+连续逻辑KV、显式原始token位置mask、ragged FA2固定4096 tokens，与生产逐位对照。
+原single参考会自动按256-token分段；两rank真实首层快照只改变分段即可逐位复现
+线上结果和旧参考结果。故不同分段之间的逐位断言不是有效的适配正确性门槛。
+
+独立FP64数学检查不只考虑最终BF16输出量化，还考虑融合FA2中P权重、分段O及
+最终O的BF16舍入。令u=eps(BF16)/2，A=sum(p*abs(V))；使用明确的保守舍入边界
+(4u+3u²+u³)/(1-u)*A，加上原.002绝对/.002相对的FP32计算预算。
+这不是把旧FP16门槛冒称为通过：旧FP64超限、最近BF16的不可避免超限、原生DCA
+同输入误差以及逐元素相对原生的超限均继续记录，不根据实测误差自动调阈值。
+边界用于补充数学检查；独立同分段逐位一致仍是强制条件，不能仅凭宽边界放行。
+该边界针对有限正常BF16值和当前FA2实现，不代表全模型质量或所有硬件误差保证。
+
+首次扩展检查发现末层不仅有最终量化误差，故保留两次未通过尝试的记录，未推送：
+experiments/gkv_tp2_model_numeric_fixed_20261213、gkv_tp2_model_native_numeric_20261213。
+末层原生DCA同样有旧门槛超限；所有相关失败均已正常DMA关闭、停止私有MPS。
+离线已保存首/末层快照全部满足同分段逐位检查和上述舍入边界，注入错误输出被拒绝。
+证据：experiments/gkv_bf16_split_diagnosis_20261213/extended-results.json。
+CPU434项通过；FP16/BF16各24组B1/B2/B4单层回归通过（FP16原标准不变）。
+真实模型前/中/末层、恢复/首个Decode、不同尾token和取消门禁正在继续。
+
+
+独立数值工具已提交并推送2858fb4ab1，仅manual工具/CPU测试，不包含运行集成。
+继续生命周期门禁发现：原SSD目录匹配比较了native可复用limit之外的当前尾页，
+导致仅最后token不同的请求无法复用已确认历史。现仅比较limit以内完整页，
+保留全前缀链式key、namespace隔离；当前页仍重算，写回去重仍逐token及逐字节
+核验。原生radix规则未改。旧20组“与旧实现完全一致”的镜像测试替换为5组
+显式limit场景，并新增3组错前缀/命名空间/短输入边界测试；最终CPU422项通过。
+此修正目前只在独立多卡工作区，原单卡分支未合入。
+
+
+## 阶段3短模型与生命周期完成
+
+experiments/gkv_tp2_model_lifecycle_fixed_20261213：1K/8K、BF16 TP2 page16，
+B1/B2各输出32。每rank共72次真实首/中/末层（0/24/47）恢复与首Decode检查，
+独立同分段参考逐位相等、FP64舍入边界无超限。B1/B2首token均与对应native
+Prefill一致；不同末token请求未尾页去重；流式取消在3个输出token后生效；
+超过1024-token的恢复尾段通过原生Engine ValueError拒绝，未新增IO/资源租约。
+两rank正常DMA关闭回执、owner关闭回执齐全，私有MPS停止、libnvm引用0。
+CPU最终422项通过，FP16原24组数值标准保持；此前失败现场完整保留。
+
+已完成的范围：独立Host资源、TP2模型/DCA第一chunk、跨rank选块并集与容量
+协调、真实冷SSD恢复、共享历史/私有尾页、取消/拒绝/正常释放。
+待验：128K模型与更长运行；跨chunk、跨主机、PD、TP2 Graph/overlap均未启用。
+不把这轮逐层诊断用时当成性能成绩，不宣称完整模型质量与1M上下文已验收。
+
+本机复现（每次使用新的绝对run目录，脚本检查GPU2/3空闲和批准区间）：
+
+```bash
+GRANULEKV_TP_GATE_DIAGNOSTICS=1 /home/xhk/miniconda3/envs/sglang-strata-a40/bin/python \
+  test/manual/granulekv/run_multigpu_model_gate.py --run /绝对路径/新的验收目录
+```
+
+128K仍沿用同一脚本，加GRANULEKV_TP_GATE_TOKENS=131072，不修改策略；
+输出默认32，native Prefill允许完整上下文驻留，正式Sparse GPU池每rank65536
+slots（6GiB），Host每rank16GiB，SSD每rank14GiB，只在已批准scratch内写入。

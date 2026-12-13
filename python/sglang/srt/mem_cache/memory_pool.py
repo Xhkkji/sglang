@@ -2156,8 +2156,8 @@ class MHATokenToKVPool(KVCache):
                         get_context().is_config_namespace_published("memory")
                         and get_memory().cache_io_backend == "granulekv"
                     ):
-                        from sglang.srt.mem_cache.storage.granulekv.daemon_connector import DaemonConnector
-                        self.granulekv_daemon = DaemonConnector(
+                        from sglang.srt.mem_cache.storage.granulekv.daemon_connector import create_connector
+                        self.granulekv_daemon = create_connector(
                             [k_shape]*self.layer_num + [v_shape]*self.layer_num,
                             self.store_dtype, self.device)
                         self.k_buffer = self.granulekv_daemon.gpu_tensors[:self.layer_num]

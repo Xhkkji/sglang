@@ -182,3 +182,15 @@ class DaemonConnector:
         self.log.close()
         self.closed = True
         self.claim.close()
+
+
+def create_connector(shapes, dtype, device):
+    deployment = os.environ.get('SGLANG_GRANULEKV_TP_DEPLOYMENT')
+    if not deployment:
+        return DaemonConnector(shapes,dtype,device)
+    from sglang.srt.distributed import get_tp_group
+    from .multigpu.connector import MultiGPUConnector
+    group=get_tp_group()
+    if group.world_size != 2:
+        raise ValueError('multi-GPU deployment requires native TP2')
+    return MultiGPUConnector(shapes,dtype,device,deployment=deployment,rank=group.rank_in_group)

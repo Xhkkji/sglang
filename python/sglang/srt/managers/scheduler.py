@@ -4952,6 +4952,10 @@ class Scheduler(
         sparse = getattr(self.tree_cache, "granulekv_sparse", None)
         if sparse is None or sparse.prefix_catalog is None:
             raise RuntimeError("experiment control requires GranuleKV Mix")
+        tp_context = getattr(sparse, "tp_context", None)
+        if tp_context is not None and not tp_context.in_control:
+            from sglang.srt.mem_cache.storage.granulekv.multigpu.control import run
+            return run(self, action, report_path)
         if not self.is_fully_idle() or sparse.sessions or sparse.resources.active:
             raise RuntimeError("experiment boundary requires an idle engine")
         sparse.runtime.drain()
@@ -4991,7 +4995,7 @@ class Scheduler(
                           catalog=sparse.prefix_catalog.report(),
                           gpu_free=self.token_to_kv_pool_allocator.available_size(),
                           gpu_size=sparse.pool.size,
-                          host_free=self.tree_cache.host_pool_group.available_size(),
+                          host_free=sparse.host.available_size(),
                           host_size=sparse.host.size,
                           sparse_reserved_gpu_tokens=sparse.reserved_gpu_tokens(),
                           stats=dict(sparse.stats), io=dict(sparse.runtime.stats),

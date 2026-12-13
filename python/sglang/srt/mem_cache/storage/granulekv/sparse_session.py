@@ -41,7 +41,8 @@ class SparseSession:
             raise ValueError('Sparse session and resource lease use different SSD stores')
         admission = resources.manager.admission
         summary_bytes = pool.layer_num * 2 * pool.head_num * pool.head_dim * pool.k_buffer[0].element_size()
-        query_bytes = (pool.layer_num * admission.max_query_tokens * admission.query_heads
+        local_heads = getattr(admission, "local_query_heads", admission.query_heads)
+        query_bytes = (pool.layer_num * admission.max_query_tokens * local_heads
                        * pool.head_dim * pool.k_buffer[0].element_size()
                        if prefetch_factory is not None else 0)
         if (admission.summary_bytes_per_page < summary_bytes
@@ -75,7 +76,7 @@ class SparseSession:
         self.records = deque(maxlen=256)
         self.counters = Counter()
         self.previous_queries = (torch.empty(
-            (pool.layer_num, admission.max_query_tokens, admission.query_heads, pool.head_dim),
+            (pool.layer_num, admission.max_query_tokens, local_heads, pool.head_dim),
             dtype=pool.k_buffer[0].dtype, device=pool.k_buffer[0].device)
             if prefetch_factory is not None else None)
         self.prefetch = (prefetch_factory(self.state, resources.gpu, runtime, resources.keys,

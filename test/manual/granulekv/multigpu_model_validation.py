@@ -1,0 +1,103 @@
+"""Bounded diagnostics only; never enabled by the product factory."""
+def install():
+    import torch
+    from multigpu_numeric_reference import logical_reference, high_precision_metrics, native_reference
+    from sglang.srt.mem_cache.storage.granulekv.sparse_session import SparseSession
+
+    original = SparseSession.finish_layer
+    def checked(self, prepared, output):
+        result = original(self, prepared, output)
+        # First/middle/last layers at restore and first Decode only.
+        # This is a correctness run, never a performance benchmark.
+        if prepared.layer not in (0, self.state.layers//2, self.state.layers-1) or self.state.step not in (1, 2):
+            return result
+        view = result.view
+        k, v = self.pool.get_kv_buffer(prepared.layer)
+        indices = [p*16+i for p in view.physical_pages for i in range(16)]
+        count = (len(view.physical_pages)-1)*16+view.last_page_len
+        selection = prepared.selection
+        positions = torch.tensor([p*16+i for p in selection.attention for i in range(16)][:count], device=k.device)
+        qpositions = torch.arange(selection.history_tokens,
+            selection.history_tokens+selection.query_tokens,device=k.device)
+        logical_k, logical_v = k[indices[:count]], v[indices[:count]]
+        expected = logical_reference(prepared.query, logical_k, logical_v,
+                                     positions, qpositions, prepared.scale)
+        if not torch.equal(result.output, expected):
+            import os
+            from pathlib import Path
+            rank=self.resources.manager.tp_context.rank
+            torch.save(dict(query=prepared.query.detach().cpu(),
+                k=k[indices[:count]].cpu(),v=v[indices[:count]].cpu(),
+                actual=result.output.detach().cpu(),expected=expected.cpu(),
+                positions=positions.cpu(),qpositions=qpositions.cpu(),scale=prepared.scale,
+                step=self.state.step,layer=prepared.layer),
+                Path(os.environ['GRANULEKV_TP_GATE_RUN'])/f'numeric-rank-{rank}.pt')
+        torch.testing.assert_close(result.output,expected,atol=0,rtol=0)
+        native = native_reference(prepared.query, logical_k, logical_v, prepared.scale)
+        try:
+            metrics = high_precision_metrics(result.output, prepared.query, logical_k, logical_v,
+                                             positions, qpositions, prepared.scale, native_output=native)
+        except AssertionError:
+            import os
+            from pathlib import Path
+            rank = self.resources.manager.tp_context.rank
+            torch.save(dict(query=prepared.query.cpu(), k=logical_k.cpu(), v=logical_v.cpu(),
+                actual=result.output.cpu(), native=native.cpu(), positions=positions.cpu(),
+                qpositions=qpositions.cpu(), scale=prepared.scale, step=self.state.step, layer=prepared.layer),
+                Path(os.environ['GRANULEKV_TP_GATE_RUN']) / f'fp64-failure-rank-{rank}.pt')
+            raise
+        import json, os
+        from pathlib import Path
+        rank = self.resources.manager.tp_context.rank
+        with (Path(os.environ['GRANULEKV_TP_GATE_RUN']) / f'numeric-metrics-rank-{rank}.jsonl').open('a') as report:
+            report.write(json.dumps(dict(layer=prepared.layer, step=self.state.step,
+                query_tokens=len(prepared.query), kv_tokens=count,
+                criterion='logical_ragged_same_partition_bit_identity_and_fp64_bf16_roundoff_bound',
+                **metrics)) + '\n')
+        self.counters['oracle_native_bf16_layers'] += 1
+        return result
+    SparseSession.finish_layer = checked
+
+
+def lifecycle(engine, control, ids, count):
+    control('cold')
+    before = control('status')
+    prompt = ids[:count]
+    different = prompt[:-1] + [(prompt[-1]+1)%151000]
+    generated = engine.generate(input_ids=[prompt,different],
+        sampling_params=dict(temperature=0,max_new_tokens=32,ignore_eos=True))
+    after = control('status')
+    for a,b in zip(before['ranks'],after['ranks']):
+        assert b['stats']['released']-a['stats']['released']==2
+        assert b['tail_writeback'].get('deduplicated_pages',0)==a['tail_writeback'].get('deduplicated_pages',0)
+        assert b['stats'].get('oracle_native_bf16_layers',0)>a['stats'].get('oracle_native_bf16_layers',0)
+    # Use SGLang's original streaming request cancellation. No process signals.
+    control('cold')
+    cancelled=[]
+    stream=engine.generate(input_ids=prompt,rid='tp2-cancel-check',stream=True,
+        sampling_params=dict(temperature=0,max_new_tokens=128,ignore_eos=True))
+    for item in stream:
+        cancelled.append(item)
+        if len(cancelled)==1:
+            engine.tokenizer_manager.abort_request('tp2-cancel-check')
+    cancel_status=control('status')
+    assert cancelled and cancelled[-1]['meta_info']['completion_tokens']<128
+    cold=control('cold')
+    assert all(r['gpu_free']==r['gpu_size'] and r['host_free']==r['host_size'] for r in cold['ranks'])
+    # A missing long suffix must reject before any lease/SSD submission.
+    before=control('status')
+    try:
+        engine.generate(input_ids=prompt+[41]*1056,
+            sampling_params=dict(temperature=0,max_new_tokens=1,ignore_eos=True))
+    except ValueError as error:
+        # SGLang exposes status400 through Engine.generate as ValueError.
+        assert '1024-token Extend' in str(error)
+        rejected = dict(type='abort', message=str(error))
+    else:
+        raise AssertionError('oversized restore suffix was accepted')
+    after_reject=control('status')
+    for a,b in zip(before['ranks'],after_reject['ranks']):
+        assert a['io']==b['io'] and a['gpu_free']==b['gpu_free'] and a['host_free']==b['host_free']
+    return dict(status='PASS',different_final_token=generated,before=before,
+                after_different=after,cancelled=cancelled[-1],cancel_status=cancel_status,
+                released=cold,rejected=rejected,after_reject=after_reject)

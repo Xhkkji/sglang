@@ -209,7 +209,12 @@ def create_tree_cache(ctx: TreeCacheBuildContext) -> BasePrefixCache:
             raise ValueError(
                 "GranuleKV selects UnifiedRadixCache; omit radix-cache-backend"
             )
-        cache = _create_unified_radix_cache(ctx, ctx.server_args, ctx.params)
+        import os
+        if os.environ.get("SGLANG_GRANULEKV_TP_DEPLOYMENT"):
+            from sglang.srt.mem_cache.storage.granulekv.factory import create_standalone
+            cache = create_standalone(ctx)
+        else:
+            cache = _create_unified_radix_cache(ctx, ctx.server_args, ctx.params)
         source = "granulekv"
     elif name:
         factory = get_radix_cache_factory(name)

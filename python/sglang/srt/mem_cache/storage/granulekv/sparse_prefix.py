@@ -98,12 +98,16 @@ class SparsePrefixCatalog:
         Caller supplies the native request prefix limit rounded to page16.
         This only inspects the catalog: no new radix semantics or SSD pin.
         """
-        candidates = [r for r in self.records.values()
-                      if r.keys[:min(len(r.keys),len(keys))] == keys[:min(len(r.keys),len(keys))]]
-        if not candidates or not keys:
-            return None
-        record = max(candidates, key=lambda r: min(r.tokens, limit))
-        return record, min(record.tokens, limit)
+        # The native cacheable limit excludes the current query suffix. A
+        # changed token outside that limit must neither invalidate verified
+        # history nor be reused as a committed tail. All compared keys remain
+        # full-prefix chained, including model/cache isolation namespaces.
+        candidates = []
+        for record in self.records.values():
+            pages = min(len(record.keys), len(keys), max(0, limit//16))
+            if pages and record.keys[:pages] == keys[:pages]:
+                candidates.append((record, pages*16))
+        return max(candidates, key=lambda item: item[1], default=None)
 
     def verify(self):
         """Explicit diagnostic: real SSD readback after all KV caches are clear."""

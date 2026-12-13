@@ -4,6 +4,26 @@ from sglang.srt.environ import envs
 from sglang.srt.runtime_context import get_disagg, get_memory
 
 
+def create_standalone(ctx):
+    """TP2 uses native ChunkCache, not the HiCache tree or controller."""
+    from .multigpu.preflight import validate_model
+    from .multigpu.cache import GranuleKVChunkCache
+    from .host_resources import standalone_host_resources
+    from .sparse_factory import attach_to_hicache
+
+    validate_model(ctx.server_args, ctx.model_config)
+    if (ctx.enable_hierarchical_cache or not ctx.disable_radix_cache
+            or ctx.effective_chunked_prefill_size is None
+            or ctx.is_hybrid_swa or ctx.is_hybrid_ssm or ctx.is_dsa):
+        raise ValueError('standalone TP2 requires native non-hybrid ChunkCache without HiCache')
+    cache = GranuleKVChunkCache(ctx.params)
+    resources = standalone_host_resources(ctx.tp_worker.model_runner.token_to_kv_pool,
+                                          ctx.server_args)
+    attach_to_hicache(cache, ctx.tp_worker.model_runner, ctx.server_args,
+                     host_resources=resources)
+    return cache
+
+
 def attach(ctx, cache):
     args = ctx.server_args
     memory = get_memory()

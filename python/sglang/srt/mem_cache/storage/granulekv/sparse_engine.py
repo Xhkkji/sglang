@@ -63,6 +63,7 @@ class SparseEngineCoordinator:
             return True
 
     def _admit(self, req):
+        self.validate_length(req)
         if self.overlap_enabled and self.experiment_phase == 'legacy':
             raise RequestExceedsSparseCapacity(
                 'overlap Mix requires populate/restore; legacy live Prefill handoff remains synchronous')
@@ -105,6 +106,11 @@ class SparseEngineCoordinator:
         self.backends[req.rid] = GranuleKVSparseBackend(session, session.state, session.plan_layer)
         self.stats['admitted'] += 1
         return True
+
+    def validate_length(self, req):
+        limit = getattr(self, 'dca_first_chunk_limit', None)
+        if limit is not None and len(req.origin_input_ids) + req.sampling_params.max_new_tokens > limit:
+            raise RequestExceedsSparseCapacity('input plus output exceeds the first DCA chunk')
 
     def handoff(self, req):
         if self.experiment_phase == 'populate' or getattr(req, 'granulekv_sparse_owner', None) is self:
@@ -156,7 +162,8 @@ class SparseEngineCoordinator:
             gpu_pages = min(self.pool.size//16, max(2135, working*self.shared_request_capacity))
         elif not working*self.shared_request_capacity <= gpu_pages <= self.pool.size//16:
             raise ValueError('explicit shared GPU budget cannot fit capacity/working set')
-        self.resources = SharedSparseResourceManager(self.resources, self.prefix_catalog, gpu_pages=gpu_pages)
+        resource_type = getattr(self, "shared_resource_type", SharedSparseResourceManager)
+        self.resources = resource_type(self.resources, self.prefix_catalog, gpu_pages=gpu_pages)
 
     def prepare_restore_batch(self, scheduler, running_batch):
         """Sparse-only admission before native Prefill, without fabricated KV rows."""
@@ -177,6 +184,11 @@ class SparseEngineCoordinator:
         for req in list(scheduler.waiting_queue)[:available]:
             if req.to_finish is not None:
                 reject(req,str(req.to_finish))
+                continue
+            try:
+                self.validate_length(req)
+            except RequestExceedsSparseCapacity as error:
+                reject(req, str(error))
                 continue
             if (req.return_logprob or req.input_embeds is not None or req.positional_embed_overrides is not None
                     or req.multimodal_inputs is not None or req.beam_group is not None):

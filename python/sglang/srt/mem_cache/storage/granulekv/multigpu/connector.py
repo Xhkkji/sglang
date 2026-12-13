@@ -34,7 +34,11 @@ class MultiGPUConnector(DaemonConnector):
         lease = leases[rank]
         self.identity = identity(data, lease)
         self.device, self.dtype = torch.device(device), dtype
-        if (self.device.index or 0) != lease.device_index:
+        # Native SGLang pools may pass the unindexed string "cuda" after
+        # setting the current TP device. It does not mean local device zero.
+        if self.device.index is None:
+            self.device = torch.device('cuda', torch.cuda.current_device())
+        if self.device.index != lease.device_index:
             raise ValueError('rank/device mismatch')
         self.config = dict(load_config(), ssd_offset=lease.offset, ssd_bytes=lease.length)
         verify_bound_device(self.config)

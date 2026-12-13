@@ -96,6 +96,49 @@ def main():
         CUDA_MPS_PIPE_DIRECTORY=str(control/'mps-pipe'),CUDA_MPS_LOG_DIRECTORY=str(control/'mps-log'),
         SGLANG_GRANULEKV_ROOT=str(GKV),PYTHONDONTWRITEBYTECODE='1',
         PYTHONPATH=str(GKV/'gids_module')+':'+str(SG/'python'))
+    model_gate=os.environ.get('GRANULEKV_TP_MODEL_GATE')=='1'
+    if model_gate:
+        runpy.run_path(str(SG/'scripts/dependencies/flashinfer-4401/runtime.py'))['configure'](env)
+        cuda='/home/xhk/miniconda3/envs/sglang-strata-a40/lib/python3.11/site-packages/nvidia/cu13'
+        env.update(SGLANG_GRANULEKV_TP_DEPLOYMENT=str(deployment),SGLANG_GRANULEKV_POLICY='mix',
+            SGLANG_GRANULEKV_CLOSED_RECEIPT=str(args.run/'runtime-closed.json'),
+            CUDA_HOME=cuda,PATH=cuda+'/bin:'+env['PATH'],CXX='/usr/bin/g++-13',CC='/usr/bin/gcc-13',
+            NVCC_CCBIN='/usr/bin/g++-13',
+            SGLANG_JIT_CACHE_DIR='/home/xhk/.cache/sglang/jit-multigpu',
+            TORCH_EXTENSIONS_DIR='/home/xhk/.cache/torch_extensions/sglang-multigpu',
+            FLASHINFER_WORKSPACE_BASE='/home/xhk/llm-inference/dependencies/flashinfer-multigpu-workspace',
+            OMP_NUM_THREADS='8',MKL_NUM_THREADS='8')
+        # Before MPS/controller/DMA: prove range/protected-prefix identity and
+        # exact per-rank model capacity, including recompute/private tails.
+        check = '''
+import json, os
+from types import SimpleNamespace as NS
+from pathlib import Path
+from sglang.srt.mem_cache.storage.granulekv.multigpu.deployment import read_deployment
+from sglang.srt.mem_cache.storage.granulekv.multigpu.preflight import capacity, validate_model
+from transformers import AutoConfig
+_, leases = read_deployment(os.environ['SGLANG_GRANULEKV_TP_DEPLOYMENT'])
+hf=AutoConfig.from_pretrained('/data/xhk/models/Qwen2.5-14B-Instruct-1M',local_files_only=True)
+from sglang.srt.utils.hf_transformers import get_sparse_attention_config
+native_sparse=get_sparse_attention_config('/data/xhk/models/Qwen2.5-14B-Instruct-1M')
+if native_sparse:
+    hf.dual_chunk_attention_config['sparse_attention_config']=native_sparse
+    hf.dual_chunk_attention_config.setdefault('sparse_attention_enabled',True)
+counts=[int(x) for x in os.environ.get('GRANULEKV_TP_GATE_TOKENS','1024,8192').split(',')]
+output=int(os.environ.get('GRANULEKV_TP_GATE_OUTPUT','32'))
+longest=max(counts)
+args=NS(tp_size=2,pp_size=1,page_size=16,disable_cuda_graph=True,
+    disable_overlap_schedule=True,enable_hierarchical_cache=False,enable_mixed_chunk=False,
+    speculative_algorithm=None,attention_backend='dual_chunk_flash_attn',
+    hicache_size=16*1024**3/1e9 if longest>65536 else 8,chunked_prefill_size=1024)
+validate_model(args,NS(hf_config=hf,dtype='bfloat16',context_len=max(16384,longest+output+32)))
+checks=[capacity(hf.to_dict(),input_tokens=n,output_tokens=output,batch=2,
+    rank_bytes=lease.length,host_bytes=int(args.hicache_size*1e9),
+    gpu_tokens=max(65536,longest+512)) for n in counts for lease in leases]
+Path(os.environ['GRANULEKV_TP_GATE_RUN'],'preflight.json').write_text(json.dumps(checks,indent=2)+'\\n')
+'''
+        env['GRANULEKV_TP_GATE_RUN']=str(args.run)
+        subprocess.run([sys.executable,'-c',check],env=env,check=True)
     helper=GKV/'.agents/skills/granulekv-bam-bringup/scripts/mps_control.py'
     mps=[sys.executable,str(helper)]
     options=['--pipe',env['CUDA_MPS_PIPE_DIRECTORY'],'--log',env['CUDA_MPS_LOG_DIRECTORY'],
@@ -116,22 +159,47 @@ def main():
                 raise RuntimeError('owner startup failed; inspect owner.log and retain MPS')
             time.sleep(.1)
         children=[]
-        for rank in range(2):
-            childlog=(args.run/f'client-{rank}.log').open('x')
-            children.append(subprocess.Popen([sys.executable,'-u',__file__,'--rank',str(rank),
-                '--deployment',str(deployment)],env=env,stdout=childlog,stderr=subprocess.STDOUT))
-        codes=[proc.wait(timeout=180) for proc in children]
-        if any(codes):
-            raise RuntimeError(f'client failure {codes}; keep owner/MPS until DMA receipt verified')
-        code=owner.wait(timeout=120)
+        if model_gate:
+            model_log=(args.run/'model.log').open('x')
+            command=[sys.executable,'-u',str(Path(__file__).with_name('run_multigpu_model_gate.py')),
+                     '--worker',str(args.run)]
+            children.append(subprocess.Popen(command,env=env,stdout=model_log,stderr=subprocess.STDOUT))
+        else:
+            for rank in range(2):
+                childlog=(args.run/f'client-{rank}.log').open('x')
+                children.append(subprocess.Popen([sys.executable,'-u',__file__,'--rank',str(rank),
+                    '--deployment',str(deployment)],env=env,stdout=childlog,stderr=subprocess.STDOUT))
+        codes=[proc.wait(timeout=1800 if model_gate else 180) for proc in children]
+        # Keep the launcher alive through owner teardown even if an engine
+        # child fails. Exiting the outer command can make its supervisor reap
+        # remaining descendants before the driver's close receipt is emitted.
+        deadline=time.monotonic()+150
+        while owner.poll() is None:
+            if time.monotonic()>deadline:
+                print('Owner teardown unconfirmed; retaining launcher and MPS: '+str(control),flush=True)
+                deadline=time.monotonic()+60
+            time.sleep(.2)
+        code=owner.returncode
+        if any(codes) and (control/'control'/'owner-closed.json').exists():
+            (args.run/'owner-closed.json').write_bytes((control/'control'/'owner-closed.json').read_bytes())
+            if Path('/sys/module/libnvm/refcnt').read_text().strip()=='0':
+                for attempt in range(10):
+                    stopped=subprocess.run(mps+['stop']+options,env=env,capture_output=True,text=True)
+                    if stopped.returncode==0: break
+                    time.sleep(1)
+                if stopped.returncode==0:
+                    (args.run/'cleanup.json').write_text(json.dumps(dict(dma_closed=True,mps_stopped=True))+'\n')
+            raise RuntimeError(f'client failure {codes}; owner close collected: '+str(args.run))
         if code or not (control/'control'/'owner-closed.json').exists():
             raise RuntimeError('owner close unconfirmed; keep MPS')
-    for name in ('result-rank-0.json','result-rank-1.json','deployment.json'):
+    for name in (('deployment.json',) if model_gate else ('result-rank-0.json','result-rank-1.json','deployment.json')):
         (args.run/name).write_bytes((control/name).read_bytes())
     (args.run/'owner-closed.json').write_bytes((control/'control'/'owner-closed.json').read_bytes())
     subprocess.run(mps+['stop']+options,env=env,check=True)
     if Path('/sys/module/libnvm/refcnt').read_text().strip()!='0':
         raise RuntimeError('SSD references remain')
+    if model_gate and json.loads((args.run/'model-result.json').read_text())['status']!='PASS':
+        raise RuntimeError('model gate failed')
     (args.run/'result.json').write_text(json.dumps(dict(status='PASS',ranks=2,
         dma_closed=True,mps_stopped=True,protected_prefix_untouched=True))+'\n')
     print('PASS',args.run,flush=True)

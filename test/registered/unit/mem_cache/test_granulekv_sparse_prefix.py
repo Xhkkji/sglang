@@ -26,29 +26,19 @@ def test_partial_page_is_not_advertised_as_shared_history():
     assert catalog.keys(list(range(47))) == catalog.keys(list(range(32)))
 
 
-@pytest.mark.parametrize('seed', range(20))
-def test_extracted_restore_match_is_identical_to_previous_inline_rule(seed):
-    import random
-    rng = random.Random(seed)
+@pytest.mark.parametrize('limit', [0, 16, 32, 48, 64])
+def test_restore_match_compares_only_native_cacheable_pages(limit):
     catalog = SparsePrefixCatalog(None, None, 'model')
-    records = [SimpleNamespace(keys=tuple(range(n)), tokens=n*16) for n in (1, 2, 4, 8)]
-    catalog.records = dict(enumerate(records))
-    for _ in range(20):
-        keys = tuple(range(rng.randrange(10)))
-        if rng.choice((True, False)) and keys:
-            keys = keys[:-1]+(99,)
-        limit = max(0, len(keys)*16-rng.randrange(32))//16*16
-        old = [r for r in records
-               if r.keys[:min(len(r.keys),len(keys))] == keys[:min(len(r.keys),len(keys))]]
-        expected = None
-        if old and keys:
-            record = max(old, key=lambda r:min(r.tokens,limit))
-            expected = (record,min(record.tokens,limit))
-        actual = catalog.match_restore(keys,limit)
-        assert actual == expected
-        if actual:
-            assert actual[0] is expected[0]
-        assert list(catalog.records.values()) == records
+    keys = catalog.keys(list(range(64)))
+    record = SimpleNamespace(keys=keys, tokens=64)
+    catalog.records = {'committed': record}
+    changed = catalog.keys(list(range(63))+[1000])
+    actual = catalog.match_restore(changed, limit)
+    if 0 < limit <= 48:
+        assert actual == (record, limit)
+    else:
+        assert actual is None
+    assert catalog.records == {'committed': record}
 
 
 def test_populate_admission_does_not_reserve_sparse_working_set():

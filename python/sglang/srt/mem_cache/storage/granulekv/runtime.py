@@ -68,6 +68,7 @@ class GranuleKVRuntime:
             host_restores=0,
         )
         self.connector = pool.granulekv_daemon
+        self.config = dict(self.connector.config)
         self.active_reads = []
         self.thread = Thread(target=self._worker, name="granulekv-io", daemon=True)
         _ACTIVE.append(self)
@@ -147,6 +148,8 @@ class GranuleKVRuntime:
                     io.close()
                     self.dma_closed = True
                     receipt = os.environ.get("SGLANG_GRANULEKV_CLOSED_RECEIPT")
+                    if receipt and hasattr(io, "identity"):
+                        receipt += f".rank-{io.identity['rank']}"
                     if receipt:
                         Path(receipt).write_text(
                             json.dumps(dict(pid=os.getpid(), dma_closed=True)) + "\n"
