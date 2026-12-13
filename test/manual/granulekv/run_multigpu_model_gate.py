@@ -9,6 +9,7 @@ import time
 SG=Path(__file__).resolve().parents[3]
 
 PERFORMANCE = os.environ.get('GRANULEKV_TP_PERFORMANCE') == '1'
+OVERLAP = os.environ.get('GRANULEKV_TP_GATE_OVERLAP') == '1'
 if PERFORMANCE and os.environ.get('GRANULEKV_TP_GATE_DIAGNOSTICS') == '1':
     raise ValueError('performance and diagnostic profiles are mutually exclusive')
 if PERFORMANCE and __name__ == '__mp_main__':
@@ -40,7 +41,7 @@ def worker(run):
         raise ValueError('existing real corpus too short; do not pad/repeat for the gate')
     longest=max(counts)
     results=dict(status='FAIL',model=model,dtype='bfloat16',tp_size=2,page_size=16,
-                 output_tokens=output,real_ssd=True,overlap=False,cases=[])
+                 output_tokens=output,real_ssd=True,overlap=OVERLAP,cases=[])
     engine=None
     try:
         # Leave room for the 128-output cancellation and >1024-token suffix
@@ -49,7 +50,7 @@ def worker(run):
             context_length=max(16384,longest+max(output+32,2048)),max_total_tokens=max(65536,longest+2048),
             max_running_requests=2,page_size=16,mem_fraction_static=.8,random_seed=42,
             attention_backend='dual_chunk_flash_attn',cache_io_backend='granulekv',
-            disable_cuda_graph=True,disable_overlap_schedule=True,enable_mixed_chunk=False,
+            disable_cuda_graph=True,disable_overlap_schedule=not OVERLAP,enable_mixed_chunk=False,
             chunked_prefill_size=1024,enable_hierarchical_cache=False,
             hicache_size=(16*1024**3/1e9) if longest>65536 else 8,
             hicache_mem_layout='layer_first',hicache_io_backend='kernel',
@@ -75,6 +76,7 @@ def worker(run):
             native=engine.generate(input_ids=ids[:count],sampling_params=dict(temperature=0,max_new_tokens=1,ignore_eos=True))
             populated=control('status')
             for r in populated['ranks']:
+                assert r['overlap'] == OVERLAP
                 assert r['catalog']['pages']==count//16 and r['io']['cpu_write_bytes']>0
                 assert r['sparse_reserved_gpu_tokens']==0
             if PERFORMANCE:

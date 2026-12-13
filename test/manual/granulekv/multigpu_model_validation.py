@@ -71,6 +71,18 @@ def lifecycle(engine, control, ids, count):
         assert b['stats']['released']-a['stats']['released']==2
         assert b['tail_writeback'].get('deduplicated_pages',0)==a['tail_writeback'].get('deduplicated_pages',0)
         assert b['stats'].get('oracle_native_bf16_layers',0)>a['stats'].get('oracle_native_bf16_layers',0)
+    if after['overlap']:
+        control('cold')
+        start = control('status')
+        pair = engine.generate(input_ids=[prompt, prompt], sampling_params=[
+            dict(temperature=0, max_new_tokens=n, ignore_eos=True) for n in (16, 17)])
+        assert [len(r['output_ids']) for r in pair] == [16, 17]
+        assert pair[0]['output_ids'] == pair[1]['output_ids'][:16]
+        for a, b in zip(start['ranks'], control('status')['ranks']):
+            assert b['stats']['released'] - a['stats']['released'] == 2
+            # Both requests recompute the final prompt page. Only the longer
+            # request has 16 confirmed Decode inputs, despite lookahead.
+            assert b['tail_writeback']['full_pages_checked'] - a['tail_writeback']['full_pages_checked'] == 3
     # Use SGLang's original streaming request cancellation. No process signals.
     control('cold')
     cancelled=[]

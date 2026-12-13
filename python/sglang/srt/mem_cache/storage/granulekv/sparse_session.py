@@ -72,6 +72,7 @@ class SparseSession:
             dtype=pool.k_buffer[0].dtype, device=pool.k_buffer[0].device)
         self.summary_lengths = [0] * pool.layer_num
         self.persisted_pages = 0
+        self.defer_tail_commit = False
         self.tail_tokens = None
         self.records = deque(maxlen=256)
         self.counters = Counter()
@@ -160,8 +161,10 @@ class SparseSession:
         self.state.history_tokens = history_tokens
         self.phase = Phase.READY
 
-    def _persist_new_full_pages(self):
+    def _persist_new_full_pages(self, confirmed_tokens=None):
         end = self.state.history_tokens // 16
+        if confirmed_tokens is not None:
+            end = min(end, confirmed_tokens // 16)
         if end > self.persisted_pages:
             if self.tail_tokens is not None:
                 for page in range(self.persisted_pages, end):
@@ -242,7 +245,8 @@ class SparseSession:
             if request.query_tokens is None:
                 if self.prefetch is not None:
                     self.prefetch.finish_step()
-                self._persist_new_full_pages()
+                if not self.defer_tail_commit:
+                    self._persist_new_full_pages()
                 self.phase = Phase.READY
             return result
         except BaseException:

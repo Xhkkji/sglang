@@ -111,11 +111,32 @@ class TPCoordinator(SparseEngineCoordinator):
         self.tp_context.agree('restore-candidates', snapshot)
         result = super().prepare_restore_batch(scheduler,running_batch)
         self.tp_context.agree('restore-admitted', sorted(self.sessions))
+        if self.overlap_enabled and result[0] is not None:
+            for req in result[0].reqs:
+                self.sessions[req.rid].defer_tail_commit = True
         return result
+
+    def prepare_decode(self, batch):
+        if self.overlap_enabled and self.experiment_phase in ('cold', 'hot'):
+            # The previous forward's input is now confirmed. The next input
+            # may still be a FutureMap placeholder. Never hash that value.
+            for req in batch.reqs:
+                session = self.sessions[req.rid]
+                confirmed = len(req.origin_input_ids) + len(req.output_ids)
+                session._persist_new_full_pages(confirmed)
+        return super().prepare_decode(batch)
 
     def release(self, req):
         self.tp_context.agree('release', req.rid)
-        return self.tp_context.stage('release-done',lambda: super(TPCoordinator,self).release(req))
+        def finish():
+            session = self.sessions.get(req.rid)
+            if session is not None and session.defer_tail_commit and req.output_ids:
+                # The last emitted token was never an input in synchronous
+                # execution. Drop the one extra overlap forward on retirement.
+                confirmed = len(req.origin_input_ids) + len(req.output_ids) - 1
+                session._persist_new_full_pages(confirmed)
+            return super(TPCoordinator, self).release(req)
+        return self.tp_context.stage('release-done', finish)
 
     def reset(self):
         if self.tp_context.in_control:

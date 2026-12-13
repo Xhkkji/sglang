@@ -128,7 +128,8 @@ counts=[int(x) for x in os.environ.get('GRANULEKV_TP_GATE_TOKENS','1024,8192').s
 output=int(os.environ.get('GRANULEKV_TP_GATE_OUTPUT','32'))
 longest=max(counts)
 args=NS(tp_size=2,pp_size=1,page_size=16,disable_cuda_graph=True,
-    disable_overlap_schedule=True,enable_hierarchical_cache=False,enable_mixed_chunk=False,
+    disable_overlap_schedule=os.environ.get('GRANULEKV_TP_GATE_OVERLAP')!='1',
+    enable_hierarchical_cache=False,enable_mixed_chunk=False,
     speculative_algorithm=None,attention_backend='dual_chunk_flash_attn',
     hicache_size=16*1024**3/1e9 if longest>65536 else 8,chunked_prefill_size=1024)
 validate_model(args,NS(hf_config=hf,dtype='bfloat16',context_len=max(16384,longest+max(output+32,2048))))

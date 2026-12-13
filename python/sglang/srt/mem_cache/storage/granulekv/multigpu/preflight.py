@@ -10,11 +10,11 @@ def validate_model(args, model_config):
         raise ValueError('reviewed TP2 route requires Mix')
     hf = model_config.hf_config
     if (args.tp_size != 2 or args.pp_size != 1 or args.page_size != 16
-            or not args.disable_cuda_graph or not args.disable_overlap_schedule
+            or not args.disable_cuda_graph
             or args.enable_hierarchical_cache or args.enable_mixed_chunk
             or args.speculative_algorithm
             or getattr(args, 'disaggregation_mode', 'null') != 'null'):
-        raise ValueError('TP2 Mix requires BF16/page16/eager/synchronous/PP1 without HiCache or PD')
+        raise ValueError('TP2 Mix requires BF16/page16/eager/PP1 without HiCache or PD')
     if str(model_config.dtype) not in ('torch.bfloat16', 'bfloat16'):
         raise ValueError('reviewed TP2 model route requires BF16')
     if (hf.num_attention_heads % 2 or hf.num_key_value_heads % 2
