@@ -8,14 +8,22 @@ import time
 
 SG=Path(__file__).resolve().parents[3]
 
+PERFORMANCE = os.environ.get('GRANULEKV_TP_PERFORMANCE') == '1'
+if PERFORMANCE and os.environ.get('GRANULEKV_TP_GATE_DIAGNOSTICS') == '1':
+    raise ValueError('performance and diagnostic profiles are mutually exclusive')
+if PERFORMANCE and __name__ == '__mp_main__':
+    from multigpu_performance import install
+    install()
+
 if os.environ.get('GRANULEKV_TP_GATE_DIAGNOSTICS')=='1':
     from multigpu_model_validation import install
     install()
 
 
 def worker(run):
-    from multigpu_dca_reference import run as reference
-    (run/'dca-reference.json').write_text(json.dumps(reference(),indent=2)+'\n')
+    if not PERFORMANCE:
+        from multigpu_dca_reference import run as reference
+        (run/'dca-reference.json').write_text(json.dumps(reference(),indent=2)+'\n')
     import sglang as sgl
     counts=[int(x) for x in os.environ.get('GRANULEKV_TP_GATE_TOKENS','1024,8192').split(',')]
     output=int(os.environ.get('GRANULEKV_TP_GATE_OUTPUT','32'))
@@ -46,7 +54,7 @@ def worker(run):
             hicache_size=(16*1024**3/1e9) if longest>65536 else 8,
             hicache_mem_layout='layer_first',hicache_io_backend='kernel',
             hicache_host_memory_mode='cache',hicache_write_policy='write_through',
-            dist_timeout=120)
+            incremental_streaming_output=False,stream_interval=1,dist_timeout=120)
         sequence=0
         def control(action):
             nonlocal sequence
@@ -69,6 +77,10 @@ def worker(run):
             for r in populated['ranks']:
                 assert r['catalog']['pages']==count//16 and r['io']['cpu_write_bytes']>0
                 assert r['sparse_reserved_gpu_tokens']==0
+            if PERFORMANCE:
+                from multigpu_performance import run as benchmark
+                benchmark(engine,control,ids[:count],output,run,results,native)
+                continue
             cold=control('cold')
             for r in cold['ranks']:
                 assert r['gpu_free']==r['gpu_size'] and r['host_free']==r['host_size']
@@ -109,5 +121,10 @@ if __name__=='__main__':
     if len(sys.argv)>1 and sys.argv[1]=='--worker':
         worker(Path(sys.argv[2]))
     else:
+        if PERFORMANCE:
+            os.environ.setdefault('GRANULEKV_TP_GATE_TOKENS', '131072')
+            os.environ.setdefault('GRANULEKV_TP_GATE_OUTPUT', '128')
+            if ',' in os.environ['GRANULEKV_TP_GATE_TOKENS'] or int(os.environ['GRANULEKV_TP_GATE_OUTPUT']) < 2:
+                raise ValueError('performance requires a single input length and at least two outputs')
         os.environ['GRANULEKV_TP_MODEL_GATE']='1'
         runpy.run_path(str(Path(__file__).with_name('run_multigpu_daemon_gate.py')),run_name='__main__')
