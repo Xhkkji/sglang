@@ -60,6 +60,7 @@ def main():
             queries, views, expected, reservations, consumes = [], [], [], [], []
             all_keys = []
             native_expected = []
+            bf16_metrics = []
             for index, owner in enumerate(owners):
                 keys = {page: PageKey('test-mix', f'{index}/{page}', owner if page >= 8 else None)
                         for page in logical}
@@ -108,13 +109,14 @@ def main():
                 future = positions[None, :] > torch.arange(history, end)[:, None]
                 scores.masked_fill_(future[None], float('-inf'))
                 if dtype is torch.bfloat16:
-                    # Independent native FA2 call over gathered logical tokens,
-                    # with an explicit original-position mask, no paged adapter.
-                    from flashinfer import single_prefill_with_kv_cache
-                    native_expected.append(single_prefill_with_kv_cache(
-                        q.cuda(), k[positions].cuda(), v[positions].cuda(),
-                        custom_mask=(~future).cuda(), backend='fa2',
-                        sm_scale=128**-.5).cpu().float())
+                    from multigpu_numeric_reference import logical_reference, high_precision_metrics
+                    gpu_q, gpu_k, gpu_v = q.cuda(), k[positions].cuda(), v[positions].cuda()
+                    gpu_positions = positions.cuda()
+                    gpu_qpositions = torch.arange(history, end, device='cuda')
+                    oracle = logical_reference(gpu_q, gpu_k, gpu_v, gpu_positions,
+                                               gpu_qpositions, 128**-.5)
+                    native_expected.append(oracle.cpu().float())
+                    bf16_metrics.append((gpu_q, gpu_k, gpu_v, gpu_positions, gpu_qpositions))
                 expected.append(torch.einsum('hqk,khd->qhd', scores.softmax(-1), selected_v))
             result = attention.run(torch.cat(queries).cuda(), pool, layer, tuple(views), scale=128 ** -.5)
             output = result.wait().cpu().float()
@@ -122,10 +124,14 @@ def main():
             if dtype is torch.float16:
                 torch.testing.assert_close(output, reference, atol=2e-3, rtol=2e-3)
             else:
-                # BF16 has no legacy numeric contract here. Require bit-identical
-                # output to native BF16 FA2, stricter than a loose dtype tolerance.
-                # Keep/report the old FP32 comparison; do not relabel it PASS.
+                # Same fixed partition, independently gathered KV and logical mask.
+                # Keep the old FP32 result; do not relabel it PASS.
                 torch.testing.assert_close(output, torch.cat(native_expected), atol=0, rtol=0)
+                bf16_precision = []
+                for i, args in enumerate(bf16_metrics):
+                    bf16_precision.append(high_precision_metrics(
+                        output[i*tokens:(i+1)*tokens].to(device='cuda', dtype=dtype),
+                        *args, 128**-.5))
             for ticket in consumes:
                 ledger.complete(ticket, success=True)
             for reservation in reservations:
@@ -147,7 +153,8 @@ def main():
                                 fp32_tolerance_violations=int((~torch.isclose(
                                     output,reference,atol=2e-3,rtol=2e-3)).sum()),
                                 criterion=('fp32_atol_rtol_0.002' if dtype is torch.float16
-                                           else 'native_bf16_fa2_bit_identity')))
+                                           else 'logical_ragged_same_partition_bit_identity'),
+                                bf16_precision=(bf16_precision if dtype is torch.bfloat16 else None)))
         lease.close(quiescent=True)
         assert allocator.available_size() == 512
     (run / 'result.json').write_text(json.dumps(dict(
