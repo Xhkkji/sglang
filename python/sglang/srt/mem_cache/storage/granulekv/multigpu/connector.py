@@ -33,6 +33,9 @@ class MultiGPUConnector(DaemonConnector):
         from granulekv.client import GranuleKVClient
         data, leases = read_deployment(deployment)
         lease = leases[rank]
+        from granulekv.multigpu.g202 import write_range
+        self.corpus_build = data.get("loogle") == "build"
+        self.write_range = write_range(lease, building=self.corpus_build)
         self.identity = identity(data, lease)
         self.device, self.dtype = torch.device(device), dtype
         # Native SGLang pools may pass the unindexed string "cuda" after
@@ -85,6 +88,11 @@ class MultiGPUConnector(DaemonConnector):
 
     def submit(self, descriptors):
         if not isinstance(descriptors, PlannedRead):
+            if any(descriptors["operations"]):
+                start, count = self.write_range
+                for addr, length in zip(descriptors["ssd_byte_offsets"], descriptors["lengths"], strict=True):
+                    if not start <= addr < addr + length <= start + count:
+                        raise ValueError("write outside active rank partition")
             return super().submit(descriptors)
         if self.process.poll() is not None or self.read_limit == 16:
             raise RuntimeError("TP2 readv owner unavailable or disabled")

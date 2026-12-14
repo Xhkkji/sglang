@@ -32,6 +32,11 @@ def main():
     versions = granulekv_native.cuda_versions()
     if versions['headers']//1000 != versions['runtime']//1000:
         raise RuntimeError('native CUDA ABI mismatch')
+    from granulekv.multigpu.g202 import write_range
+    building = data.get("loogle") == "build"
+    if building:
+        from .corpus import begin
+        begin(data["deployment_id"], Path(os.environ["GKV_LOOGLE_DATA"]))
     directory = args.deployment.parent/'control'
     directory.mkdir(mode=0o700, exist_ok=False)
     owner = granulekv_native.SharedController('/dev/libnvm0', 1, 0)
@@ -40,6 +45,7 @@ def main():
         start_ticks=Path(f'/proc/{os.getpid()}/stat').read_text().split()[21],
         versions=versions))
     service = MultiGPUService(owner=owner, leases=leases, directory=directory,
+        write_ranges=[write_range(x, building=building) for x in leases],
         cuda_library=ROOT/'gids_module/build/libgranulekv_cuda_ipc.so',
         deployment_id=data['deployment_id'])
     service.run()

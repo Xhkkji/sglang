@@ -16,7 +16,29 @@ def run(scheduler, action, report_path):
     local_path = f'{report_path}.rank-{context.rank}.json' if report_path else None
     context.in_control=True
     try:
-        context.stage('experiment:'+action,lambda: scheduler.granulekv_experiment(action,local_path))
+        def execute():
+            if not action.startswith("corpus-"):
+                return scheduler.granulekv_experiment(action, local_path)
+            from . import corpus
+            catalog = sparse.prefix_catalog
+            connector = sparse.runtime.connector
+            sparse.runtime.drain()
+            checksum = None
+            if action == "corpus-export" and connector.corpus_build:
+                corpus.require(sparse.experiment_phase == "cold", "export before cold")
+                checksum = corpus.export(catalog, context.rank, connector.identity["deployment_id"])
+            elif action == "corpus-import" and not connector.corpus_build:
+                corpus.restore(catalog, context.rank)
+            elif action.startswith("corpus-group-") and not connector.corpus_build:
+                scheduler.granulekv_experiment("cold")
+                corpus.activate(catalog, action.removeprefix("corpus-group-"))
+            else:
+                raise ValueError("unexpected TP2 corpus action")
+            scheduler.granulekv_experiment("status", local_path)
+            if checksum:
+                path = Path(local_path)
+                path.write_text(json.dumps(dict(json.loads(path.read_text()), manifest=checksum)))
+        context.stage('experiment:'+action, execute)
     finally:
         context.in_control=False
     if report_path is not None:

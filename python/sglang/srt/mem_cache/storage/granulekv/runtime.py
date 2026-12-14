@@ -102,7 +102,13 @@ class GranuleKVRuntime:
             self.host = HostLayout(self.host_pool, self.gpu, io)
             self.store = self.store_factory(self.config["ssd_bytes"] // self.gpu.page_bytes)
             from .persistent_prefix import excluded_slots, registry
-            self.store.exclude(excluded_slots(self.config,self.gpu.page_bytes,self.store.capacity,registry()))
+            excluded = excluded_slots(self.config, self.gpu.page_bytes, self.store.capacity, registry())
+            if hasattr(io, "corpus_build"):
+                from granulekv.multigpu.g202 import PAGE_BYTES, POOL_FIRST, POOL_END
+                if self.gpu.page_bytes != PAGE_BYTES or self.store.capacity != POOL_END:
+                    raise ValueError("unexpected TP2 corpus geometry")
+                excluded.update(range(POOL_FIRST) if io.corpus_build else range(POOL_FIRST, POOL_END))
+            self.store.exclude(excluded)
             self.stream = torch.cuda.Stream()
             io.start()
             self.initialized.set_result(None)

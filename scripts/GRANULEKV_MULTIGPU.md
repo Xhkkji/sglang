@@ -7,11 +7,13 @@
 新连接器位于 `storage/granulekv/multigpu`，仅通过显式部署入口使用；原 TP1
 DaemonConnector 仍是默认。新 owner 只持有一次 SSD 锁，关闭一个 rank 不关闭兄弟 rank。
 
-2026-12-14 起，双卡临时区由每 rank 14 GiB 扩至 56 GiB。rank0 批准区间
+2026-12-14 起，双卡租约由每 rank 14 GiB 扩至 56 GiB。rank0 批准区间
 `[15032389632,75161931776)`，rank1 `[75161931776,135291473920)`。
 以 GranuleKV 的 `gids_module/granulekv/multigpu/g202.py` 为准。旧部署不可复用。
 原单卡配置和双卡临时区部分重叠，设备锁必须互斥。不要同时运行、复用临时目录或清盘。
 14B BF16 每 rank 每页 1.5 MiB，可放 38,229 个完整页。CPU 和 GPU 预算不随之扩大。
+其中 21,845 页可用于普通写回。槽位 [21845,38229) 为 14B LooGLE 专属持久区，
+每 rank 24 GiB。普通运行仅能读取持久区。禁止使用旧版本写入和覆盖持久目录。
 下文 14 GiB/rank 是扩容前的实验配置。
 原 256K 前缀 `[4096,15032389632)` 的权威元数据继续在原 sglang/local-prefixes。
 部署、GPU UUID、rank 身份、区域范围在 IPC 分配前校验；CPU 是唯一写回源。

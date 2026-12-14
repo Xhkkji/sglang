@@ -105,6 +105,11 @@ def main():
     deployment=control/'deployment.json'
     data=dict(version=1,bdf='0000:49:00.0',serial='PHAO235601Q31P9EGN',tp_size=2,
         deployment_id=uuid.uuid4().hex,ranks=[asdict(x) for x in g202_leases(GPUS)])
+    loogle = os.environ.get("GKV_LOOGLE_TASK")
+    if loogle:
+        if loogle not in ("build", "verify") or curve or os.environ.get("GRANULEKV_TP_MODEL_GATE") != "1":
+            p.error("invalid LooGLE launch")
+        data["loogle"] = loogle
     deployment.write_text(json.dumps(data,indent=2)+'\n')
     (args.run/'control-path.txt').write_text(str(control)+'\n')
     env=dict(os.environ,CUDA_VISIBLE_DEVICES=','.join(GPUS),
@@ -185,6 +190,9 @@ Path(os.environ['GRANULEKV_TP_GATE_RUN'],'preflight.json').write_text(json.dumps
 '''
         env['GRANULEKV_TP_GATE_RUN']=str(args.run)
         subprocess.run([sys.executable,'-c',check],env=env,check=True)
+    if loogle:
+        subprocess.run([sys.executable, str(Path(__file__).with_name("loogle_run.py")), "check"],
+                       env=env, check=True)
     if curve:
         env.update(GKV_CURVE_RUN=str(args.run), GKV_CURVE_TRACE=str(args.curve_trace.resolve()),
                    OMP_NUM_THREADS='6', MKL_NUM_THREADS='6')
@@ -192,6 +200,9 @@ Path(os.environ['GRANULEKV_TP_GATE_RUN'],'preflight.json').write_text(json.dumps
     mps=[sys.executable,str(helper)]
     options=['--pipe',env['CUDA_MPS_PIPE_DIRECTORY'],'--log',env['CUDA_MPS_LOG_DIRECTORY'],
              '--gpu-uuid',env['CUDA_VISIBLE_DEVICES']]
+    users = subprocess.check_output(['nvidia-smi', '--query-compute-apps=gpu_uuid,pid', '--format=csv,noheader'], text=True)
+    if any(line.split(',')[0].strip() in GPUS for line in users.splitlines()):
+        raise RuntimeError('GPU2/3 became busy during preflight')
     subprocess.run(mps+['start']+options,env=env,check=True)
     with (args.run/'owner.log').open('x') as log:
         owner_entry = ([str(GKV/'tests/manual/io_curve_owner.py')] if curve else
@@ -210,7 +221,7 @@ Path(os.environ['GRANULEKV_TP_GATE_RUN'],'preflight.json').write_text(json.dumps
         children=[]
         if model_gate:
             model_log=(args.run/'model.log').open('x')
-            command=[sys.executable,'-u',str(Path(__file__).with_name('run_multigpu_model_gate.py')),
+            command=[sys.executable,'-u',str(Path(__file__).with_name('loogle_run.py' if loogle else 'run_multigpu_model_gate.py')),
                      '--worker',str(args.run)]
             children.append(subprocess.Popen(command,env=env,stdout=model_log,stderr=subprocess.STDOUT))
         else:
@@ -222,7 +233,7 @@ Path(os.environ['GRANULEKV_TP_GATE_RUN'],'preflight.json').write_text(json.dumps
         # The paired PRP matrix has its own per-request progress watchdog.
         # Keep the DMA owner supervised through all measured requests.
         matrix = model_gate and os.environ.get('GRANULEKV_TP_PRP_MATRIX') == '1'
-        codes=[proc.wait() if curve or matrix else proc.wait(timeout=1800 if model_gate else 180) for proc in children]
+        codes=[proc.wait() if curve or matrix or loogle else proc.wait(timeout=1800 if model_gate else 180) for proc in children]
         # Keep the launcher alive through owner teardown even if an engine
         # child fails. Exiting the outer command can make its supervisor reap
         # remaining descendants before the driver's close receipt is emitted.
@@ -248,7 +259,7 @@ Path(os.environ['GRANULEKV_TP_GATE_RUN'],'preflight.json').write_text(json.dumps
     for name in (('deployment.json',) if model_gate else ('result-rank-0.json','result-rank-1.json','deployment.json')):
         (args.run/name).write_bytes((control/name).read_bytes())
     (args.run/'owner-closed.json').write_bytes((control/'control'/'owner-closed.json').read_bytes())
-    if curve:
+    if curve or loogle:
         for rank in (0,1):
             receipt=control/'control'/f'rank-{rank}'/'rank-closed.json'
             record=json.loads(receipt.read_text())

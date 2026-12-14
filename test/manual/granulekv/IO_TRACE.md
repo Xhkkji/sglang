@@ -1,6 +1,6 @@
 # TP2 Mix 实际描述符采集
 
-仅在 g202 的多卡工作区执行，先核对 49 盘租约、持久前缀清单、两张卡的 UUID 和空闲状态。使用 sglang-strata-a40 环境，从 sglang 根目录运行。相邻的 GranuleKV 目录使用同名多卡分支 `xhk/GranuleKV-sglang-multigpu`，切换分支后请重新构建用户态扩展。启动时会在 paths.json 记录导入路径，在 sglang-version.json 和 granulekv-version.json 分别记录两仓分支、提交和工作区改动，另记录 GranuleKV 扩展 SHA256。保留既有 7B 前缀，实验将覆盖两个 rank 各自的 56 GiB 临时区中的模型数据。旧 14 GiB/rank 轨迹可离线分析，回放只复用相对偏移并使用新部署的地址。
+仅在 g202 的多卡工作区执行，先核对 49 盘租约、持久前缀清单、两张卡的 UUID 和空闲状态。使用 sglang-strata-a40 环境，从 sglang 根目录运行。相邻的 GranuleKV 目录使用同名多卡分支 `xhk/GranuleKV-sglang-multigpu`，切换分支后请重新构建用户态扩展。启动时会在 paths.json 记录导入路径，在 sglang-version.json 和 granulekv-version.json 分别记录两仓分支、提交和工作区改动，另记录 GranuleKV 扩展 SHA256。保留既有 7B 前缀，实验将覆盖两个 rank 各自 56 GiB 租约前部的临时数据，禁止覆盖末端 24 GiB 持久区。旧 14 GiB/rank 轨迹可离线分析，回放只复用相对偏移并使用新部署的地址。
 
 ```bash
 export GRANULEKV_TP_GATE_OVERLAP=1 GRANULEKV_TP_IO_TRACE=1
