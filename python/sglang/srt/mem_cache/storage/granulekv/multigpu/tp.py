@@ -127,6 +127,9 @@ class TPCoordinator(SparseEngineCoordinator):
         if self.overlap_enabled and result[0] is not None:
             for req in result[0].reqs:
                 self.sessions[req.rid].defer_tail_commit = True
+        pipeline = getattr(self, "restore_pipeline", None)
+        if pipeline is not None and result[0] is not None:
+            return pipeline.prepare(self, *result)
         return result
 
     def prepare_decode(self, batch):

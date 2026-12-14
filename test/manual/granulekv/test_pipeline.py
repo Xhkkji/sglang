@@ -128,3 +128,41 @@ def test_diagnostic_clips_nested_waits_and_separates_consumption():
         r["wait_for_result_processing"],
         r["wait"],
     ) == (0, 3, 4, 2)
+
+
+def test_windows_do_not_count_peer_io_or_repeat_arms():
+    from pipeline_windows import audit_windows
+
+    arms = [
+        dict(
+            event="arm",
+            rid="x",
+            start=layer,
+            begin=1,
+            end=2,
+            generation=3,
+            step=1,
+            gpu=0,
+            cpu=50,
+        )
+        for layer in [0, 4]
+    ]
+    decode = dict(event="forward", mode="DECODE", begin=2, end=3, rids=["old"])
+    extend = dict(decode, mode="EXTEND", begin=3, end=4, rids=["x"])
+    read = dict(
+        operation="read",
+        done_monotonic_ns=2800000000,
+        io_elapsed_ms=1000,
+        transferred_bytes=100,
+    )
+    rows = [dict(rid="x")]
+    result = audit_windows(arms + [decode, extend], rows, [read])[0]
+    assert result["read_decode_s"] == pytest.approx(0.8)
+    assert (
+        audit_windows(arms + [decode, dict(extend, rids=["x", "y"])], rows, [read])[0][
+            "physical_window_count"
+        ]
+        is None
+    )
+    with pytest.raises(ValueError):
+        audit_windows(arms + arms + [extend], rows, [read])
