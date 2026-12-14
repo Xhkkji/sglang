@@ -18,6 +18,10 @@ if __name__ == "__mp_main__" and os.environ.get("GKV_LOOGLE_TASK") == "serve":
 
     prp_performance.install()
     install()
+    if os.environ.get("GKV_TRACE") == "1":
+        import pipeline_trace
+
+        pipeline_trace.install()
 
 
 def check(data, building):
@@ -148,13 +152,30 @@ def main():
     p.add_argument("task", choices=("build", "verify", "serve"))
     p.add_argument("data", type=Path)
     p.add_argument("run", type=Path)
+    p.add_argument("--pipeline", choices=("v0",))
+    p.add_argument("--trace", action="store_true")
+    p.add_argument("--cases", default="D0,D1,D2,D3,D4,D5,high-A")
+    p.add_argument(
+        "--offset", type=float, help="Fixed D0 eighth-token timestamp in seconds"
+    )
     args = p.parse_args()
+    if args.pipeline:
+        from pipeline_cases import validate
+
+        validate(args.task, args.cases, args.offset)
+    elif args.trace or args.offset is not None:
+        p.error("trace and offset require a pipeline")
+
     env = dict(
         os.environ,
+        GKV_PIPELINE=args.pipeline or "",
+        GKV_CASES=args.cases,
+        GKV_OFFSET=str(args.offset or 0),
+        GKV_TRACE="1" if args.trace else "0",
         GRANULEKV_TP_MODEL_GATE="1",
         GRANULEKV_TP_GATE_TOKENS="32768",
         GRANULEKV_TP_GATE_OVERLAP="1",
-        GRANULEKV_TP_GATE_OUTPUT="32",
+        GRANULEKV_TP_GATE_OUTPUT="128" if args.pipeline else "32",
         GKV_LOOGLE_TASK=args.task,
         GKV_LOOGLE_DATA=str(args.data.resolve()),
     )

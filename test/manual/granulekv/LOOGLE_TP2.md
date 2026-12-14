@@ -75,3 +75,25 @@ python "$t/loogle_run.py" serve "$e/data" "$run" &&
 每轮同名 JSONL 为官方客户端输出，JSON 记录两 rank 的计数差、分请求时延、队列、首见和复用。首见按发送顺序标注，后续请求可能仍在等待同一份 IO。队列从 scheduler 入队到 forward entry，包括准入，排队之前的 HTTP 和分词等开销另计。TTFT 取客户端首次非空输出。TPOT 取 (E2E − TTFT) / 31。吞吐按总成功数除以各轮从首次发送到最后响应结束的时长之和，另记最后释放和空闲屏障，排除组间清理。结果按请求汇总分位数。短轨迹的实测发送速率可偏离目标参数。
 
 用 loogle_summary.py 离线检查各轮两 rank 的 SSD 读写字节、读片段和物理读命令与 owner.log 相符。它以单机单调时钟对齐记录，失败时拒绝输出验收结果。HiCache 的缓存分层统计依赖 host_hit_length，无法说明 Mix 实际驻留层级，本实验关闭该通用报表。历史结果如见 Device 字段，不能将其解释为 GPU 实际命中。问答 EM 和词级 F1 仅为固定长度的文本检查，不用于推断完整任务质量或跨批次数值等价。
+
+## 双卡流水线诊断
+
+仅在已有 READY 的 serve 上使用。省略 --pipeline 保留原实验。使用新的输出目录，启动环境同上。先运行无逐层探针的 V0，再用它的第 8 个客户端输出时刻锁定注入时间。诊断轮不计入性能对比。
+
+```bash
+python "$t/loogle_run.py" serve "$e/data" "$run-base" --pipeline v0 --cases D0,D1,D1-2,D1-3,high-A
+python "$t/pipeline_report.py" "$run-base" > "$run-base/report.json"
+python "$t/loogle_run.py" serve "$e/data" "$run-diag" --pipeline v0 --trace \
+    --cases D1,high-A,D2,D3,D4,D5,D0 --offset "$(cat "$run-base/offset.json")"
+python "$t/pipeline_report.py" "$run-diag" --trace > "$run-diag/report.json"
+```
+
+D0 单跑 A 组第 2 题，强制生成 128 token。D1 至 D5 保持此请求不变，在固定时刻再发一条 32 token 请求。D1 为不同文档 31,200 token 冷读，D2 为 14,480 token 冷读，D3 复用第一条的 23,152 token 文档，D4 预热 D1 的第二篇文档后只清 GPU，D5 为 D1 的 Auto 对照。每轮重新启用 A 组。high/low/auto 使用已冻结速率和 A/B/C 各 8 条原始轨迹，Auto 与 high 同速。重复标签用 D1-2 等。D 组在服务启动时允许至多 128 输出，实际用量按每条请求申请。
+
+诊断进程内临时安装计时器。单机用单调时钟，CUDA 事件按每轮起点近似映射，空闲后统一读取。Chrome trace 以首次发送为零，单位微秒。forward 表示主机提交区间，cuda_model 含主机供给不足时的空洞。await_result_processing 表示从 run_batch 返回至同一批 process_batch_result 开始的间隔，包含正常的 overlap，不等同于 GPU 完成后的等待。daemon 读区间用完成时刻及 io_elapsed_ms 反推，跨 rank 和嵌套区间取并集。各指标不可相加。客户端 ITL 来自官方逐次输出记录，另对照服务端 SSE。确认 result.json、model-result.json 均成功、双卡 IO 与 owner 一致后才引用结果。
+
+```bash
+python "$t/pipeline_stalls.py" "$run-diag" > "$run-diag/stalls.json"
+```
+
+pipeline_stalls.py 只选 D 组首条请求与高档第 2 条请求的最大输出间隔，按窗口给出前两次提交至就绪的实测时间。热请求的最大间隔可能出现在后续合批，不能当成插入阶段的耗时。pipeline_compare.py 接收两个无探针目录和 --cases 共同标签，要求正常关闭、固定轨迹和全量读，显示文本差异和 IO 计数差。相同诊断题的 token ID 和选块哈希另行核对。

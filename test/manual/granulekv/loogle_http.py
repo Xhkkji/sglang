@@ -50,8 +50,26 @@ def http(engine):
             "/health",
         }:
             return await s.Response(status_code=404)(scope, receive, send)
+        if os.environ.get("GKV_TRACE") == "1" and scope.get("path") == "/generate":
+
+            async def traced_send(msg):
+                await send(msg)
+                if msg["type"] == "http.response.body":
+                    for line in msg.get("body", b"").splitlines():
+                        if line.startswith(b"data: {"):
+                            meta = json.loads(line[6:]).get("meta_info", {})
+                            output_times.append(
+                                (
+                                    meta.get("id"),
+                                    meta.get("completion_tokens"),
+                                    time.perf_counter(),
+                                )
+                            )
+
+            return await s.app(scope, receive, traced_send)
         return await s.app(scope, receive, send)
 
+    output_times = []
     server = uvicorn.Server(uvicorn.Config(limited, lifespan="on", log_level="warning"))
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", args.port))
@@ -70,6 +88,12 @@ def http(engine):
         finally:
             server.should_exit = True
             worker.join()
+            if output_times:
+                from pathlib import Path
+
+                (Path(os.environ["GRANULEKV_TP_GATE_RUN"]) / "sse.json").write_text(
+                    json.dumps(output_times)
+                )
 
 
 def events(run, rank):
@@ -145,26 +169,10 @@ def delta(a, b):
     return {k: v - a.get(k, 0) for k, v in b.items() if isinstance(v, (float, int))}
 
 
-def measure(url, run, data, control, tok, group, n, rate, label):
+def replay(url, run, tok, rows, rate, label):
     from sglang.benchmark import serving
-    from sglang.benchmark.datasets.frozen_prefix import FrozenPrefixDataset
 
-    path = data / f"{group}-{n}.json"
-    rows = FrozenPrefixDataset(str(path), n).load(tok)
-    # A negative rate is the fixed-interval correctness probe. Zero is saturation.
-    if rate <= 0:
-        for i, row in enumerate(rows):
-            row.timestamp = i * 250 if rate < 0 else 0
-    for row in rows:
-        row.extra_request_body["rid"] = label + "-" + row.extra_request_body["rid"]
-    before = control("corpus-group-" + group, label + "-before")
-    for rank in before["ranks"]:
-        ensure(
-            rank["host_free"] == rank["host_size"]
-            and rank["gpu_free"] == rank["gpu_size"]
-            and rank["gpu_size"] == 65536,
-            "unexpected cold residency or GPU budget",
-        )
+    n = len(rows)
     args = NS(
         dataset_name="frozen-prefix",
         backend="sglang",
@@ -193,7 +201,7 @@ def measure(url, run, data, control, tok, group, n, rate, label):
         image_resolution=None,
     )
     serving.set_global_args(args)
-    result = asyncio.run(
+    return asyncio.run(
         serving.benchmark(
             backend="sglang",
             api_url=url + "/generate",
@@ -215,6 +223,28 @@ def measure(url, run, data, control, tok, group, n, rate, label):
             mooncake_slowdown_factor=1 / rate if rate > 0 else 1,
         )
     )
+
+
+def measure(url, run, data, control, tok, group, n, rate, label):
+    from sglang.benchmark.datasets.frozen_prefix import FrozenPrefixDataset
+
+    path = data / f"{group}-{n}.json"
+    rows = FrozenPrefixDataset(str(path), n).load(tok)
+    # A negative rate is the fixed-interval correctness probe. Zero is saturation.
+    if rate <= 0:
+        for i, row in enumerate(rows):
+            row.timestamp = i * 250 if rate < 0 else 0
+    for row in rows:
+        row.extra_request_body["rid"] = label + "-" + row.extra_request_body["rid"]
+    before = control("corpus-group-" + group, label + "-before")
+    for rank in before["ranks"]:
+        ensure(
+            rank["host_free"] == rank["host_size"]
+            and rank["gpu_free"] == rank["gpu_size"]
+            and rank["gpu_size"] == 65536,
+            "unexpected cold residency or GPU budget",
+        )
+    result = replay(url, run, tok, rows, rate, label)
     drain_start = time.perf_counter()
     after = control("status", label + "-after")
     drain_s = time.perf_counter() - drain_start
@@ -350,48 +380,12 @@ def serve(engine, control, run, data):
     rows = FrozenPrefixDataset(str(data / "A-8.json"), 8).load(tok)
     with http(engine) as url:
         diagnostics(url, control, run, rows)
-        start = time.monotonic()
-        for group in "ABC":
-            measure(url, run, data, control, tok, group, 8, -1, "smoke-" + group)
-        pilot = measure(url, run, data, control, tok, "A", 8, 0, "calibration")
-        rate = pilot["throughput"]
-        n = choose_size(pilot["http_s"], rate, 1450 - (time.monotonic() - start))
-        (run / "matrix.json").write_text(json.dumps(dict(seed=42, n=n, rps=rate)))
-        for group in "ABC":
-            for factor, label in ((0.5, "low"), (0.9, "high")):
-                measure(
-                    url,
-                    run,
-                    data,
-                    control,
-                    tok,
-                    group,
-                    n,
-                    rate * factor,
-                    label + "-" + group,
-                )
-        (run / "read-mode").write_text("auto time")
-        auto = measure(url, run, data, control, tok, "A", n, rate * 0.9, "auto-A")
-        baseline = load(run / "high-A.json")
-        for old, new in zip(baseline["ranks"], auto["ranks"], strict=True):
-            ensure(
-                old["io"]["readv_segments"] == new["io"]["readv_segments"]
-                and old["io"]["readv_commands"] > new["io"]["readv_commands"],
-                "Auto did not reduce commands over the same SSD payload",
-            )
-        pairs = list(
-            zip(baseline["requests_detail"], auto["requests_detail"], strict=True)
-        )
-        (run / "pair.json").write_text(
-            json.dumps(
-                dict(
-                    same_text=sum(a["output"] == b["output"] for a, b in pairs),
-                    requests=n,
-                    baseline_s=baseline["http_s"],
-                    auto_s=auto["http_s"],
-                )
-            )
-        )
+        if os.environ.get("GKV_PIPELINE"):
+            from pipeline_cases import run_cases
+
+            run_cases(url, run, data, control, tok)
+        else:
+            original_matrix(url, run, data, control, tok)
     control("cold", "end-cold")
     final = control("verify", "end-verify")
     for rank in final["ranks"]:
@@ -401,3 +395,46 @@ def serve(engine, control, run, data):
             and rank["host_size"] == rank["host_free"],
             "final KV verification failed",
         )
+
+
+def original_matrix(url, run, data, control, tok):
+    start = time.monotonic()
+    for group in "ABC":
+        measure(url, run, data, control, tok, group, 8, -1, "smoke-" + group)
+    pilot = measure(url, run, data, control, tok, "A", 8, 0, "calibration")
+    rate = pilot["throughput"]
+    n = choose_size(pilot["http_s"], rate, 1450 - (time.monotonic() - start))
+    (run / "matrix.json").write_text(json.dumps(dict(seed=42, n=n, rps=rate)))
+    for group in "ABC":
+        for factor, label in ((0.5, "low"), (0.9, "high")):
+            measure(
+                url,
+                run,
+                data,
+                control,
+                tok,
+                group,
+                n,
+                rate * factor,
+                label + "-" + group,
+            )
+    (run / "read-mode").write_text("auto time")
+    auto = measure(url, run, data, control, tok, "A", n, rate * 0.9, "auto-A")
+    baseline = load(run / "high-A.json")
+    for old, new in zip(baseline["ranks"], auto["ranks"], strict=True):
+        ensure(
+            old["io"]["readv_segments"] == new["io"]["readv_segments"]
+            and old["io"]["readv_commands"] > new["io"]["readv_commands"],
+            "Auto did not reduce commands over the same SSD payload",
+        )
+    pairs = list(zip(baseline["requests_detail"], auto["requests_detail"], strict=True))
+    (run / "pair.json").write_text(
+        json.dumps(
+            dict(
+                same_text=sum(a["output"] == b["output"] for a, b in pairs),
+                requests=n,
+                baseline_s=baseline["http_s"],
+                auto_s=auto["http_s"],
+            )
+        )
+    )

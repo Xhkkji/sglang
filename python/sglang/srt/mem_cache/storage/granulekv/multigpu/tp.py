@@ -111,12 +111,15 @@ class TPCoordinator(SparseEngineCoordinator):
         self.tp_context.stage('publish-native-prefix',
                               lambda: self.prefix_catalog.logical.publish(req, record))
 
+    def _candidate_digest(self, req):
+        return hashlib.sha256(json.dumps(list(req.origin_input_ids)).encode()).hexdigest()
+
     def prepare_restore_batch(self, scheduler, running_batch):
         snapshot = []
         for req in scheduler.waiting_queue:
             match = self.match_request(req)
             snapshot.append((req.rid, req.extra_key, req.cache_salt, len(req.origin_input_ids),
-                hashlib.sha256(json.dumps(list(req.origin_input_ids)).encode()).hexdigest(),
+                self._candidate_digest(req),
                 None if match is None else match[1]))
         self.tp_context.agree('restore-candidates', snapshot)
         result = super().prepare_restore_batch(scheduler,running_batch)

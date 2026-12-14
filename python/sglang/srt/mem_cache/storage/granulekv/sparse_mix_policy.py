@@ -118,6 +118,9 @@ class VllmMixPrefetch:
                 budget = self.manager.admission.config.working_set_bound(
                     self.manager.admission.query_heads, self.manager.admission.max_query_tokens)
                 room = min(len(ledger.free), max(0, ledger.capacity-budget))
+                probe = getattr(self, "rolling_probe", None)
+                if probe is not None:
+                    probe(self, plan, layer, room)
                 predicted = []
                 for p in plan.predicted[layer-plan.start]:
                     key = self.keys[p]

@@ -1,0 +1,130 @@
+import pytest
+from pipeline_cases import validate
+from pipeline_report import union, duration, overlap, blocked, summarize_spans
+
+
+def test_no_double_count():
+    assert union([(4, 6), (3, 5), (4, 4), (8, 9)]) == [(3, 6), (8, 9)]
+    assert duration([(1, 8), (2, 5)], 0, 4) == 3
+    assert overlap([(0, 5), (4, 6)], [(2, 3), (4, 8)]) == 3
+    assert (
+        blocked([dict(admitted=0, retired=5), dict(admitted=2, retired=4)], 1, 6) == 2
+    )
+    with pytest.raises(ValueError):
+        union([(1, 0)])
+
+
+def test_overlapping_waits():
+    s = summarize_spans(
+        [
+            ("gpu_wait", 1, 2, {}),
+            ("join", 1, 3, {}),
+            ("transfer_wait", 2, 4, {}),
+            ("cuda_attention", 5, 7, {}),
+        ],
+        [(0, 3), (5, 6)],
+    )
+    assert (
+        s["wait_union_s"] == 3
+        and s["read_wait_overlap_s"] == 2
+        and s["read_attention_overlap_s"] == 1
+    )
+
+
+def test_frozen_offset():
+    validate("serve", "D0,D1,D1-2,high-A", None)
+    validate("serve", "D1,D2,D3,D4,D5", 7.8)
+    for args in [
+        ("serve", "D1", None),
+        ("build", "D0", None),
+        ("serve", "D1,D1", 1),
+        ("serve", "high-A", float("nan")),
+    ]:
+        with pytest.raises(ValueError):
+            validate(*args)
+
+
+def test_analysis_rejects_missing_rank_and_unpaired_record(tmp_path):
+    import json
+    from pipeline_report import analyze
+
+    (tmp_path / "owner.log").write_text("")
+    (tmp_path / "events-0.jsonl").write_text(
+        json.dumps(dict(rid="a", tokens=17)) + "\n"
+    )
+    (tmp_path / "events-1.jsonl").write_text("")
+    with pytest.raises(ValueError, match="mismatch"):
+        analyze(tmp_path, [])
+    (tmp_path / "events-0.jsonl").write_text('{"rid":"a"}\n' * 2)
+    with pytest.raises(ValueError, match="duplicate"):
+        analyze(tmp_path, [])
+
+
+def test_short_trace_reconstruction(tmp_path):
+    import json
+    from pipeline_report import report
+
+    row = dict(rid="x", send=2, ttft=1, e2e=5)
+    req = dict(arrival=2.1, admitted=2.9, retired=7, output=3)
+    (tmp_path / "d.json").write_text(
+        json.dumps(dict(requests_detail=[row], through_release_s=5, http_s=5, ranks=[]))
+    )
+    (tmp_path / "d.jsonl").write_text(json.dumps(dict(itls=[[3, 1]])))
+    r = report(tmp_path, "d", [], dict(x=req), trace=True)
+    assert r["requests"][0]["gap"] == [1, 4]
+    assert (tmp_path / "d.trace.json.gz").is_file()
+
+
+def test_fifo_producer_consumer():
+    from pipeline_report import dispatch_gaps
+
+    a, b = dict(rids=["a"]), dict(rids=["b"])
+    spans = [
+        ("forward", 1, 2, a),
+        ("forward", 2, 5, b),
+        ("result", 5, 6, a),
+        ("result", 6, 7, b),
+    ]
+    assert list(dispatch_gaps(spans))[0][1:3] == (2, 5)
+    with pytest.raises(ValueError):
+        list(dispatch_gaps(spans[:2] + spans[3:]))
+
+
+def test_pairing_rejects_workload_and_volume_drift():
+    from pipeline_compare import compare
+
+    x = dict(
+        label="D1",
+        offset=7,
+        requests_detail=[dict(rid="x", output="a")],
+        ranks=[dict(io=dict(cpu_read_bytes=1, gpu_read_bytes=2), unique_bytes=3)],
+    )
+    assert compare(x, dict(x, requests_detail=[dict(rid="x", output="b")]))[
+        "text_mismatch_indices"
+    ] == [1]
+    with pytest.raises(ValueError):
+        compare(x, dict(x, offset=8))
+    with pytest.raises(ValueError):
+        compare(x, dict(x, ranks=[dict(x["ranks"][0], unique_bytes=4)]))
+
+
+def test_diagnostic_clips_nested_waits_and_separates_consumption():
+    from pipeline_stalls import details
+
+    a = dict(rids=["old"], mode="DECODE")
+    b = dict(rids=["cold"], mode="EXTEND")
+    s = [
+        ("forward", 0, 1, a),
+        ("forward", 2, 5, b),
+        ("join", 2, 4, {}),
+        ("transfer_wait", 3, 4, {}),
+        ("result", 5, 6, a),
+        ("result", 6, 7, b),
+    ]
+    r = details(s, "old", "cold", 1, 5)
+    assert (
+        r["own_forward"],
+        r["new_extend"],
+        r["wait_for_result_processing"],
+        r["wait"],
+    ) == (0, 3, 4, 2)
