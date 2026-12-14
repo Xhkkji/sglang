@@ -105,3 +105,25 @@ A40 TP2、Qwen2.5-14B-Instruct-1M BF16、seed 42，锁定 D0 第 8 个输出为 
 ### V1 提前两个窗口
 
 在同一 serve 命令指定 --pipeline v1，沿用 V0 的 --offset 与 --cases。该实验只在独立服务进程安装适配器。TP 准入一致且请求行、共享引用和私有尾页已分配后，预先执行现有窗口 0 和 4 的 arm。原来的 before_layer 去重，仍由实际消费路径等待、发布与释放。窗口状态只观察 SSD Future，不能作为 Attention、H2D 或全页可读的凭据。每 rank 的 .pipeline 文件在空闲时写出。用 pipeline_windows.py 加运行目录核对两卡批次、顺序、窗口、命令区间和实际 Decode 重叠。lead_s 包含构造和提交开销，read_before_extend_s 只统计 owner 已经在读的部分。
+
+### V2 单步 Bubble
+
+在相同 --offset 下使用 --pipeline v2。只针对已分配的一条新 Extend 和一条独立 Decode，最多暂存一批、运行一步。复用原生 running_batch、结果队列和逐层窗口消费，不修改 HiCache 消费者或产品路由。两个窗口都必须仍有 CPU 补集和 GPU 目标，对端也须满足条件。给定每卡 1,949 个新页、8 层，按 V0 第二个窗口开始构造描述符至均就绪的约 450 ms（Auto 384 ms），分别取 440 和 370 ms。按两窗口实际读字节向下缩放并扣除已用时间。取两卡较短的估计剩余时间，与较慢一侧同请求、同 4K 区间的最近 3–5 次单请求 Decode 中位时长乘 1.05 比较。只用已排入混合队列的两个窗口。该经验估计限定本机本配置，会受提交抖动和执行争用影响。
+
+运行时要求双卡判断一致，真实在途页不得依赖另一个会话的未完成写入。只要任一侧热命中、已完成、余量不足、样本不足、即将结束或发现依赖，就立即使用 V1。真正的读失败会隔离。下一轮优先恢复原批，重新验证代次和窗口，不再准入。仅实验进程的 idle 和 abort 能看见暂存批。取消时先排空原会话再释放请求行，独立请求意外提前结束时先完成暂存窗口并交还预留，再走原释放检查。
+
+```bash
+python "$t/loogle_run.py" serve "$e/data" "$run-v2" --pipeline v2 --offset "$(cat "$run-base/offset.json")" \
+  --cases D0,D1,D1-2,D1-3,D2,D3,D4,D5,high-A,auto-A,low-A,high-B,low-B,high-C,low-C
+python "$t/pipeline_report.py" "$run-v2" > "$run-v2/report.json"
+python "$t/pipeline_windows.py" "$run-v2" > "$run-v2/windows.json"
+python "$t/pipeline_compare.py" "$run-base" "$run-v2" --cases D0,D1,D1-2,D1-3,high-A
+```
+
+计时矩阵后单独用 /abort_request 验证暂存期间取消。日志区分 retained abort PASS 与没有触发，未触发不能算通过。窗口报告以 owner 读区间和 Decode 的 run_batch 主机区间求交，不代表 GPU 核函数占满这些时间。连续三个 ITL 的最慢总和用于检查停顿是否转移。禁止把所有版本的同名用例当成同一时间、同一并发下的逐 token 数值证明。
+
+### 本机验收结论（2026-12-14）
+
+固定 7.806506 秒插入 D1，每版本 3 次。旧请求最大 ITL 中位数 V0 / V1 / V2 为 4.661 / 4.604 / 2.907 秒。对应最慢连续 3 个 ITL 总和的中位数为 6.634 / 6.574 / 5.770 秒，新请求 TTFT 中位数 5.509 / 5.510 / 5.463 秒。V2 仅 2 次触发，在两卡各有约 365–370 ms 的 Decode 提交区间落入实盘读。第 3 次未触发，最大 ITL 4.845 秒。计时外另有一次暂存中 HTTP 取消，双卡均未执行被取消请求的 forward，原请求完成 20 token。
+
+三组正式轨迹共 48 请求，与原有 32 KiB 基线逐条文本一致，读放大 1。27 次单条新请求与一条在跑请求相遇，Bubble 触发为 0。低档 24 条耗时合计 498.487 → 497.024 秒，高档 350.133 → 351.207 秒。高档三组关键插入均出现一侧约 0.61 秒的窗口准备至决策耗时，另一侧约 0.09 秒。此时两个已提交窗口不足以再容纳一步 Decode。高档 P95 TTFT 32.970 → 33.365 秒。Auto-A 同样未触发。V2 保持实验选项，不作为默认优化。

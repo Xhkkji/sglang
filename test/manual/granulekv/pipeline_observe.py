@@ -1,6 +1,7 @@
 """Opt in from the TP2 serve child only. Flush lightweight timing records at idle."""
 
 import json
+import os
 from pathlib import Path
 from time import perf_counter
 
@@ -10,7 +11,14 @@ def install(version):
     from sglang.srt.mem_cache.storage.granulekv.multigpu.pipeline import EarlyRestore
     from sglang.srt.mem_cache.storage.granulekv.multigpu.tp import TPCoordinator
 
-    if version != "v1":
+    if version == "v2":
+        from sglang.srt.mem_cache.storage.granulekv.multigpu.bubble import BubbleRestore
+
+        factory = BubbleRestore
+        install_hold_hooks(Scheduler)
+    elif version == "v1":
+        factory = EarlyRestore
+    else:
         raise ValueError("unknown experiment")
     admit = TPCoordinator.prepare_restore_batch
     run = Scheduler.run_batch
@@ -20,7 +28,7 @@ def install(version):
         if not hasattr(self, "restore_pipeline"):
             if not self.overlap_enabled or self.runtime.connector.corpus_build:
                 raise ValueError("TP2 serve with overlap required")
-            self.restore_pipeline = EarlyRestore()
+            self.restore_pipeline = factory()
         return admit(self, scheduler, running_batch)
 
     def forward(self, batch, *a, **kw):
@@ -28,6 +36,10 @@ def install(version):
         pipe = getattr(engine, "restore_pipeline", None)
         if pipe is None:
             return run(self, batch, *a, **kw)
+        if getattr(pipe, "held", None) and engine.tp_context.rank == 0:
+            rid = pipe.held[0].reqs[0].rid
+            if rid in ("held-cancel-0-restore", "held-cancel-1-restore"):
+                (Path(os.environ["GRANULEKV_TP_GATE_RUN"]) / rid).touch()
         start = perf_counter()
         result = run(self, batch, *a, **kw)
         pipe.events.append(
@@ -62,3 +74,26 @@ def install(version):
     TPCoordinator.prepare_restore_batch = prepare
     Scheduler.run_batch = forward
     Scheduler.granulekv_experiment = report
+
+
+def install_hold_hooks(scheduler):
+    """Expose the prepared batch to the existing HTTP abort and idle boundaries."""
+    collect = scheduler.collect_inflight_reqs
+    idle = scheduler.is_fully_idle
+
+    def retained(self):
+        engine = getattr(getattr(self, "tree_cache", None), "granulekv_sparse", None)
+        return getattr(getattr(engine, "restore_pipeline", None), "held", None)
+
+    def inflight(self):
+        reqs = collect(self)
+        held = retained(self)
+        if held is not None:
+            reqs.update(held[0].reqs)
+        return reqs
+
+    def quiescent(self, *args, **kwargs):
+        return retained(self) is None and idle(self, *args, **kwargs)
+
+    scheduler.collect_inflight_reqs = inflight
+    scheduler.is_fully_idle = quiescent

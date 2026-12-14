@@ -34,6 +34,35 @@ def audit_windows(events, rows, batches):
             and x["begin"] >= start
             and x["end"] <= forward
         ]
+        decisions = [x for x in events if x["event"] == "decision" and x["rid"] == rid]
+        resume = [x for x in events if x["event"] == "resume" and x["rid"] == rid]
+        hold = bool(decisions) and decisions[0]["decision"] == "hold"
+        if (
+            len(decisions) > 1
+            or len(resume) != int(hold)
+            or (decisions and decisions[0]["generation"] != arms[0]["generation"])
+            or (
+                hold
+                and (
+                    len(decodes) != 1
+                    or resume[0]["decision"] != "resume"
+                    or not start
+                    <= decisions[0]["at"]
+                    <= decodes[0][0]
+                    < decodes[0][1]
+                    <= resume[0]["at"]
+                    <= forward
+                    or decisions[0]["remaining"] < decisions[0]["cost"]
+                    or not any(
+                        e.get("begin") == decodes[0][0]
+                        and e.get("rids") == [decisions[0]["old"]]
+                        for e in events
+                    )
+                )
+            )
+            or (not hold and decodes)
+        ):
+            raise ValueError("inconsistent held batch or unauthorized Decode")
         physical = []
         for x in batches:
             t = x["done_monotonic_ns"] / 1e9
@@ -52,6 +81,8 @@ def audit_windows(events, rows, batches):
             dict(
                 rid=rid,
                 early_bytes=first,
+                decision=decisions[0] if decisions else None,
+                hold_s=resume[0]["at"] - decisions[0]["at"] if hold else 0,
                 lead_s=forward - start,
                 decode_steps=len(decodes),
                 decode_s=duration(decodes),
@@ -88,6 +119,10 @@ def analyze(folder, labels):
                     "rids",
                     "lengths",
                     "decision",
+                    "old",
+                    "reason",
+                    "remaining",
+                    "cost",
                 )
             )
 

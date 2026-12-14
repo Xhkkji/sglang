@@ -138,5 +138,8 @@ class EarlyRestore:
                     )
             return reads
 
-        coordinator.tp_context.stage("early-restore", issue)
+        reads = coordinator.tp_context.stage("early-restore", issue)
+        return self.decide(coordinator, batch, running, reads)
+
+    def decide(self, coordinator, batch, running, reads):
         return batch, running

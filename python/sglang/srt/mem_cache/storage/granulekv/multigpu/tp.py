@@ -115,6 +115,10 @@ class TPCoordinator(SparseEngineCoordinator):
         return hashlib.sha256(json.dumps(list(req.origin_input_ids)).encode()).hexdigest()
 
     def prepare_restore_batch(self, scheduler, running_batch):
+        pipeline = getattr(self, "restore_pipeline", None)
+        if getattr(pipeline, "held", None) is not None:
+            # Keep the same request row, admission, step and window tickets.
+            return pipeline.resume(self, scheduler, running_batch)
         snapshot = []
         for req in scheduler.waiting_queue:
             match = self.match_request(req)
@@ -127,7 +131,6 @@ class TPCoordinator(SparseEngineCoordinator):
         if self.overlap_enabled and result[0] is not None:
             for req in result[0].reqs:
                 self.sessions[req.rid].defer_tail_commit = True
-        pipeline = getattr(self, "restore_pipeline", None)
         if pipeline is not None and result[0] is not None:
             return pipeline.prepare(self, *result)
         return result
@@ -144,6 +147,9 @@ class TPCoordinator(SparseEngineCoordinator):
 
     def release(self, req):
         self.tp_context.agree('release', req.rid)
+        pipeline = getattr(self, "restore_pipeline", None)
+        if getattr(pipeline, "held", None) is not None:
+            pipeline.before_release(self, req)
         def finish():
             session = self.sessions.get(req.rid)
             if session is not None and session.defer_tail_commit and req.output_ids:

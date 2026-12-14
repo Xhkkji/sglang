@@ -67,6 +67,13 @@ def compare(a, b):
     return dict(text_mismatch_indices=changed, io_delta=io_delta)
 
 
+def burst(gaps, count=3):
+    """Worst contiguous count ITLs for a request, not the sum of top outliers."""
+    if count < 1 or len(gaps) < count:
+        raise ValueError("not enough streaming samples")
+    return max(sum(gaps[i : i + count]) for i in range(len(gaps) - count + 1))
+
+
 def metrics(folder, cases):
     data = analyze(folder, cases)
 
@@ -82,12 +89,16 @@ def metrics(folder, cases):
     gaps = [
         v for c in cases for row in load(folder / (c + ".jsonl"))["itls"] for v in row
     ]
+    worst_three = [
+        burst(row) for c in cases for row in load(folder / (c + ".jsonl"))["itls"]
+    ]
     seconds = sum(v["seconds"] for v in data.values())
     return dict(
         http_s=seconds,
         requests=len(rows),
         rps=len(rows) / seconds,
         itl=stats(gaps),
+        max_three_itls_per_request=stats(worst_three),
         **{
             k: stats([r[k] for r in rows])
             for k in ("ttft", "queue", "e2e", "tpot", "service", "itl_max")

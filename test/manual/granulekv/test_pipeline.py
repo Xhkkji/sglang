@@ -156,13 +156,56 @@ def test_windows_do_not_count_peer_io_or_repeat_arms():
         transferred_bytes=100,
     )
     rows = [dict(rid="x")]
-    result = audit_windows(arms + [decode, extend], rows, [read])[0]
+    with pytest.raises(ValueError, match="unauthorized"):
+        audit_windows(arms + [decode, extend], rows, [read])
+    decision = dict(
+        event="decision",
+        rid="x",
+        generation=3,
+        old="old",
+        decision="hold",
+        cost=0.5,
+        remaining=1,
+        at=2,
+    )
+    resume = dict(event="resume", rid="x", decision="resume", at=3)
+    result = audit_windows(arms + [decision, decode, resume, extend], rows, [read])[0]
     assert result["read_decode_s"] == pytest.approx(0.8)
     assert (
-        audit_windows(arms + [decode, dict(extend, rids=["x", "y"])], rows, [read])[0][
+        audit_windows(arms + [dict(extend, rids=["x", "y"])], rows, [read])[0][
             "physical_window_count"
         ]
         is None
     )
     with pytest.raises(ValueError):
         audit_windows(arms + arms + [extend], rows, [read])
+
+
+def test_held_batch_visible_to_abort_and_idle():
+    from pipeline_observe import install_hold_hooks
+    from types import SimpleNamespace as NS
+
+    class Scheduler:
+        def is_fully_idle(self, for_health_check=False):
+            return True
+
+        def collect_inflight_reqs(self):
+            return {"a"}
+
+    install_hold_hooks(Scheduler)
+    scheduler = Scheduler()
+    assert scheduler.is_fully_idle()
+    pipe = NS(held=(NS(reqs=["b"]), ()))
+    scheduler.tree_cache = NS(granulekv_sparse=NS(restore_pipeline=pipe))
+    assert not scheduler.is_fully_idle(for_health_check=True)
+    assert scheduler.collect_inflight_reqs() == {"a", "b"}
+    pipe.held = None
+    assert scheduler.is_fully_idle() and scheduler.collect_inflight_reqs() == {"a"}
+
+
+def test_consecutive_gaps():
+    from pipeline_compare import burst
+
+    assert burst([5, 1, 1, 4, 3]) == 8
+    with pytest.raises(ValueError):
+        burst([2])

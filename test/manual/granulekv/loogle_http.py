@@ -384,6 +384,10 @@ def serve(engine, control, run, data):
             from pipeline_cases import run_cases
 
             run_cases(url, run, data, control, tok)
+            if os.environ["GKV_PIPELINE"] == "v2":
+                from pipeline_cancel import cancel_held
+
+                cancel_held(url, run, rows, control)
         else:
             original_matrix(url, run, data, control, tok)
     control("cold", "end-cold")
