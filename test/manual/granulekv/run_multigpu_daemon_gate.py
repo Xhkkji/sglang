@@ -1,5 +1,6 @@
 """Two real IPC clients under private MPS. Uses fixed isolated SSD49 scratch."""
 import argparse
+from dataclasses import asdict
 import json
 import os
 from pathlib import Path
@@ -57,7 +58,8 @@ def child(rank, deployment):
     for h in handles: wait(h)
     assert torch.equal(raw[:len(expected)],expected)
     # Reject sibling/protected writes before native submission.
-    for forbidden in (4096, 30064775168 if rank==0 else 15032389632):
+    from granulekv.multigpu.g202 import STARTS
+    for forbidden in (4096, STARTS[1-rank], base-4096, base+c.config['ssd_bytes']):
         from granulekv.regions import RegisteredRegion, validate_descriptors
         try:
             validate_descriptors(dict(descriptors=dict(operations=[1],ssd_byte_offsets=[forbidden],
@@ -80,6 +82,8 @@ def main():
     p.add_argument('--curve-trace',type=Path,
                    help='Run independent real IO curves using a closed 128K trace. Overwrites rank scratch.')
     args=p.parse_args()
+    sys.path.insert(0, str(GKV/'gids_module'))
+    from granulekv.multigpu.g202 import g202_leases
     curve = args.curve_trace is not None
     if curve:
         if (not args.run or not args.run.is_absolute() or args.rank is not None
@@ -99,10 +103,8 @@ def main():
     args.run.mkdir(parents=True,exist_ok=False)
     control=Path(tempfile.mkdtemp(prefix='gkv-tp2-',dir='/dev/shm'))
     deployment=control/'deployment.json'
-    starts=(15032389632,30064775168,45097160704)
     data=dict(version=1,bdf='0000:49:00.0',serial='PHAO235601Q31P9EGN',tp_size=2,
-        deployment_id=uuid.uuid4().hex,ranks=[dict(rank=i,gpu_uuid=GPUS[i],device_index=i,
-        offset=starts[i],length=starts[i+1]-starts[i]) for i in range(2)])
+        deployment_id=uuid.uuid4().hex,ranks=[asdict(x) for x in g202_leases(GPUS)])
     deployment.write_text(json.dumps(data,indent=2)+'\n')
     (args.run/'control-path.txt').write_text(str(control)+'\n')
     env=dict(os.environ,CUDA_VISIBLE_DEVICES=','.join(GPUS),
@@ -200,7 +202,6 @@ Path(os.environ['GRANULEKV_TP_GATE_RUN'],'preflight.json').write_text(json.dumps
         while not all((control/'control'/f'rank-{i}'/'control.bin').exists() for i in range(2)):
             # Protocol filename is authoritative, do not guess from class name.
             from pathlib import Path as _Path
-            sys.path.insert(0,str(GKV/'gids_module'))
             from granulekv.protocol import CONTROL_FILE
             if all((control/'control'/f'rank-{i}'/CONTROL_FILE).exists() for i in range(2)): break
             if owner.poll() is not None or time.monotonic()>deadline:

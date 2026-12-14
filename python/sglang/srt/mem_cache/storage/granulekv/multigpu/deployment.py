@@ -2,12 +2,13 @@
 import json
 import os
 from pathlib import Path
-from ..config import APPROVED_START, APPROVED_END, TARGET, SERIAL
-from ..persistent_prefix import registry
+from ..config import TARGET, SERIAL, load_config
+from ..persistent_prefix import registry, sha256_file
 
 
 def read_deployment(path):
-    from granulekv.multigpu.deployment import RankLease, validate_leases
+    from granulekv.multigpu.deployment import RankLease
+    from granulekv.multigpu.g202 import PREFIX, validate_g202
     data = json.loads(Path(path).read_text())
     if (data.get('version') != 1 or data.get('bdf') != TARGET or data.get('serial') != SERIAL
             or data.get('tp_size') != 2 or not isinstance(data.get('deployment_id'), str)
@@ -15,12 +16,12 @@ def read_deployment(path):
         raise ValueError('invalid reviewed TP2 deployment')
     int(data['deployment_id'], 16)
     record = registry()
-    if record is None or (record['start'], record['end']) != (4096, 15032389632):
+    if (record is None or record['state'] != 'READY'
+            or (record['start'], record['end']) != PREFIX
+            or record['config'] != load_config()
+            or sha256_file(Path(record['directory']) / 'manifest.json') != record['manifest_sha256']):
         raise ValueError('protected prefix registry changed')
-    leases = validate_leases(tuple(RankLease(**item) for item in data['ranks']),
-        (APPROVED_START, APPROVED_END), ((record['start'], record['end']),))
-    if len(leases) != 2 or tuple(x.device_index for x in leases) != (0, 1):
-        raise ValueError('one local visible device per TP rank required')
+    leases = validate_g202(tuple(RankLease(**item) for item in data['ranks']))
     visible = os.environ.get('CUDA_VISIBLE_DEVICES', '').split(',')
     if visible != [x.gpu_uuid for x in leases]:
         raise ValueError('visible GPU UUID order differs from deployment')

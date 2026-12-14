@@ -44,3 +44,13 @@ def test_no_false_contiguity():
     a["size"][1] = 1
     with pytest.raises(ValueError):
         summarize(a)
+
+
+def test_trace_respects_captured_lease():
+    size = 56 * 1024**3
+    last = rows([size // UNIT - 1])
+    assert summarize(last, size)["all/original_direct_32"]["commands"] == 1
+    with pytest.raises(ValueError):
+        summarize(last)
+    with pytest.raises(ValueError):
+        summarize(rows([size // UNIT]), size)

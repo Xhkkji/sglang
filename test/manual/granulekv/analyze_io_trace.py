@@ -70,13 +70,13 @@ def evaluate(a, direct, limit):
     return result
 
 
-def summarize(a):
+def summarize(a, rank_bytes=14 * 1024**3):
     if not (
         len(a)
         and (a["size"] == UNIT).all()
         and (a["ssd"] % UNIT == 0).all()
         and (a["offset"] % 4096 == 0).all()
-        and (a["ssd"] < 14 * 1024**3).all()
+        and (a["ssd"] <= rank_bytes - UNIT).all()
     ):
         raise ValueError("unexpected TP2 geometry")
     ordered = a[np.argsort(a["ssd"], kind="stable")]
@@ -97,6 +97,11 @@ def summarize(a):
 def analyze(folder):
     data = json.loads((folder / "model-result.json").read_text())
     assert data["status"] == "PASS" and data["real_ssd"] and data["page_size"] == 16
+    # Old traces predate the expansion. Honor the lease captured with each run.
+    deployment = folder / "deployment.json"
+    sizes = {0: 14 * 1024**3, 1: 14 * 1024**3}
+    if deployment.exists():
+        sizes = {r["rank"]: r["length"] for r in json.loads(deployment.read_text())["ranks"]}
     totals = defaultdict(Counter)
     for case in data["cases"]:
         n = case["tokens"]
@@ -112,7 +117,7 @@ def analyze(folder):
                     else:
                         for target, mask in [("gpu", a["gpu"]), ("cpu", ~a["gpu"])]:
                             seen[f"{target}_read_bytes"] += int(a["size"][mask].sum())
-                    for key, counters in summarize(a).items():
+                    for key, counters in summarize(a, sizes[rank]).items():
                         totals[f"{n}/{rank}/{label}/{kind}/{key}"].update(counters)
                 if label == "populate":
                     assert seen == {"cpu_write_bytes": n // 16 * SLOT}, seen
