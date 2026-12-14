@@ -46,3 +46,32 @@ python "$t/loogle_run.py" verify "$e/data" "$e/verify-$(date +%s)"
 
 退出时检查 result.json 的 PASS、两 rank 和 owner 的 dma_closed、mps_stopped 和 libnvm 引用计数。
 未确认 DMA 关闭时保留进程和资源，不强杀、不切换驱动。
+
+## 从已有持久池打流
+
+本机已有 READY 和固定数据目录，只运行 serve。以下命令在 sglang 根目录、xhk 的 sglang-strata-a40 环境运行。启动器按 GPU UUID 核对空闲状态，再启动独立 MPS 与双卡 IO。
+
+```bash
+t=test/manual/granulekv
+root="$(realpath ..)"
+e="$root/experiments/gkv_loogle_tp2_20261214"
+export SGLANG_GRANULEKV_ROOT="$root/GranuleKV"
+export PYTHONPATH="$root/GranuleKV/gids_module:$root/sglang/python"
+export LD_LIBRARY_PATH="$root/GranuleKV/bam/build/lib:${LD_LIBRARY_PATH:-}"
+export OMP_NUM_THREADS=2
+run="$e/serve-$(date +%s)"
+python "$t/loogle_run.py" serve "$e/data" "$run" &&
+    python "$t/loogle_summary.py" "$run" > "$run/summary.json"
+```
+
+启动时读取权重指纹，重新导入两份清单并完整回读 SSD。每卡 GPU 限制 65,536 个 token 槽位，CPU 预算 16 GiB，双卡共享一个调度队列，同时至多运行 2 个请求。CPU 保存的选块摘要另计。服务只监听本机 31871，使用 SGLang 的 ASGI 应用、原生 /generate 流式输出和 benchmark.serving.benchmark。控制请求使用 Engine RPC。所有阶段完成后会自动关闭。
+
+1. 使用同一问题两次冷读，比较选块摘要和输出 token。再检查末 token 变更和流式取消。诊断均排除在计时之外。
+2. 三组各 4 篇文档，每组 8 个问题，按 250 ms 间隔错峰进入。再以 A 组 8 个同时到达标定吞吐。
+3. 低、高目标到达率分别取标定吞吐的 50% 与 90%。采用 seed 42 的指数到达间隔和固定顺序。每组按统一规模回放 32、16 或 8 个请求，按标定估计约 1450 秒预算选取，至少每篇 2 个问题。实际用时受排队和预热影响，预算不包含启动、诊断和末尾整池校验。客户端不限制并发，服务端可以动态组批。
+4. 主矩阵使用 32 KiB K/V 合并。A 组高目标速率另跑 Auto，允许连续地址按窗口最多合并到 128 KiB，对照逻辑片段和实际命令。每一轮仅在空闲边界冷清 CPU/GPU 并启用当前组的逻辑前缀，组内复用，保留 12 篇的 SSD 目录。
+5. 全程使用实际问题后缀、贪心解码、固定 32 输出 token、ignore_eos 和 stream_interval=1。正式轨迹取各文档源顺序前若干题，本次均为 shortdep_qa。当前只接受已登记且按完整页命中的文档，问题后缀最多 1024 token，不支持未命中文档在线建池。
+
+每轮同名 JSONL 为官方客户端输出，JSON 记录两 rank 的计数差、分请求时延、队列、首见和复用。首见按发送顺序标注，后续请求可能仍在等待同一份 IO。队列从 scheduler 入队到 forward entry，包括准入，排队之前的 HTTP 和分词等开销另计。TTFT 取客户端首次非空输出。TPOT 取 (E2E − TTFT) / 31。吞吐按总成功数除以各轮从首次发送到最后响应结束的时长之和，另记最后释放和空闲屏障，排除组间清理。结果按请求汇总分位数。短轨迹的实测发送速率可偏离目标参数。
+
+用 loogle_summary.py 离线检查各轮两 rank 的 SSD 读写字节、读片段和物理读命令与 owner.log 相符。它以单机单调时钟对齐记录，失败时拒绝输出验收结果。HiCache 的缓存分层统计依赖 host_hit_length，无法说明 Mix 实际驻留层级，本实验关闭该通用报表。历史结果如见 Device 字段，不能将其解释为 GPU 实际命中。问答 EM 和词级 F1 仅为固定长度的文本检查，不用于推断完整任务质量或跨批次数值等价。

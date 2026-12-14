@@ -107,7 +107,7 @@ def main():
         deployment_id=uuid.uuid4().hex,ranks=[asdict(x) for x in g202_leases(GPUS)])
     loogle = os.environ.get("GKV_LOOGLE_TASK")
     if loogle:
-        if loogle not in ("build", "verify") or curve or os.environ.get("GRANULEKV_TP_MODEL_GATE") != "1":
+        if loogle not in ("build", "verify", "serve") or curve or os.environ.get("GRANULEKV_TP_MODEL_GATE") != "1":
             p.error("invalid LooGLE launch")
         data["loogle"] = loogle
     deployment.write_text(json.dumps(data,indent=2)+'\n')

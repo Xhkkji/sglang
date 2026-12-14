@@ -12,6 +12,14 @@ from loogle_data import MODEL, documents
 
 HERE = Path(__file__).resolve().parent
 
+if __name__ == "__mp_main__" and os.environ.get("GKV_LOOGLE_TASK") == "serve":
+    from loogle_observe import install
+    import prp_performance
+
+    prp_performance.install()
+    install()
+
+
 def check(data, building):
     from sglang.srt.mem_cache.storage.granulekv.multigpu import corpus
 
@@ -28,6 +36,8 @@ def worker(run, task, data):
     from sglang.srt.mem_cache.storage.granulekv.multigpu.corpus import load, require
 
     building = task == "build"
+    if task == "serve":
+        (run / "read-mode").write_text("32 time")
     result = dict(status="FAIL", task=task)
     start = time.perf_counter()
     engine = sgl.Engine(
@@ -112,6 +122,10 @@ def worker(run, task, data):
         result["readback_s"] = time.perf_counter() - start
         if building:
             control("corpus-export")
+        elif task == "serve":
+            from loogle_http import serve
+
+            serve(engine, control, run, data)
         else:
             for group in "ABC":
                 control("corpus-group-" + group)
@@ -131,7 +145,7 @@ def main():
             worker(Path(sys.argv[2]), task, data)
         return
     p = argparse.ArgumentParser()
-    p.add_argument("task", choices=("build", "verify"))
+    p.add_argument("task", choices=("build", "verify", "serve"))
     p.add_argument("data", type=Path)
     p.add_argument("run", type=Path)
     args = p.parse_args()
