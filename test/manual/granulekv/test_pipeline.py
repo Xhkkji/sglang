@@ -250,3 +250,57 @@ def test_gen2_probe_reports_only_new_intervals(tmp_path):
         p.report(tmp_path / "r")
         data = json.loads((tmp_path / "r.gc").read_text())
         assert len(data["gen2"]) == n and data["rss"] > 0
+
+
+def test_early_receipts_are_paired_by_client_id_not_time():
+    from pipeline_windows import audit_reads
+
+    arm = dict(event="arm", rid="r", generation=7, start=0, begin=1, gpu=30, cpu=50)
+    read = dict(
+        rid="r",
+        generation=7,
+        layer=0,
+        enqueued=1.5,
+        submitted=2,
+        request_id=123,
+        complete=3,
+        gpu_ready_at=2.1,
+        host_ready_at=2.9,
+    )
+    done = dict(
+        operation="read",
+        request_id=123,
+        transferred_bytes=80,
+        done_monotonic_ns=2800000000,
+    )
+    audit_reads(dict(reads=[read]), [arm], [done])
+    with pytest.raises(ValueError):
+        audit_reads(dict(reads=[read]), [arm], [dict(done, transferred_bytes=81)])
+    with pytest.raises(ValueError):
+        audit_reads(dict(reads=[]), [arm], [done])
+
+
+def test_controlled_b_identity_and_boundaries():
+    from types import SimpleNamespace as NS
+    from pipeline_shapes import defer_pair, shape_factory
+
+    for count, boundary in [(0, 31), (2, 30), (4, 28)]:
+        prefix = f"check-shape-{count}"
+        req = NS(rid=prefix + "-old", output_ids=[0] * (boundary - 1))
+        running = NS(reqs=[req])
+        scheduler = NS(waiting_queue=[NS(rid=prefix + "-new")])
+        assert defer_pair(scheduler, running)
+        req.output_ids.append(0)
+        assert not defer_pair(scheduler, running)
+        req.output_ids.clear()
+        scheduler.waiting_queue[0].rid = "high-B-real"
+        assert not defer_pair(scheduler, running)
+
+    class Baseline:
+        def decide(self, *args):
+            return "normal"
+
+    pipeline = shape_factory(Baseline)()
+    assert (
+        pipeline.decide(None, NS(reqs=scheduler.waiting_queue), running, {}) == "normal"
+    )

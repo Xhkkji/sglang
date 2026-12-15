@@ -18,6 +18,7 @@ class WindowStatus:
     host_ready: bool
     done: bool
     failed: bool
+    submitted_at: float | None = None
 
 
 @dataclass(frozen=True)
@@ -30,6 +31,11 @@ class ReadWindow:
     queued_at: float
     gpu_bytes: int
     cpu_bytes: int
+
+    @property
+    def clock(self):
+        future = getattr(self.window.mixed, "future", None)
+        return getattr(future, "read_clock", None)
 
     def snapshot(self, prefetch):
         window = self.window
@@ -61,6 +67,7 @@ class ReadWindow:
             not failed and (done or getattr(f, "host_ready", False)),
             done,
             failed,
+            getattr(self.clock, "sent", None),
         )
 
 
@@ -101,6 +108,7 @@ class EarlyRestore:
 
     def __init__(self):
         self.events = []
+        self.clocks = []
 
     def prepare(self, coordinator, batch, running):
         def issue():
@@ -120,6 +128,10 @@ class EarlyRestore:
                     s = w.snapshot(session.prefetch)
                     if s.failed:
                         raise RuntimeError("early SSD read failed")
+                    if w.clock is not None:
+                        self.clocks.append(
+                            (req.rid, s.owner.generation, s.layer, w.clock)
+                        )
                     self.events.append(
                         dict(
                             event="arm",

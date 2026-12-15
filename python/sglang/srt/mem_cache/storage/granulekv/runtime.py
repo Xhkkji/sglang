@@ -133,6 +133,8 @@ class GranuleKVRuntime:
                                 time.sleep(.0005)
                             handle = io.submit(descriptors)
                             self.active_reads.append((handle, future, descriptors))
+                            if clock := getattr(future, "read_clock", None):
+                                clock.submit(handle)
                         else:
                             result = getattr(self, "_" + kind)(*args)
                             future.set_result(result)
@@ -170,6 +172,8 @@ class GranuleKVRuntime:
         future.gpu_ready = future.host_ready = False
         # No Future.cancel(): a canceled caller cannot revoke already submitted DMA.
         future.set_running_or_notify_cancel()
+        if kind == "sparse_read" and (factory := getattr(self, "read_clock_factory", None)):
+            future.read_clock = factory()
         self.tasks.put((priority, next(self.sequence), kind, args, future))
         return future
 
@@ -200,11 +204,16 @@ class GranuleKVRuntime:
         remaining = []
         for handle, future, descriptors in self.active_reads:
             status = self.connector.status(handle)
+            clock = getattr(future, "read_clock", None)
+            if clock is not None:
+                clock.observe(status)
             future.gpu_ready = status.gpu_ready
             future.host_ready = status.host_ready
             if status.ready:
                 self.connector.client.complete(handle)
                 self._record_io(descriptors)
+                if clock is not None:
+                    clock.complete = time.monotonic()
                 future.set_result(True)
             else:
                 remaining.append((handle, future, descriptors))

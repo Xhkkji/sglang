@@ -12,14 +12,22 @@ def install(version):
     from sglang.srt.mem_cache.storage.granulekv.multigpu.tp import TPCoordinator
 
     gc_probe = None
-    if version == "v3":
+    if version in ("v3", "v4"):
         import pipeline_gc
 
         gc_probe = pipeline_gc.install(Scheduler)
-    if version in ("v2", "v3"):
+    if version in ("v2", "v3", "v4"):
         from sglang.srt.mem_cache.storage.granulekv.multigpu.bubble import BubbleRestore
 
         factory = BubbleRestore
+        if version == "v4":
+            from sglang.srt.mem_cache.storage.granulekv.multigpu.submitted import (
+                SubmittedRestore,
+            )
+
+            from pipeline_shapes import shape_factory
+
+            factory = shape_factory(SubmittedRestore)
         install_hold_hooks(Scheduler)
     elif version == "v1":
         factory = EarlyRestore
@@ -34,6 +42,11 @@ def install(version):
             if not self.overlap_enabled or self.runtime.connector.corpus_build:
                 raise ValueError("TP2 serve with overlap required")
             self.restore_pipeline = factory()
+        if version == "v4":
+            from pipeline_shapes import defer_pair
+
+            if defer_pair(scheduler, running_batch):
+                return None, running_batch
         return admit(self, scheduler, running_batch)
 
     def forward(self, batch, *a, **kw):
@@ -81,6 +94,10 @@ def install(version):
         ):
             Path(str(report_path) + ".pipeline").write_text(json.dumps(pipe.events))
             pipe.events.clear()
+            if hasattr(pipe, "take_report"):
+                Path(str(report_path) + ".reads").write_text(
+                    json.dumps(pipe.take_report())
+                )
         return result
 
     TPCoordinator.prepare_restore_batch = prepare

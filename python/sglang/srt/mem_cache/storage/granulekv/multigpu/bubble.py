@@ -98,6 +98,9 @@ class BubbleRestore(EarlyRestore):
             and e["rids"] == [old.rid]
             and (e["lengths"][0] - 1) // 4096 == bucket
         ]
+        return self.budget(c, ss, windows, states, samples)
+
+    def budget(self, c, session, windows, states, samples):
         return estimate(states, samples, perf_counter(), c.runtime.connector.read_limit)
 
     def decide(self, c, batch, running, reads):

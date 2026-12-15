@@ -96,6 +96,32 @@ def audit_windows(events, rows, batches):
     return out
 
 
+def audit_reads(sidecar, events, batches):
+    """Correlate the client clock with this rank's real daemon receipts."""
+    physical = {r["request_id"]: r for r in batches if r["operation"] == "read"}
+    arms = {
+        (e["rid"], e["generation"], e["start"]): e
+        for e in events
+        if e["event"] == "arm" and e["cpu"] + e["gpu"]
+    }
+    for r in sidecar["reads"]:
+        arm = arms.pop((r["rid"], r["generation"], r["layer"]))
+        io = physical.pop(r["request_id"])
+        end = io["done_monotonic_ns"] / 1e9
+        if not (
+            arm["begin"] <= r["enqueued"] <= r["submitted"] <= r["complete"]
+            and all(
+                r["submitted"] <= r[k] <= r["complete"]
+                for k in ("gpu_ready_at", "host_ready_at")
+            )
+            and arm["gpu"] + arm["cpu"] == io["transferred_bytes"]
+            and r["submitted"] <= end <= r["complete"] + 0.01
+        ):
+            raise ValueError("invalid client timing or mismatched read receipt")
+    if arms:
+        raise ValueError("untimed early window")
+
+
 def analyze(folder, labels):
     batches = list(daemon_batches(folder / "owner.log"))
     out = {}
@@ -128,6 +154,12 @@ def analyze(folder, labels):
 
         if list(map(identity, traces[0])) != list(map(identity, traces[1])):
             raise ValueError("TP2 execution mismatch")
+        for i in range(2):
+            clocks = folder / f"{label}-after.json.rank-{i}.json.reads"
+            if clocks.exists():
+                audit_reads(
+                    load(clocks), traces[i], [b for b in batches if b["rank"] == i]
+                )
         out[label] = [
             audit_windows(events, rows, [b for b in batches if b["rank"] == i])
             for i, events in enumerate(traces)
