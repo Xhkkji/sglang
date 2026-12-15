@@ -230,6 +230,7 @@ class SparseEngineCoordinator:
                 selector=self.selector,placement=FixedLayerPlacement(frozenset(range(self.pool.layer_num))),
                 prefetch_factory=partial(VllmMixPrefetch,manager=self.resources))
             session.restore_prefix(record,history)
+            session.defer_tail_commit = self.overlap_enabled
             from .sparse_tail import TailTokens
             import json
             # Manager-local candidates already share weights/pools. Include
@@ -269,6 +270,10 @@ class SparseEngineCoordinator:
                 raise RuntimeError('Sparse decode before native handoff')
             if session.state.history_tokens != length or req.kv.kv_committed_len != length:
                 raise RuntimeError('Sparse and scheduler logical progress disagree')
+            if getattr(session, "defer_tail_commit", False):
+                # Host output lags one step under native overlap. Persist only
+                # input tokens known to have contributed to a real result.
+                session._persist_new_full_pages(len(req.origin_input_ids) + len(req.output_ids))
             session.begin(1)
             # Logical counts, not native physical allocation. Release is always
             # intercepted by this coordinator before native row traversal.
@@ -281,6 +286,9 @@ class SparseEngineCoordinator:
         if session is None:
             return False
         owned = getattr(req, 'granulekv_sparse_owner', None) is self
+        if getattr(session, "defer_tail_commit", False) and req.output_ids:
+            # The final emitted token is not an input to a confirmed step.
+            session._persist_new_full_pages(len(req.origin_input_ids) + len(req.output_ids) - 1)
         session.close(cancelled=True)
         if getattr(getattr(session, 'resources', None), 'shared', False):
             # Native overlap executes one forward ahead of result processing.

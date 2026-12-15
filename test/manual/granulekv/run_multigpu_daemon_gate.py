@@ -27,7 +27,7 @@ def child(rank, deployment):
     c.start()
     hr, ho = c.region(host.data_ptr(), host.untyped_storage().nbytes())
     gr, go = c.region(c.gpu_tensors[0].data_ptr(), c.gpu_tensors[0].nbytes)
-    base = c.config['ssd_offset']
+    base, count = c.write_range
     raw = host.view(torch.uint8)
     raw[:1200*4096].copy_((torch.arange(1200*4096,dtype=torch.int64)*17+rank*83).to(torch.uint8))
     expected = raw[:1200*4096].clone()
@@ -59,12 +59,12 @@ def child(rank, deployment):
     assert torch.equal(raw[:len(expected)],expected)
     # Reject sibling/protected writes before native submission.
     from granulekv.multigpu.g202 import STARTS
-    for forbidden in (4096, STARTS[1-rank], base-4096, base+c.config['ssd_bytes']):
+    for forbidden in (4096, STARTS[1-rank], base-4096, base+count):
         from granulekv.regions import RegisteredRegion, validate_descriptors
         try:
             validate_descriptors(dict(descriptors=dict(operations=[1],ssd_byte_offsets=[forbidden],
                 region_ids=[hr],region_offsets=[ho],lengths=[4096])),1,
-                {hr:RegisteredRegion(hr,'host',ho,host.nbytes)},(base,c.config['ssd_bytes']))
+                {hr:RegisteredRegion(hr,'host',ho,host.nbytes)},(base,count))
         except ValueError: pass
         else: raise AssertionError('unsafe descriptor accepted')
     c.close()
@@ -183,8 +183,9 @@ args=NS(tp_size=2,pp_size=1,page_size=16,disable_cuda_graph=True,
     speculative_algorithm=None,attention_backend='dual_chunk_flash_attn',
     hicache_size=16*1024**3/1e9 if longest>65536 else 8,chunked_prefill_size=1024)
 validate_model(args,NS(hf_config=hf,dtype='bfloat16',context_len=max(16384,longest+max(output+32,2048))))
+from granulekv.multigpu.g202 import write_range
 checks=[capacity(hf.to_dict(),input_tokens=n,output_tokens=output,batch=2,
-    rank_bytes=lease.length,host_bytes=int(args.hicache_size*1e9),
+    rank_bytes=write_range(lease)[1],host_bytes=int(args.hicache_size*1e9),
     gpu_tokens=max(65536,longest+2048)) for n in counts for lease in leases]
 Path(os.environ['GRANULEKV_TP_GATE_RUN'],'preflight.json').write_text(json.dumps(checks,indent=2)+'\\n')
 '''

@@ -69,7 +69,7 @@ def worker(args):
     extended = (workload['capacities'](longest, args.output, max(args.batches))
                 if longest > 32768 or max(args.batches) > 2 else None)
     if extended:
-        assert extended['ssd_bytes'] <= IDENTITY['ssd_bytes']
+        assert extended['ssd_bytes'] <= (14 << 30)
     result['capacity'] = extended
     result['overlap'] = args.overlap
     context = max(16384,longest+args.output+16)
@@ -105,7 +105,7 @@ def worker(args):
                 assert hashlib.sha256(json.dumps(ids,separators=(',',':')).encode()).hexdigest() == expected_hash
                 # Approved region must cover populate plus two private tails.
                 bodies = 2 if args.pressure else 1
-                assert (bodies*count//16 + 2*((args.output+31)//16))*917504 <= IDENTITY['ssd_bytes']
+                assert (bodies*count//16 + 2*((args.output+31)//16))*917504 <= (14 << 30)
             else:
                 # Preserve existing short inputs; long inputs must be a real body,
                 # never the first reconstructed prompt that happens to be long.

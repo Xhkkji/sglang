@@ -45,6 +45,19 @@ class RestoreState:
         self.complete = True
 
 
+def outside_writable_slots(config, page_bytes, capacity, writable):
+    """Reserve whole slots only. Never reuse a page straddling a protected bank."""
+    base, length = config["ssd_offset"], config["ssd_bytes"]
+    start, count = writable
+    if not base <= start < start + count <= base + length:
+        raise ValueError("invalid write lease")
+    first = (start - base + page_bytes - 1) // page_bytes
+    end = (start + count - base) // page_bytes
+    if not 0 <= first < end <= capacity:
+        raise ValueError("empty write lease")
+    return set(range(first)).union(range(end, capacity))
+
+
 class GranuleKVRuntime:
     def __init__(self, pool, host_pool, page_size, *, store_factory=BlockStore):
         self.store_factory = store_factory
@@ -104,10 +117,12 @@ class GranuleKVRuntime:
             from .persistent_prefix import excluded_slots, registry
             excluded = excluded_slots(self.config, self.gpu.page_bytes, self.store.capacity, registry())
             if hasattr(io, "corpus_build"):
-                from granulekv.multigpu.g202 import PAGE_BYTES, POOL_FIRST, POOL_END
+                from granulekv.multigpu.g202 import PAGE_BYTES, POOL_END
                 if self.gpu.page_bytes != PAGE_BYTES or self.store.capacity != POOL_END:
                     raise ValueError("unexpected TP2 corpus geometry")
-                excluded.update(range(POOL_FIRST) if io.corpus_build else range(POOL_FIRST, POOL_END))
+            if hasattr(io, "write_range"):
+                excluded.update(outside_writable_slots(self.config, self.gpu.page_bytes,
+                                                       self.store.capacity, io.write_range))
             self.store.exclude(excluded)
             self.stream = torch.cuda.Stream()
             io.start()

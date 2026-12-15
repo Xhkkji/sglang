@@ -44,7 +44,19 @@ class DaemonConnector:
         self.wrapper = bridge()
         self.claim = claim_device()
         from .persistent_prefix import registry
-        registry()  # Fail closed on corrupt protection metadata while holding device lock.
+        from granulekv.multigpu.g202 import TP1_RANGE, PREFIX, tp1_writes
+        from .persistent_prefix import builder
+        record = registry()
+        if (not record or (record["start"], record["end"]) != PREFIX
+                or (self.config["ssd_offset"], self.config["ssd_bytes"]) != TP1_RANGE):
+            raise RuntimeError("g202 requires the reviewed TP1 lease and 256K registry")
+        if builder(record):
+            purpose = "prefix256"
+        elif record["state"] == "READY":
+            purpose = "scratch"
+        else:
+            raise RuntimeError("incomplete 256K corpus")
+        self.write_range = tp1_writes(purpose)
         self.closed = False
         self.pinned = None
         self.regions = {}
@@ -62,7 +74,7 @@ class DaemonConnector:
         env['PYTHONPATH'] = str(ROOT/'gids_module') + ':' + env.get('PYTHONPATH', '')
         self.process = subprocess.Popen([sys.executable, '-m', 'granulekv.daemon',
             '--control-dir', str(self.directory), '--cuda-ipc-library',
-            str(ROOT/'gids_module/build/libgranulekv_cuda_ipc.so'), '--max-in-flight', '4'],
+            str(ROOT/'gids_module/build/libgranulekv_cuda_ipc.so'), '--max-in-flight', '4', '--g202-tp1', purpose],
             env=env, stdout=self.log, stderr=subprocess.STDOUT)
         self.client = GranuleKVClient(control_dir=self.directory,
             cuda_library=ROOT/'gids_module/build/libgranulekv_cuda_ipc.so',
@@ -138,6 +150,10 @@ class DaemonConnector:
         if len(operations) != 1:
             raise ValueError('one operation per logical transfer required')
         if any(descriptors['operations']):
+            start, size = self.write_range
+            if not all(start <= addr < addr + n <= start + size for addr, n in zip(
+                    descriptors["ssd_byte_offsets"], descriptors["lengths"], strict=True)):
+                raise ValueError("write outside active SSD scratch or build range")
             from .persistent_prefix import protect_writes, registry
             protect_writes(descriptors,registry())
         return self.client.submit(dict(allocation_mode=MODE, descriptors=descriptors),
