@@ -67,12 +67,17 @@ def install():
     original = Scheduler.granulekv_experiment
     bank = pool()
     probe = None
+    deliveries = []
     if task == "loogle-serve":
         from loogle_observe import install as observe
         from pipeline_gc import install as gc_probe
 
         observe(SparseEngineCoordinator, root)
         probe = gc_probe(Scheduler)
+        if os.environ["GKV_TP1_DELIVERY"] == "1":
+            from pipeline_observe import install_delivery
+
+            install_delivery(Scheduler, single_events=deliveries)
         if os.environ["GKV_TP1_TRAFFIC"] == "terminal":
             import tp1_terminal
 
@@ -107,6 +112,8 @@ def install():
             row = load(path)
             if probe is not None:
                 probe.report(str(path) + ".rank-0.json")
+                row["deliveries"] = deliveries.copy()
+                deliveries.clear()
             row.update(extra, read_limit=sparse.runtime.connector.read_limit)
             path.write_text(json.dumps(dict(tp_size=1, ranks=[row]), indent=2))
         return result

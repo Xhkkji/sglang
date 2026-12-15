@@ -288,6 +288,7 @@ def main():
     parser.add_argument('--traffic',choices=['formal','calibrate','gc','fixed','terminal'],default='formal')
     parser.add_argument('--rate',type=float,help='fixed high arrival rate for GC and IO comparisons')
     parser.add_argument('--freeze-gc',action='store_true')
+    parser.add_argument('--early-delivery',action='store_true',help='TP1 HTTP only: retire a final Decode before cold Extend')
     parser.add_argument('--worker', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
     if os.environ.get('GRANULEKV_BOUNDED_DENSE')=='1' and args.policy!='dense-streaming':
@@ -351,6 +352,8 @@ def main():
             raise RuntimeError('worker requires the reviewed real-SSD configuration')
         return worker(args)
     loogle = args.stage.startswith("loogle-")
+    if args.stage != "loogle-serve" and (args.early_delivery or args.freeze_gc or args.traffic!="formal" or args.rate is not None):
+        parser.error("traffic options require loogle-serve")
     if loogle:
         if any(os.environ.get(k) for k in ("GRANULEKV_SHARED_ORACLE","GRANULEKV_MIX_TIMELINE",
                 "GRANULEKV_MIX_NUMERIC","GRANULEKV_PRESSURE_GATE","GRANULEKV_STRATA_SHADOW",
@@ -362,8 +365,6 @@ def main():
         if not args.data or args.policy != "mix" or any((args.validate, args.pressure, args.lifecycle,
                 args.hot, args.strata_shadow, args.allow_shared_gpu)) or args.batches != [1,2]:
             parser.error("LooGLE requires --data and the dedicated TP1 Mix configuration")
-        if args.stage != "loogle-serve" and (args.traffic!="formal" or args.rate or args.freeze_gc):
-            parser.error("traffic options require loogle-serve")
         if args.stage != "loogle-prepare" and not args.overlap:
             parser.error("TP1 LooGLE requires --overlap")
         if args.traffic in ("gc", "fixed") and not (args.rate and 0 < args.rate < float("inf")):
@@ -479,6 +480,7 @@ def main():
         import uuid
         env.update(GKV_TP1_TASK=args.stage, GKV_TP1_DATA=str(args.data.resolve()),
                    GKV_TP1_RUN=str(args.run), GKV_TP1_TRAFFIC=args.traffic,
+                   GKV_TP1_DELIVERY=str(int(args.early_delivery)),
                    GKV_TP1_RATE=str(args.rate or 0), GKV_TP1_FREEZE=str(int(args.freeze_gc)))
         if args.stage == 'loogle-build':
             env['GKV_TP1_BANK_BUILD'] = uuid.uuid4().hex

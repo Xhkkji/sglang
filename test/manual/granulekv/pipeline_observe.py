@@ -145,16 +145,18 @@ def install_hold_hooks(scheduler):
     scheduler.is_fully_idle = quiescent
 
 
-def install_delivery(scheduler):
+def install_delivery(scheduler, *, single_events=None):
     """Only this TP2 serve process opts in, before the normal plan is selected."""
-    from sglang.srt.mem_cache.storage.granulekv.multigpu.delivery import (
+    from sglang.srt.mem_cache.storage.granulekv.sparse_delivery import (
         deliver_terminal,
     )
 
     original = scheduler.get_next_batch_to_run
 
     def select(self, running_batch, last_batch):
-        if deliver_terminal(self, running_batch, last_batch):
+        if deliver_terminal(
+            self, running_batch, last_batch, single_events=single_events
+        ):
             last_batch = None
         return original(self, running_batch=running_batch, last_batch=last_batch)
 

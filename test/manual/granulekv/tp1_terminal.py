@@ -5,6 +5,7 @@ Only installed in a separate diagnostic HTTP run, never in throughput trials.
 
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from threading import Event
 from time import monotonic
 
@@ -70,7 +71,15 @@ def exercise(url, root, rows, control):
             ensure(ready.wait(90), "missing old Decode")
             b = generate(2, new)
             times = a.result()
-        control("status", old + "-after")
+        report = control("status", old + "-after")["ranks"][0]
+        if os.environ["GKV_TP1_DELIVERY"] == "1":
+            (event,) = report["deliveries"]
+            ensure(
+                event["rids"] == [old]
+                and event["rid"] == new
+                and event["end"] < b[0][1],
+                "terminal delivery at wrong boundary",
+            )
         records = {r["rid"]: r for r in events(root, 0)}
         result = [records[i] for i in (old, new)]
         ensure(all(len(r["ids"]) == 32 for r in result), "request failed")
