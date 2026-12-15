@@ -54,7 +54,7 @@ def install(scheduler):
     return probe
 
 
-def freeze_after_warmup(engine, control, run):
+def freeze_after_warmup(engine, control, run, *, ranks=2):
     # The Engine call only *sends* FreezeGCReq. The RPC channel is separate.
     # Require acknowledgements from both scheduler processes before timing.
     control("cold", "gc-idle")
@@ -64,12 +64,12 @@ def freeze_after_warmup(engine, control, run):
         control("status", "gc-confirm")
         reports = [
             json.loads((run / f"gc-confirm.json.rank-{rank}.json.gc").read_text())
-            for rank in range(2)
+            for rank in range(ranks)
         ]
-        if len({r["pid"] for r in reports}) == 2 and all(
+        if len({r["pid"] for r in reports}) == ranks and all(
             r["ack"] is not None and r["frozen"] > 0 and r["enabled"] for r in reports
         ):
             return
         if monotonic() >= deadline:
-            raise RuntimeError("scheduler freeze not confirmed on both ranks")
+            raise RuntimeError("scheduler freeze not confirmed on all ranks")
         sleep(0.05)

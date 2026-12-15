@@ -130,7 +130,7 @@ def request(url, ids, rid, *, cancel=False):
                 cancel = False
 
 
-def diagnostics(url, control, run, rows):
+def diagnostics(url, control, run, rows, *, ranks=2):
     for trial in (0, 1):
         control("corpus-group-A", f"diag-{trial}")
         request(url, rows[0].prompt, f"check-{trial}")
@@ -141,7 +141,7 @@ def diagnostics(url, control, run, rows):
     control("status", "different-token")
     request(url, rows[1].prompt, "check-cancel", cancel=True)
     control("status", "cancel")
-    for rank in (0, 1):
+    for rank in range(ranks):
         log = {r["rid"]: r for r in events(run, rank)}
         a, b = log["check-0"], log["check-1"]
         ensure(
@@ -169,7 +169,7 @@ def delta(a, b):
     return {k: v - a.get(k, 0) for k, v in b.items() if isinstance(v, (float, int))}
 
 
-def replay(url, run, tok, rows, rate, label):
+def replay(url, run, tok, rows, rate, label, *, model=MODEL):
     from sglang.benchmark import serving
 
     n = len(rows)
@@ -206,7 +206,7 @@ def replay(url, run, tok, rows, rate, label):
             backend="sglang",
             api_url=url + "/generate",
             base_url=url,
-            model_id=MODEL,
+            model_id=model,
             tokenizer=tok,
             input_requests=rows,
             request_rate=float("inf"),
@@ -225,7 +225,7 @@ def replay(url, run, tok, rows, rate, label):
     )
 
 
-def measure(url, run, data, control, tok, group, n, rate, label):
+def measure(url, run, data, control, tok, group, n, rate, label, *, bank=None):
     from sglang.benchmark.datasets.frozen_prefix import FrozenPrefixDataset
 
     path = data / f"{group}-{n}.json"
@@ -241,10 +241,12 @@ def measure(url, run, data, control, tok, group, n, rate, label):
         ensure(
             rank["host_free"] == rank["host_size"]
             and rank["gpu_free"] == rank["gpu_size"]
-            and rank["gpu_size"] == 65536,
+            and rank["gpu_size"] == (40048 if bank else 65536),
             "unexpected cold residency or GPU budget",
         )
-    result = replay(url, run, tok, rows, rate, label)
+    result = replay(
+        url, run, tok, rows, rate, label, model=bank.layout["model"] if bank else MODEL
+    )
     drain_start = time.perf_counter()
     after = control("status", label + "-after")
     drain_s = time.perf_counter() - drain_start
@@ -278,21 +280,29 @@ def measure(url, run, data, control, tok, group, n, rate, label):
         )
     times = result["send_times"]
     elapsed = max(a + b for a, b in zip(times, result["latencies"])) - min(times)
-    records = {e["rid"]: e for e in events(run, 0)}
-    peer = {e["rid"]: e for e in events(run, 1)}
-    expected = documents()
+    count = 1 if bank else 2
+    ensure(len(batch) == count, "wrong number of scheduler reports")
+    logs = [{e["rid"]: e for e in events(run, i)} for i in range(count)]
+    expected = (
+        {r["document"]: len(r["ids"]) for r in load(data / "prefixes.json")}
+        if bank
+        else documents()
+    )
     questions = {r["id"]: r for r in load(data / "bundle.json")["requests"]}
     seen = set()
     details = []
     for i, row in enumerate(rows):
         rid = row.extra_request_body["rid"]
-        event = records[rid]
+        event = logs[0][rid]
         q = questions[rid[len(label) + 1 :]]
         doc = q["document"]
         ensure(
-            event["prefix"] == peer[rid]["prefix"] == expected[doc]
-            and event["tokens"] == peer[rid]["tokens"] == row.prompt_len
-            and event["output"] == peer[rid]["output"] == 32,
+            all(
+                log[rid]["prefix"] == expected[doc]
+                and log[rid]["tokens"] == row.prompt_len
+                and log[rid]["output"] == 32
+                for log in logs
+            ),
             "rank admission or request identity mismatch",
         )
         details.append(
@@ -307,14 +317,17 @@ def measure(url, run, data, control, tok, group, n, rate, label):
                 prefix=event["prefix"],
                 send=times[i],
                 planned_s=row.timestamp / 1000 / (rate if rate > 0 else 1),
-                retired=max(event["retired"], peer[rid]["retired"]),
+                retired=max(log[rid]["retired"] for log in logs),
                 answer=q["answer"],
                 output=result["generated_texts"][i],
             )
         )
         seen.add(doc)
     ensure(len(seen) == 4, "incomplete document group")
-    from sglang.srt.mem_cache.storage.granulekv.multigpu.corpus import manifest_path
+    if bank:
+        manifest_path = bank.manifest_path
+    else:
+        from sglang.srt.mem_cache.storage.granulekv.multigpu.corpus import manifest_path
 
     for rank, item in enumerate(batch):
         manifest = load(manifest_path(rank))
@@ -327,7 +340,9 @@ def measure(url, run, data, control, tok, group, n, rate, label):
             }
         )
         io = item["io"]
-        item["unique_bytes"] = unique_pages * 1572864
+        item["unique_bytes"] = unique_pages * (
+            bank.layout["page_bytes"] if bank else 1572864
+        )
         item["read_amplification"] = (
             io["gpu_read_bytes"] + io["cpu_read_bytes"]
         ) / item["unique_bytes"]

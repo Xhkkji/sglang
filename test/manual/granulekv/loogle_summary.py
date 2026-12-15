@@ -83,7 +83,7 @@ def daemon_batches(path):
                 yield batch
 
 
-def audit(group, batches):
+def audit(group, batches, *, single=False):
     rows = group["requests_detail"]
     start = min(r["send"] for r in rows)
     end = start + group["through_release_s"]
@@ -92,9 +92,14 @@ def audit(group, batches):
         local = [
             b
             for b in batches
-            if b["rank"] == rank and start <= b["done_monotonic_ns"] / 1e9 <= end
+            if b["rank"] == (None if single else rank)
+            and start <= b["done_monotonic_ns"] / 1e9 <= end
         ]
         reads = [b for b in local if b["operation"] == "read"]
+        if single and not io.get("readv_segments"):
+            # In the legacy path each K or V command is a single 16 KiB fragment.
+            expect = (io["gpu_read_bytes"] + io["cpu_read_bytes"]) // 16384
+            io = dict(io, readv_commands=expect, readv_segments=expect)
         writes = [b for b in local if b["operation"] == "write"]
         if (
             sum(b["transferred_bytes"] for b in reads)

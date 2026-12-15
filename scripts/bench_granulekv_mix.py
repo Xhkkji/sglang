@@ -285,7 +285,7 @@ def main():
     parser.add_argument('--allow-shared-gpu', action='store_true', help='explicitly authorized shared-GPU run; timings labelled shared')
     parser.add_argument('--prefix-input-dir',type=Path,default=ROOT/'experiments/prefix256k_input_20261208',help='256K build source tokens.json and source.json')
     parser.add_argument('--data',type=Path, help='TP1 LooGLE dataset directory')
-    parser.add_argument('--traffic',choices=['formal','calibrate','gc','fixed'],default='formal')
+    parser.add_argument('--traffic',choices=['formal','calibrate','gc','fixed','terminal'],default='formal')
     parser.add_argument('--rate',type=float,help='fixed high arrival rate for GC and IO comparisons')
     parser.add_argument('--freeze-gc',action='store_true')
     parser.add_argument('--worker', action='store_true', help=argparse.SUPPRESS)
@@ -359,8 +359,6 @@ def main():
             parser.error("LooGLE requires an isolated experiment environment")
         if args.tokens != [1024,8192] or args.output != 18:
             parser.error("LooGLE fixes inputs and output lengths in the trace")
-        if args.stage == 'loogle-serve':
-            parser.error("HTTP stage not enabled yet")
         if not args.data or args.policy != "mix" or any((args.validate, args.pressure, args.lifecycle,
                 args.hot, args.strata_shadow, args.allow_shared_gpu)) or args.batches != [1,2]:
             parser.error("LooGLE requires --data and the dedicated TP1 Mix configuration")

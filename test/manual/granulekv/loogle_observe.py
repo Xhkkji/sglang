@@ -17,13 +17,16 @@ def record(path, row):
         logging.exception("Failed to record TP event for %s", row["rid"])
 
 
-def install():
-    from sglang.srt.mem_cache.storage.granulekv.multigpu.tp import TPCoordinator
+def install(coordinator=None, root=None):
+    if coordinator is None:
+        from sglang.srt.mem_cache.storage.granulekv.multigpu.tp import TPCoordinator
+
+        coordinator = TPCoordinator
     from sglang.srt.mem_cache.storage.granulekv.sparse_session import SparseSession
 
-    root = Path(os.environ["GRANULEKV_TP_GATE_RUN"])
-    admit = TPCoordinator.prepare_restore_batch
-    release = TPCoordinator.release
+    root = root or Path(os.environ["GRANULEKV_TP_GATE_RUN"])
+    admit = coordinator.prepare_restore_batch
+    release = coordinator.release
     prepare = SparseSession.prepare_layer
     pending = {}
     checks = {}
@@ -60,9 +63,10 @@ def install():
             if req.rid in checks:
                 row["selection"] = checks.pop(req.rid).hexdigest()
                 row["ids"] = list(req.output_ids)
-            record(root / f"events-{self.tp_context.rank}.jsonl", row)
+            rank = self.tp_context.rank if hasattr(self, "tp_context") else 0
+            record(root / f"events-{rank}.jsonl", row)
         return result
 
-    TPCoordinator.prepare_restore_batch = observe
+    coordinator.prepare_restore_batch = observe
     SparseSession.prepare_layer = layer
-    TPCoordinator.release = finish
+    coordinator.release = finish
