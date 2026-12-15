@@ -20,7 +20,8 @@
 [当前部署说明](../../../scripts/GRANULEKV.md)。
 
 目标：对齐 vLLM `82816c75c` 与交接 release 的两阶段实验，至 32K。
-仅在 `xhk/GranuleKV-sglang-cache-linker` 修改，阶段验收后中文提交、推送。
+以上为旧分支历史。当前复现使用两仓 `xhk/GranuleKV-sglang-multigpu`，
+见 [2026-12-16 单卡入口](TP1_REPRODUCTION.md)。原分支不了解新增持久区，禁止直接用于写入。
 GranuleKV 原生 IO/内核不改；允许必要的 daemon 区域协议适配。
 仅真实 49 盘的已批准 2 GiB，不用模拟 SSD 验收。
 

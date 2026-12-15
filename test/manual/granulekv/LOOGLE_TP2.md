@@ -1,7 +1,8 @@
 # g202 双卡 LooGLE 持久池
 
-使用两个原仓库的 xhk/GranuleKV-sglang-multigpu 分支。GranuleKV 需包含 96f5276 的写入保护，
-SGLang 需包含 TP2 corpus 导入逻辑。只在 GPU2 和 GPU3 空闲且原生扩展版本匹配时启动。
+使用两个原仓库的 xhk/GranuleKV-sglang-multigpu 分支。GranuleKV 需包含 5739bc0，
+SGLang 需包含 129582b42d。rank 0 普通写回从槽 9558 开始，不再从原租约起点写入。
+单卡 7B/256K 与 [7B/LooGLE](TP1_REPRODUCTION.md) 都须保护。只在 GPU2 和 GPU3 空闲且原生扩展版本匹配时启动。
 双卡私有 MPS、独占锁、49 盘身份校验、关闭回执沿用现有 daemon gate。
 始终保留旧 7B/256K 目录和原单卡配置。不得在旧版 TP2 上运行写入测试。
 
