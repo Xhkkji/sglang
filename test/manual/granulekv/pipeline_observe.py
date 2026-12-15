@@ -11,7 +11,12 @@ def install(version):
     from sglang.srt.mem_cache.storage.granulekv.multigpu.pipeline import EarlyRestore
     from sglang.srt.mem_cache.storage.granulekv.multigpu.tp import TPCoordinator
 
-    if version == "v2":
+    gc_probe = None
+    if version == "v3":
+        import pipeline_gc
+
+        gc_probe = pipeline_gc.install(Scheduler)
+    if version in ("v2", "v3"):
         from sglang.srt.mem_cache.storage.granulekv.multigpu.bubble import BubbleRestore
 
         factory = BubbleRestore
@@ -58,6 +63,13 @@ def install(version):
 
     def report(self, action, report_path=None):
         result = control(self, action, report_path)
+        if (
+            gc_probe is not None
+            and action == "status"
+            and report_path
+            and self.tree_cache.granulekv_sparse.tp_context.in_control
+        ):
+            gc_probe.report(report_path)
         engine = self.tree_cache.granulekv_sparse
         pipe = getattr(engine, "restore_pipeline", None)
         if (

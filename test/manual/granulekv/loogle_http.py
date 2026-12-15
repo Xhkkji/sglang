@@ -383,8 +383,12 @@ def serve(engine, control, run, data):
         if os.environ.get("GKV_PIPELINE"):
             from pipeline_cases import run_cases
 
+            if os.environ["GKV_PIPELINE"] == "v3":
+                from pipeline_gc import freeze_after_warmup
+
+                freeze_after_warmup(engine, control, run)
             run_cases(url, run, data, control, tok)
-            if os.environ["GKV_PIPELINE"] == "v2":
+            if os.environ["GKV_PIPELINE"] in ("v2", "v3"):
                 from pipeline_cancel import cancel_held
 
                 cancel_held(url, run, rows, control)

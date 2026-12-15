@@ -209,3 +209,44 @@ def test_consecutive_gaps():
     assert burst([5, 1, 1, 4, 3]) == 8
     with pytest.raises(ValueError):
         burst([2])
+
+
+def test_freeze_needs_both_scheduler_receipts(tmp_path, monkeypatch):
+    import json
+    import pipeline_gc as gc
+    from types import SimpleNamespace
+
+    calls = []
+    engine = SimpleNamespace(freeze_gc=lambda: calls.append("freeze"))
+    monkeypatch.setattr(gc, "sleep", lambda _: None)
+
+    def report(action, label):
+        calls.append(action)
+        for rank in range(2):
+            (tmp_path / f"{label}.json.rank-{rank}.json.gc").write_text(
+                json.dumps(
+                    dict(
+                        pid=rank,
+                        enabled=True,
+                        frozen=123,
+                        ack=1 if rank == 0 or len(calls) > 3 else None,
+                    )
+                )
+            )
+
+    gc.freeze_after_warmup(engine, report, tmp_path)
+    assert calls == ["cold", "freeze", "status", "status"]
+
+
+def test_gen2_probe_reports_only_new_intervals(tmp_path):
+    import json
+    from pipeline_gc import GCProbe
+
+    p = GCProbe()
+    for g in range(3):
+        for phase in ("start", "stop"):
+            p.observe(phase, {"generation": g})
+    for n in [1, 0]:
+        p.report(tmp_path / "r")
+        data = json.loads((tmp_path / "r.gc").read_text())
+        assert len(data["gen2"]) == n and data["rss"] > 0
