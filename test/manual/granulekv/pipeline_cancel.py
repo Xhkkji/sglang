@@ -10,7 +10,7 @@ import requests
 from loogle_http import ensure, events
 
 
-def cancel_held(url, root, rows, control):
+def cancel_held(url, root, rows, control, *, step=1):
     def generate(index, rid, progress):
         body = dict(
             rid=rid,
@@ -28,13 +28,15 @@ def cancel_held(url, root, rows, control):
                     progress.set()
 
     for trial in range(2):
-        label = f"held-cancel-{trial}"
+        label = f"held-cancel-{trial}" if step == 1 else f"held-cancel-step2-{trial}"
         control("corpus-group-A", label + "-before")
         progress = Event()
         first = label + "-running"
         second = label + "-restore"
         with ThreadPoolExecutor(max_workers=2) as pool:
-            a = pool.submit(generate, 1, first, progress)
+            # The second-step abort is a separate, untimed coverage case.
+            # Use the shorter independent 14,480-token Decode from group A.
+            a = pool.submit(generate, 1 if step == 1 else 6, first, progress)
             ensure(progress.wait(60), "first request did not decode")
             b = pool.submit(generate, 2, second, None)
             deadline = monotonic() + 30
@@ -63,7 +65,7 @@ def cancel_held(url, root, rows, control):
                 and not r["layer_completion"]["failed"],
                 "overlap cleanup failed",
             )
-            held = any(e.get("decision") == "hold" for e in trace)
+            held = sum(e.get("decision") == "hold" for e in trace) >= step
             if held:
                 ensure(
                     any(e.get("decision") == "cancel" for e in trace)
@@ -76,4 +78,4 @@ def cancel_held(url, root, rows, control):
         if all(cancelled):
             print("retained abort PASS", label, flush=True)
             return
-    print("retained abort skipped: no eligible cold pair", flush=True)
+    print("retained abort skipped: no eligible cold pair at step", step, flush=True)

@@ -110,6 +110,14 @@ class BubbleRestore(EarlyRestore):
             return batch, running
         req = batch.reqs[0]
         windows = reads[req.rid]
+        if not self.try_step(c, req, windows, running, "decision"):
+            return batch, running
+        self.held = (batch, windows)
+        self.held_steps = 1
+        self.held_peer = running.reqs[0]
+        return None, running
+
+    def try_step(self, c, req, windows, running, event):
         offer = c.tp_context.stage(
             "bubble-offer", lambda: self._offer(c, req, windows, running)
         )
@@ -117,7 +125,7 @@ class BubbleRestore(EarlyRestore):
         use = choose(peers)
         self.events.append(
             dict(
-                event="decision",
+                event=event,
                 rid=req.rid,
                 old=running.reqs[0].rid,
                 generation=windows[0].owner.generation,
@@ -128,10 +136,9 @@ class BubbleRestore(EarlyRestore):
                 cost=max(p.decode for p in peers),
             )
         )
-        if not use:
-            return batch, running
-        self.held = (batch, windows)
-        return None, running
+        return use
+
+    max_steps = 1
 
     def resume(self, c, scheduler, running):
         batch, windows = self.held
@@ -153,6 +160,14 @@ class BubbleRestore(EarlyRestore):
         c.tp_context.agree(
             "bubble-release", (req.rid, windows[0].owner.generation, cancel)
         )
+        if not cancel and self.held_steps < self.max_steps:
+            same = len(running.reqs) == 1 and running.reqs[0] is self.held_peer
+            c.tp_context.agree(
+                "bubble-recheck-peer", (self.held_peer.rid, self.held_steps, same)
+            )
+            if same and self.try_step(c, req, windows, running, "recheck"):
+                self.held_steps += 1
+                return None, running
         self.events.append(
             dict(
                 event="resume",
@@ -169,7 +184,7 @@ class BubbleRestore(EarlyRestore):
                 _make_abort_req(req), req
             )
             batch = None
-        self.held = None
+        self.held = self.held_peer = None
         return batch, running
 
     def before_release(self, c, req):
@@ -179,7 +194,7 @@ class BubbleRestore(EarlyRestore):
         old = batch.reqs[0]
         if old is req:
             # release() itself now drains the retained session (abort/shutdown).
-            self.held = None
+            self.held = self.held_peer = None
             return
 
         # Unexpected early termination of the independent Decode. The shared

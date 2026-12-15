@@ -6,34 +6,42 @@ from pathlib import Path
 from time import perf_counter
 
 
+# Cumulative levels of the single experiment switch. V0 installs no hooks.
+PIPELINES = ("v0", "v1", "v2", "v3", "v4", "v5", "v6")
+
+
 def install(version):
     from sglang.srt.managers.scheduler import Scheduler
     from sglang.srt.mem_cache.storage.granulekv.multigpu.pipeline import EarlyRestore
     from sglang.srt.mem_cache.storage.granulekv.multigpu.tp import TPCoordinator
 
+    level = PIPELINES.index(version)
     gc_probe = None
-    if version in ("v3", "v4", "v5"):
+    if level >= 3:
         import pipeline_gc
 
         gc_probe = pipeline_gc.install(Scheduler)
-    if version in ("v2", "v3", "v4", "v5"):
+    if level >= 2:
         from sglang.srt.mem_cache.storage.granulekv.multigpu.bubble import BubbleRestore
 
         factory = BubbleRestore
-        if version in ("v4", "v5"):
+        if level >= 4:
             from sglang.srt.mem_cache.storage.granulekv.multigpu.submitted import (
                 SubmittedRestore,
+                FourWindowRestore,
             )
 
             from pipeline_shapes import shape_factory
 
-            factory = shape_factory(SubmittedRestore)
+            factory = shape_factory(
+                FourWindowRestore if level == 6 else SubmittedRestore
+            )
         install_hold_hooks(Scheduler)
-    elif version == "v1":
+    elif level == 1:
         factory = EarlyRestore
     else:
         raise ValueError("unknown experiment")
-    if version == "v5":
+    if level >= 5:
         install_delivery(Scheduler)
     admit = TPCoordinator.prepare_restore_batch
     run = Scheduler.run_batch
@@ -44,7 +52,7 @@ def install(version):
             if not self.overlap_enabled or self.runtime.connector.corpus_build:
                 raise ValueError("TP2 serve with overlap required")
             self.restore_pipeline = factory()
-        if version in ("v4", "v5"):
+        if level >= 4:
             from pipeline_shapes import defer_pair
 
             if defer_pair(scheduler, running_batch):
@@ -58,7 +66,14 @@ def install(version):
             return run(self, batch, *a, **kw)
         if getattr(pipe, "held", None) and engine.tp_context.rank == 0:
             rid = pipe.held[0].reqs[0].rid
-            if rid in ("held-cancel-0-restore", "held-cancel-1-restore"):
+            if (
+                rid.startswith("held-cancel-")
+                and rid.endswith("-restore")
+                and (
+                    ("-step2-" in rid and pipe.held_steps == 2)
+                    or ("-step2-" not in rid and pipe.held_steps == 1)
+                )
+            ):
                 (Path(os.environ["GRANULEKV_TP_GATE_RUN"]) / rid).touch()
         start = perf_counter()
         result = run(self, batch, *a, **kw)

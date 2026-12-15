@@ -60,3 +60,21 @@ class SubmittedRestore(BubbleRestore):
         self.clocks.clear()
         self.observations = []
         return report
+
+
+class FourWindowRestore(SubmittedRestore):
+    """One prepared Extend, no more than two independently approved Decode steps."""
+
+    window_count = 4
+    max_steps = 2
+
+    def prepare(self, coordinator, batch, running):
+        runtime = coordinator.runtime
+
+        def enable():
+            if len(runtime.connector.client.request_slots) != 4:
+                raise RuntimeError("four-window calibration requires four daemon slots")
+            runtime.reserve_demand_slot = True
+
+        coordinator.tp_context.stage("reserve-demand-slot", enable)
+        return super().prepare(coordinator, batch, running)

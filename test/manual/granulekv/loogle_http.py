@@ -382,17 +382,22 @@ def serve(engine, control, run, data):
         diagnostics(url, control, run, rows)
         if os.environ.get("GKV_PIPELINE"):
             from pipeline_cases import run_cases
+            from pipeline_observe import PIPELINES
 
-            if os.environ["GKV_PIPELINE"] in ("v3", "v4", "v5"):
+            level = PIPELINES.index(os.environ["GKV_PIPELINE"])
+
+            if level >= 3:
                 from pipeline_gc import freeze_after_warmup
 
                 freeze_after_warmup(engine, control, run)
             run_cases(url, run, data, control, tok)
-            if os.environ["GKV_PIPELINE"] in ("v2", "v3", "v4", "v5"):
+            if level >= 2:
                 from pipeline_cancel import cancel_held
 
                 cancel_held(url, run, rows, control)
-            if os.environ["GKV_PIPELINE"] in ("v4", "v5"):
+                if level == 6:
+                    cancel_held(url, run, rows, control, step=2)
+            if level >= 4:
                 from pipeline_shapes import exercise_shapes
 
                 exercise_shapes(
@@ -401,7 +406,7 @@ def serve(engine, control, run, data):
                     data,
                     control,
                     tok,
-                    delivery=os.environ["GKV_PIPELINE"] == "v5",
+                    delivery=level >= 5,
                 )
         else:
             original_matrix(url, run, data, control, tok)

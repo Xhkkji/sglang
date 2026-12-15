@@ -55,3 +55,16 @@ def test_two_ranks_keep_independent_submission_times():
 
     assert left(1.49) > 0.3
     assert min(left(1.49), left(1.0)) == 0
+
+
+def test_four_windows_never_include_unsubmitted_service_or_recount_host():
+    a, b, c, d = window(1), window(1.02), window(1.14), window(None)
+    a.host_ready = True
+    a.host_observed_at = 1.17
+    assert pending_seconds([a, b, c, d], 1.3, 32)[0] == pytest.approx(0.27)
+    d.submitted_at = 1.21
+    assert pending_seconds([a, b, c, d], 1.3, 32)[0] == pytest.approx(0.47)
+    for s in [b, c, d]:
+        s.host_observed_at = 1.29
+        s.done = True
+    assert pending_seconds([a, b, c, d], 1.3, 32)[0] == 0

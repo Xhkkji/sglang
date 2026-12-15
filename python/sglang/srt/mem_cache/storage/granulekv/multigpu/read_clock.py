@@ -50,15 +50,22 @@ def pending_seconds(states, now, limit):
         return 0, "uncalibrated"
     finish = 0
     observed = 0
+    # With four queued windows the third may have been submitted long
+    # before either predecessor completed. Account for that backlog once.
     for s in states:
         if s.failed:
             raise RuntimeError("failed early window")
-        if s.done or s.host_ready or not s.cpu_bytes or not s.gpu_bytes:
+        if not s.cpu_bytes or not s.gpu_bytes:
             continue
         if s.submitted_at is None or s.submitted_at > now:
             continue
         size = min(1, (s.cpu_bytes + s.gpu_bytes) / REFERENCE_BYTES)
-        finish = max(finish, s.submitted_at) + WINDOW_SECONDS[limit] * size
+        deadline = max(finish, s.submitted_at) + WINDOW_SECONDS[limit] * size
+        if s.done or s.host_ready:
+            if len(states) == 4 and s.host_observed_at is not None:
+                finish = max(finish, min(deadline, s.host_observed_at, now))
+            continue
+        finish = deadline
         observed += 1
     if not observed:
         return 0, "no_submitted_mix"

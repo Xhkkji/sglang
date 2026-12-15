@@ -304,3 +304,70 @@ def test_controlled_b_identity_and_boundaries():
     assert (
         pipeline.decide(None, NS(reqs=scheduler.waiting_queue), running, {}) == "normal"
     )
+
+
+def test_four_windows_need_a_fresh_second_authorization():
+    from pipeline_windows import audit_windows
+
+    arms = [
+        dict(
+            event="arm",
+            rid="x",
+            generation=2,
+            step=1,
+            start=i,
+            begin=1,
+            end=2,
+            gpu=5,
+            cpu=20,
+        )
+        for i in range(0, 16, 4)
+    ]
+    decision = dict(
+        event="decision",
+        rid="x",
+        generation=2,
+        old="o",
+        decision="hold",
+        cost=0.2,
+        remaining=0.6,
+        at=2,
+    )
+    check = dict(decision, event="recheck", at=2.3, remaining=0.3)
+    decode = dict(event="forward", mode="DECODE", begin=2.01, end=2.28, rids=["o"])
+    second = dict(decode, begin=2.31, end=2.58)
+    resume = dict(event="resume", rid="x", decision="resume", at=2.59)
+    extend = dict(decode, mode="EXTEND", begin=2.6, end=3, rids=["x"])
+    batch = dict(
+        operation="read",
+        done_monotonic_ns=2580000000,
+        io_elapsed_ms=610,
+        transferred_bytes=100,
+    )
+
+    def run(middle):
+        return audit_windows(
+            arms + [decision, decode] + middle + [second, resume, extend],
+            [dict(rid="x")],
+            [batch],
+            count=4,
+        )[0]
+
+    assert run([check])["decode_steps"] == 2
+    for extra in (
+        [],
+        [dict(check, old="p")],
+        [dict(check, remaining=0.1)],
+        [check, check],
+    ):
+        with pytest.raises(ValueError):
+            run(extra)
+
+
+def test_peak_excludes_queued_fourth_and_reclaimed_slot():
+    from pipeline_windows import peak_submissions
+
+    reads = [dict(submitted=t, complete=t + 1) for t in (0, 0.1, 0.2, 1.0)]
+    assert peak_submissions(reads) == 3
+    reads[-1]["submitted"] = 0.9
+    assert peak_submissions(reads) == 4

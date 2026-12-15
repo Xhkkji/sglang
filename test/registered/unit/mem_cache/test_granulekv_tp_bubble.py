@@ -134,3 +134,70 @@ def test_failed_resume_does_not_run_or_publish():
     with pytest.raises(RuntimeError, match="failed IO"):
         pipe.resume(c, None, running)
     assert pipe.held[0] is batch
+
+
+def test_second_step_rechecks_and_third_is_impossible():
+    pipe, c, batch, running = setup()
+    pipe.max_steps = 2
+    assert pipe.resume(c, None, running) == (None, running)
+    assert pipe.held_steps == 2
+    assert pipe.resume(c, None, running) == (batch, running)
+    assert [x["event"] for x in pipe.events] == ["decision", "recheck", "resume"]
+    assert pipe.held is None
+
+
+@pytest.mark.parametrize("change", ["cost", "lost_peer", "io", "finished"])
+def test_second_offer_never_reuses_first(change):
+    pipe, c, batch, running = setup()
+    pipe.max_steps = 2
+    if change == "cost":
+        pipe._offer = lambda *a: Opportunity(True, 0.01, 0.3, "short")
+    elif change == "lost_peer":
+        running.reqs = [NS(rid="old")]  # A reused RID must not inherit permission.
+    elif change == "finished":
+        running.reqs = []
+    else:
+        pipe.held[1][0].snapshot = lambda p: NS(failed=True)
+        with pytest.raises(RuntimeError):
+            pipe.resume(c, None, running)
+        assert pipe.held is not None
+        return
+    assert pipe.resume(c, None, running) == (batch, running)
+    assert pipe.held is None
+
+
+@pytest.mark.parametrize("held_steps", [1, 2])
+def test_cancel_while_held_releases_once(monkeypatch, held_steps):
+    from sglang.srt.managers import scheduler
+
+    pipe, c, batch, running = setup()
+    pipe.max_steps = 2
+    if held_steps == 2:
+        assert pipe.resume(c, None, running) == (None, running)
+    assert pipe.held_steps == held_steps
+    req = batch.reqs[0]
+    req.to_finish = object()
+    pipe._offer = lambda *args: pytest.fail("offered Decode after cancellation")
+    monkeypatch.setattr(scheduler, "_make_abort_req", lambda r: r.rid)
+    released = []
+    c.release = lambda r: released.append(r.rid)
+    sender = NS(send_output=lambda msg, r: released.append("reply"))
+    assert pipe.resume(c, NS(ipc_channels=NS(send_to_tokenizer=sender)), running) == (
+        None,
+        running,
+    )
+    assert released == ["new", "reply"] and pipe.held is None
+    assert pipe.held_peer is None
+    assert pipe.events[-1]["decision"] == "cancel"
+
+
+def test_only_v6_speculation_yields_last_slot():
+    from sglang.srt.mem_cache.storage.granulekv.runtime import GranuleKVRuntime
+
+    runtime = NS()
+    client = NS(available_request_slots=1)
+    assert not GranuleKVRuntime._defer_speculation(runtime, client)
+    runtime.reserve_demand_slot = True
+    assert GranuleKVRuntime._defer_speculation(runtime, client)
+    client.available_request_slots = 2
+    assert not GranuleKVRuntime._defer_speculation(runtime, client)

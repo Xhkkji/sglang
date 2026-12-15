@@ -115,7 +115,8 @@ class GranuleKVRuntime:
             while True:
                 self._poll_reads()
                 try:
-                    _, _, kind, args, future = self.tasks.get(timeout=.001)
+                    task = self.tasks.get(timeout=.001)
+                    priority, _, kind, args, future = task
                 except Empty:
                     continue
                 try:
@@ -125,6 +126,13 @@ class GranuleKVRuntime:
                     try:
                         self.check()
                         if kind == "sparse_read":
+                            # Only the TP2 four-window experiment reserves a slot.
+                            # Requeue the same sequence before waiting on CUDA:
+                            # demand traffic can pass, but a later drain cannot.
+                            if priority and self._defer_speculation(io.client):
+                                self.tasks.put(task)
+                                time.sleep(.0005)
+                                continue
                             descriptors, events = args
                             for event in events:
                                 event.synchronize()
@@ -165,6 +173,10 @@ class GranuleKVRuntime:
                 except BaseException as exc:
                     self.fatal = exc
                     _QUARANTINE.append(self)
+
+    def _defer_speculation(self, client):
+        return (getattr(self, "reserve_demand_slot", False)
+                and client.available_request_slots <= 1)
 
     def _submit(self, kind, *args, priority=0):
         self.check()
@@ -227,7 +239,8 @@ class GranuleKVRuntime:
             result.set_result(False)
             return result
         return self._submit(
-            "write", list(keys), host_indices.clone(), reservation, priority=1
+            "write", list(keys), host_indices.clone(), reservation,
+            priority=0 if getattr(self, "reserve_demand_slot", False) else 1
         )
 
     def _write(self, keys, host_indices, reservation):

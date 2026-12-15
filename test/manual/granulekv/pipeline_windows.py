@@ -8,7 +8,7 @@ from loogle_summary import daemon_batches
 from pipeline_report import load, duration, overlap
 
 
-def audit_windows(events, rows, batches):
+def audit_windows(events, rows, batches, *, count=2):
     out = []
     for req in rows:
         rid = req["rid"]
@@ -20,7 +20,7 @@ def audit_windows(events, rows, batches):
         ]
         if (
             len(restore) != 1
-            or [x["start"] for x in arms] != [0, 4]
+            or [x["start"] for x in arms] != list(range(0, 4 * count, 4))
             or len({(x["generation"], x["step"]) for x in arms}) != 1
             or any(x["end"] > restore[0]["begin"] for x in arms)
         ):
@@ -36,32 +36,41 @@ def audit_windows(events, rows, batches):
         ]
         decisions = [x for x in events if x["event"] == "decision" and x["rid"] == rid]
         resume = [x for x in events if x["event"] == "resume" and x["rid"] == rid]
-        hold = bool(decisions) and decisions[0]["decision"] == "hold"
-        if (
-            len(decisions) > 1
-            or len(resume) != int(hold)
-            or (decisions and decisions[0]["generation"] != arms[0]["generation"])
-            or (
-                hold
-                and (
-                    len(decodes) != 1
-                    or resume[0]["decision"] != "resume"
-                    or not start
-                    <= decisions[0]["at"]
-                    <= decodes[0][0]
-                    < decodes[0][1]
-                    <= resume[0]["at"]
-                    <= forward
-                    or decisions[0]["remaining"] < decisions[0]["cost"]
-                    or not any(
-                        e.get("begin") == decodes[0][0]
-                        and e.get("rids") == [decisions[0]["old"]]
+        checks = [x for x in events if x["event"] == "recheck" and x["rid"] == rid]
+        holds = [x for x in decisions + checks if x["decision"] == "hold"]
+        hold = bool(holds)
+        allowed = (
+            len(decisions) <= 1
+            and len(checks) <= int(count == 4)
+            and len(resume) == int(hold)
+            and len(decodes) == len(holds)
+            and all(
+                d["generation"] == arms[0]["generation"] for d in decisions + checks
+            )
+        )
+        if checks:
+            allowed = (
+                allowed
+                and bool(decisions)
+                and decisions[0]["decision"] == "hold"
+                and checks[0]["old"] == decisions[0]["old"]
+            )
+        if allowed and hold:
+            allowed = resume[0]["decision"] == "resume" and resume[0]["at"] <= forward
+            prev = start
+            for choice, (a, b) in zip(holds, decodes, strict=True):
+                allowed &= (
+                    prev <= choice["at"] <= a < b <= resume[0]["at"]
+                    and choice["remaining"] >= choice["cost"] > 0
+                    and any(
+                        e.get("begin") == a and e.get("rids") == [choice["old"]]
                         for e in events
                     )
                 )
-            )
-            or (not hold and decodes)
-        ):
+                prev = b
+            if checks:
+                allowed &= decodes[0][1] <= checks[0]["at"] <= resume[0]["at"]
+        if not allowed:
             raise ValueError("inconsistent held batch or unauthorized Decode")
         physical = []
         for x in batches:
@@ -122,8 +131,18 @@ def audit_reads(sidecar, events, batches):
         raise ValueError("untimed early window")
 
 
+def peak_submissions(reads):
+    edges = [(r["submitted"], 1) for r in reads] + [(r["complete"], -1) for r in reads]
+    peak = active = 0
+    for _, delta in sorted(edges):
+        active += delta
+        peak = max(peak, active)
+    return peak
+
+
 def analyze(folder, labels):
     batches = list(daemon_batches(folder / "owner.log"))
+    version = load(folder / "pipeline.json")["version"]
     out = {}
     for label in labels:
         rows = load(folder / (label + ".json"))["requests_detail"]
@@ -154,16 +173,29 @@ def analyze(folder, labels):
 
         if list(map(identity, traces[0])) != list(map(identity, traces[1])):
             raise ValueError("TP2 execution mismatch")
+        timing = {}
         for i in range(2):
             clocks = folder / f"{label}-after.json.rank-{i}.json.reads"
-            if clocks.exists():
-                audit_reads(
-                    load(clocks), traces[i], [b for b in batches if b["rank"] == i]
-                )
+            if version in ("v4", "v5", "v6") or clocks.exists():
+                sidecar = load(clocks)
+                audit_reads(sidecar, traces[i], [b for b in batches if b["rank"] == i])
+                timing[i] = sidecar["reads"]
+                if version == "v6" and peak_submissions(timing[i]) > 3:
+                    raise ValueError("no free demand slot during early speculation")
         out[label] = [
-            audit_windows(events, rows, [b for b in batches if b["rank"] == i])
+            audit_windows(
+                events,
+                rows,
+                [b for b in batches if b["rank"] == i],
+                count=4 if version == "v6" else 2,
+            )
             for i, events in enumerate(traces)
         ]
+        for rank, reads in timing.items():
+            for item in out[label][rank]:
+                group = [r for r in reads if r["rid"] == item["rid"]]
+                item["submitted_windows"] = len(group)
+                item["peak_submitted"] = peak_submissions(group)
     return out
 
 

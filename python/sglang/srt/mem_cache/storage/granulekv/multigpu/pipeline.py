@@ -19,6 +19,7 @@ class WindowStatus:
     done: bool
     failed: bool
     submitted_at: float | None = None
+    host_observed_at: float | None = None
 
 
 @dataclass(frozen=True)
@@ -68,15 +69,17 @@ class ReadWindow:
             done,
             failed,
             getattr(self.clock, "sent", None),
+            getattr(self.clock, "host", None),
         )
 
 
-def arm_prefix(session):
-    """First two existing windows. No new pressure, transfer or completion policy."""
+def arm_prefix(session, count=2):
+    """Arm the original four-layer groups once, preserving all producer tickets."""
     p = session.prefetch
     state = session.state
     if (
-        p.request is not state
+        count not in (2, 4)
+        or p.request is not state
         or p.step != state.step
         or state.cancelled
         or state.query_tokens is None
@@ -85,7 +88,7 @@ def arm_prefix(session):
     ):
         raise RuntimeError("invalid restore step or window geometry")
     windows = []
-    for start in range(0, min(state.layers, 8), 4):
+    for start in range(0, min(state.layers, count * 4), 4):
         stamp = perf_counter()
         p._arm(start)
         w = p.windows[start]
@@ -106,6 +109,8 @@ def arm_prefix(session):
 class EarlyRestore:
     """Installed only by the explicit TP2 LooGLE experiment entry point."""
 
+    window_count = 2
+
     def __init__(self):
         self.events = []
         self.clocks = []
@@ -122,7 +127,7 @@ class EarlyRestore:
                 session = coordinator.sessions[req.rid]
                 if session.state.owner.request != req.rid:
                     raise RuntimeError("restore owner mismatch")
-                windows = arm_prefix(session)
+                windows = arm_prefix(session, self.window_count)
                 reads[req.rid] = windows
                 for w in windows:
                     s = w.snapshot(session.prefetch)
