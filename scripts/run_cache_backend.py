@@ -21,7 +21,7 @@ REPO = Path(__file__).resolve().parents[1]
 ROOT = REPO.parent
 PYTHON = Path("/home/xhk/miniconda3/envs/sglang-strata-a40/bin/python")
 GPU = "GPU-c71993c2-1a63-2462-2d0c-33c8bf79108c"
-BRANCH = "xhk/GranuleKV-sglang-cache-linker"
+BRANCH = "xhk/GranuleKV-sglang-multigpu"
 BAM_WRAPPER = "/usr/local/sbin/granulekv-bam-g202"
 
 ROUTES = {
@@ -196,6 +196,8 @@ def main():
             raise SystemExit("Port 30000 is already occupied")
     cfg = None
     if args.mode == "granulekv":
+        if os.environ.get("SGLANG_GRANULEKV_TP_DEPLOYMENT"):
+            raise SystemExit("TP1 cannot use a TP deployment")
         from sglang.srt.mem_cache.storage.granulekv.config import load_config
 
         cfg = load_config()  # Refuses unspecified SSD range before any mutation.

@@ -334,6 +334,8 @@ def main():
             parser.error('persistent prefix already READY; use prefix-reuse, never implicitly overwrite')
         if args.stage in ('prefix-reuse','prefix-comparison') and (not existing or existing.get('state')!='READY'):
             parser.error('prefix-reuse requires a READY corpus; no MPS or IO started')
+    if not __debug__ or os.environ.get('SGLANG_GRANULEKV_TP_DEPLOYMENT'):
+        parser.error('TP1 requires enabled safety checks and no TP deployment')
     assert Path(sys.executable).resolve() == PYTHON.resolve(), 'use the dedicated conda Python'
     assert json.loads(CONFIG.read_text()) == IDENTITY
     assert args.gpu.startswith('GPU-') and ',' not in args.gpu
@@ -347,7 +349,8 @@ def main():
     assert Path('/sys/module/libnvm/refcnt').read_text().strip() == '0'
     for name in ('sglang','GranuleKV'):
         branch = subprocess.check_output(['git','branch','--show-current'],cwd=ROOT/name,text=True).strip()
-        assert branch == 'xhk/GranuleKV-sglang-cache-linker'
+        if branch != 'xhk/GranuleKV-sglang-multigpu':
+            raise RuntimeError(f'Unexpected {name} branch: {branch}')
     before = subprocess.check_output(['sudo','-n','/usr/local/sbin/granulekv-bam-g202','status'],text=True)
     status = json.loads(before)
     assert status['allowed_bdf'] == IDENTITY['bdf']
