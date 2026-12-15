@@ -300,7 +300,7 @@ class GranuleKVRuntime:
                 self.gpu, self.host, reads, slots, self.config["ssd_offset"]
             )
         else:
-            from .multigpu.readv import plan
+            from .readv import plan
             descriptors = plan(self.gpu, self.host, reads, slots,
                                self.config["ssd_offset"], self.config["ssd_bytes"], limit)
         # Demand reads keep priority 0; bounded speculation yields to correction.

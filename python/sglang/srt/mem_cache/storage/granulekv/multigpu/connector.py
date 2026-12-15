@@ -8,7 +8,7 @@ import torch
 from ..daemon_connector import DaemonConnector, ROOT, MODE, bridge, _QUARANTINE
 from ..config import load_config, verify_bound_device
 from .deployment import read_deployment, identity
-from .readv import PlannedRead, select_mode
+from ..readv import select_mode
 
 
 class RankOwner:
@@ -85,19 +85,6 @@ class MultiGPUConnector(DaemonConnector):
         return dict(allocation_mode=MODE, stage=stage, region_bytes=sizes,
                     region_capacity=self.capacity, ssd_range=self.range,
                     device_index=self.device.index or 0, rank_identity=self.identity)
-
-    def submit(self, descriptors):
-        if not isinstance(descriptors, PlannedRead):
-            if any(descriptors["operations"]):
-                start, count = self.write_range
-                for addr, length in zip(descriptors["ssd_byte_offsets"], descriptors["lengths"], strict=True):
-                    if not start <= addr < addr + length <= start + count:
-                        raise ValueError("write outside active rank partition")
-            return super().submit(descriptors)
-        if self.process.poll() is not None or self.read_limit == 16:
-            raise RuntimeError("TP2 readv owner unavailable or disabled")
-        return self.client.submit(dict(allocation_mode=MODE,
-                                       readv=descriptors.vector.encode()), operation=0)
 
     def close(self):
         if self.closed:

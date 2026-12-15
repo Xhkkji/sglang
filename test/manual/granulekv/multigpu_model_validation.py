@@ -132,7 +132,7 @@ def lifecycle(engine, control, ids, count):
 def verify_vectors():
     """Diagnostic only. Expand every multi-segment request against legacy layout."""
     import numpy as np
-    from sglang.srt.mem_cache.storage.granulekv.multigpu import readv
+    from sglang.srt.mem_cache.storage.granulekv import readv
     from sglang.srt.mem_cache.storage.granulekv.sparse_io import read_descriptors
 
     original = readv.plan

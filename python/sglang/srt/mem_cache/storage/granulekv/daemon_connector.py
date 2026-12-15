@@ -84,6 +84,10 @@ class DaemonConnector:
         try:
             sizes = [math.prod(s)*dtype.itemsize for s in shapes]
             result = self.client.allocate(self._payload('gpu', sizes))
+            from .readv import select_mode
+            self.read_capabilities = tuple(result.manifest.get("capabilities", ()))
+            self.read_limit = select_mode(os.environ.get("GRANULEKV_TP1_IO_MODE"),
+                                          self.read_capabilities)
             wrapper = self.wrapper
             for region, record, shape, size in zip(result.gpu_regions,
                     result.manifest['gpu_regions'], shapes, sizes, strict=True):
@@ -146,6 +150,12 @@ class DaemonConnector:
     def submit(self, descriptors):
         if self.process.poll() is not None:
             raise RuntimeError('GranuleKV daemon exited; inspect '+str(self.directory))
+        from .readv import PlannedRead
+        if isinstance(descriptors, PlannedRead):
+            if self.read_limit == 16:
+                raise RuntimeError("readv disabled")
+            return self.client.submit(dict(allocation_mode=MODE, readv=descriptors.vector.encode()),
+                                      operation=0)
         operations = set(descriptors['operations'])
         if len(operations) != 1:
             raise ValueError('one operation per logical transfer required')

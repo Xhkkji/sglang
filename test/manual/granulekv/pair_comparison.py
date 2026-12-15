@@ -82,20 +82,26 @@ def worker(args, root, repo):
         control('cold')
         perf['measure'](engine, control, ids, 2, 2)  # untimed kernel warmup
         reference = None
-        for mode in ('sequential','batched'):
+        trials = [(mode,os.environ.get('GRANULEKV_TP1_IO_MODE'),0) for mode in ('sequential','batched')]
+        if os.environ.get('GRANULEKV_TP1_PAIR'):
+            trials = runpy.run_path(str(helpers/'tp1_pairs.py'))['schedule'](args.run)
+            result['method'].update(repeats=3, limitations='B2 paired trials; one sequential pair per primary mode')
+        for mode,io_mode,trial in trials:
             for cache in ('cold','hot'):
                 before = control(cache)
                 if cache=='cold':
                     assert before['gpu_free']==before['gpu_size'] and before['host_free']==before['host_size']
                 result['current'] = dict(mode=mode,cache=cache)
                 save()
+                started_ns = time.monotonic_ns()
                 if mode == 'sequential':
                     sample = measure_pair(engine, control, ids, args.output, perf['measure'])
                 else:
                     one = perf['measure'](engine, control, ids, 2, args.output)
                     sample = dict(mode=mode,requests=[one],service_with_drain_seconds=one['service_with_drain_seconds'],
                                   output_tokens_per_second=one['output_tokens_per_second'])
-                sample.update(cache=cache, initial=before)
+                sample.update(cache=cache, initial=before, io_mode=io_mode, trial=trial,
+                              started_ns=started_ns, finished_ns=time.monotonic_ns())
                 result['samples'].append(sample)
                 previous = before
                 for index, request in enumerate(sample['requests']):

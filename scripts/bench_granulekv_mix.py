@@ -23,6 +23,9 @@ IDENTITY = dict(bdf='0000:49:00.0', serial='PHAO235601Q31P9EGN', ssd_offset=4096
 if os.environ.get('GRANULEKV_PERSISTENT_RUN') == '1':
     runpy.run_path(str(REPO/'test/manual/granulekv/persistent_prefix_control.py'))['install']()
 
+if os.environ.get("GRANULEKV_TP1_PAIR") and __name__ == "__mp_main__":
+    runpy.run_path(str(REPO/'test/manual/granulekv/tp1_pairs.py'))['install']()
+
 if os.environ.get('GRANULEKV_PAIR_OBSERVE') == '1':
     runpy.run_path(str(REPO/'test/manual/granulekv/pair_residency_observer.py'))['install']()
 
@@ -256,6 +259,8 @@ def worker(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--run', type=Path, required=True)
+    parser.add_argument('--io-mode', choices=['16','32','64','auto','paired'],
+                        help='Mix sparse reads only, in KiB. Auto allows up to 128.')
     parser.add_argument('--gpu', default='GPU-c71993c2-1a63-2462-2d0c-33c8bf79108c')
     parser.add_argument('--stage', choices=['populate','restore','performance','comparison','prefix-build','prefix-reuse','prefix-comparison'], default='populate')
     parser.add_argument('--tokens', type=int, nargs='+', default=[1024,8192])
@@ -278,6 +283,11 @@ def main():
         parser.error('FP32 Dense oracle requires dense-streaming 1024-token gate')
     if not 0 < int(os.environ.get('GRANULEKV_DENSE_CHUNK_PAGES','1024')) <= 1024:
         parser.error('Dense chunk pages must be in [1,1024]')
+    if args.io_mode == 'paired' and not (args.stage=='comparison' and args.policy=='mix'
+            and args.tokens==[131072] and args.output==32 and args.overlap):
+        parser.error('paired requires 128K/32 Mix comparison with overlap')
+    if args.io_mode and args.policy == 'dense':
+        parser.error('resident Dense does not use sparse IO')
     if args.policy != 'mix' and args.stage != 'comparison':
         parser.error('dense requires comparison stage')
     if args.stage == 'comparison':
@@ -351,6 +361,13 @@ def main():
         branch = subprocess.check_output(['git','branch','--show-current'],cwd=ROOT/name,text=True).strip()
         if branch != 'xhk/GranuleKV-sglang-multigpu':
             raise RuntimeError(f'Unexpected {name} branch: {branch}')
+    if args.io_mode not in (None, "16"):
+        # Reject a stale extension without constructing a controller.
+        from granulekv.io import granulekv_native
+        native = sys.modules[granulekv_native.GranuleKVIO.__module__]
+        if (not Path(native.__file__).resolve().is_relative_to(ROOT/'GranuleKV/gids_module/build')
+                or not hasattr(granulekv_native.GranuleKVIO, 'submit_readv')):
+            raise RuntimeError("explicit merged reads require the reviewed readv extension")
     before = subprocess.check_output(['sudo','-n','/usr/local/sbin/granulekv-bam-g202','status'],text=True)
     status = json.loads(before)
     assert status['allowed_bdf'] == IDENTITY['bdf']
@@ -418,6 +435,12 @@ def main():
         TORCH_EXTENSIONS_DIR=str(ROOT.parent/'.cache/torch_extensions/sglang-granulekv-a40'),
         SGLANG_UNIFIED_RADIX_TREE_CORE_BACKEND='python', SGLANG_BUILD_RUST_EXTS='none',
         HF_HUB_OFFLINE='1',TRANSFORMERS_OFFLINE='1')
+    env.pop('GRANULEKV_TP1_IO_MODE', None)
+    env.pop('GRANULEKV_TP1_PAIR',None)
+    if args.io_mode == 'paired':
+        env['GRANULEKV_TP1_PAIR']=str(args.run)
+    elif args.io_mode:
+        env['GRANULEKV_TP1_IO_MODE'] = args.io_mode
     env['PYTHONPATH'] = str(REPO/'python')+':'+str(ROOT/'GranuleKV/gids_module')
     if args.stage in ('prefix-build','prefix-reuse','prefix-comparison'):
         env['GRANULEKV_PERSISTENT_RUN']='1'
@@ -441,7 +464,7 @@ def main():
     toolkit = PYTHON.parent.parent/'lib/python3.11/site-packages/nvidia/cu13'
     env.update(CUDA_HOME=str(toolkit),CC='/usr/bin/gcc-13',CXX='/usr/bin/g++-13',NVCC_CCBIN='/usr/bin/g++-13',
                PATH=str(PYTHON.parent)+':'+str(toolkit/'bin')+':'+env['PATH'])
-    (args.run/'deployment.json').write_text(json.dumps(dict(gpu=args.gpu,storage=IDENTITY,dependency=dependency,
+    (args.run/'deployment.json').write_text(json.dumps(dict(gpu=args.gpu,storage=IDENTITY,dependency=dependency,io_mode=args.io_mode,
         mps=str(mps),python=str(PYTHON),shared_gpu_authorized=args.allow_shared_gpu,gpu_clients_before=gpu_clients_before),indent=2)+'\n')
     helper = ROOT/'GranuleKV/.agents/skills/granulekv-bam-bringup/scripts/mps_control.py'
     common = ['--pipe',env['CUDA_MPS_PIPE_DIRECTORY'],'--log',env['CUDA_MPS_LOG_DIRECTORY'],'--gpu-uuid',args.gpu]

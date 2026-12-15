@@ -69,7 +69,7 @@ def test_explicit_mode_requires_support():
 
 def test_legacy_order_and_no_planner(monkeypatch):
     from types import SimpleNamespace
-    from sglang.srt.mem_cache.storage.granulekv.multigpu import readv
+    from sglang.srt.mem_cache.storage.granulekv import readv
 
     monkeypatch.setattr(readv, "plan", lambda *args: pytest.fail("unexpected merge"))
     r = GranuleKVRuntime.__new__(GranuleKVRuntime)
@@ -98,3 +98,30 @@ def test_bounds_and_duplicate():
     ):
         with pytest.raises(ValueError):
             plan(layout(False), layout(True), items, slots, 4096, 262144, 128)
+
+
+@pytest.mark.parametrize("limit", [32, 64, 128])
+@pytest.mark.parametrize("slot", [0, 16384, 32768, 49151])
+def test_tp1_all_layers_and_banks(limit, slot):
+    # Preserve every K/V address, including layer 27 and the last SSD byte.
+    gpu, host = layout(False), layout(True)
+    for l in (gpu, host):
+        l.layers = 28
+        l.layer_bytes = [32768] * 28
+        l.page_bytes = sum(l.layer_bytes)
+        l.regions = [
+            [(Region(0, 2**28, i * 2 + j + 1), 0, 1024, 16384, 1024) for j in range(2)]
+            for i in range(28)
+        ]
+    reads = [
+        SparseRead("history", i, gpu_page=1)
+        if i < 4
+        else SparseRead("history", i, host_page=1)
+        for i in range(28)
+    ]
+    old = read_descriptors(gpu, host, reads, [slot] * 28, 4096)
+    vector = plan(gpu, host, reads, [slot] * 28, 4096, 42 << 30, limit).vector
+    assert len(vector.ends) == 28 * 32 // limit
+    assert sorted(zip(vector.expand(), vector.ids, vector.offsets)) == sorted(
+        zip(old["ssd_byte_offsets"], old["region_ids"], old["region_offsets"])
+    )
