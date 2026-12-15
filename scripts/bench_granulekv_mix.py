@@ -20,6 +20,11 @@ PYTHON = ROOT.parent / 'miniconda3/envs/sglang-strata-a40/bin/python'
 CONFIG = ROOT / 'granulekv-local.json'
 IDENTITY = dict(bdf='0000:49:00.0', serial='PHAO235601Q31P9EGN', ssd_offset=4096, ssd_bytes=45097156608)
 
+if os.environ.get("GKV_TP1_TASK") and __name__ == "__mp_main__":
+    sys.path.insert(0, str(REPO / "test/manual/granulekv"))
+    from loogle_single import install
+    install()
+
 if os.environ.get('GRANULEKV_PERSISTENT_RUN') == '1':
     runpy.run_path(str(REPO/'test/manual/granulekv/persistent_prefix_control.py'))['install']()
 
@@ -54,6 +59,10 @@ if os.environ.get('GRANULEKV_MIX_NUMERIC'):
 
 
 def worker(args):
+    if args.stage.startswith('loogle-'):
+        sys.path.insert(0, str(REPO / 'test/manual/granulekv'))
+        from loogle_single import run
+        return run(args.run)
     if args.stage == 'prefix-comparison':
         return runpy.run_path(str(REPO/'test/manual/granulekv/prefix_comparison.py'))['worker'](args,ROOT,REPO)
     if args.stage in ('prefix-build','prefix-reuse'):
@@ -262,7 +271,7 @@ def main():
     parser.add_argument('--io-mode', choices=['16','32','64','auto','paired'],
                         help='Mix sparse reads only, in KiB. Auto allows up to 128.')
     parser.add_argument('--gpu', default='GPU-c71993c2-1a63-2462-2d0c-33c8bf79108c')
-    parser.add_argument('--stage', choices=['populate','restore','performance','comparison','prefix-build','prefix-reuse','prefix-comparison'], default='populate')
+    parser.add_argument('--stage', choices=['populate','restore','performance','comparison','prefix-build','prefix-reuse','prefix-comparison','loogle-prepare','loogle-probe','loogle-build','loogle-check','loogle-serve'], default='populate')
     parser.add_argument('--tokens', type=int, nargs='+', default=[1024,8192])
     parser.add_argument('--output',type=int,default=18)
     parser.add_argument('--batches', type=int, nargs='+', default=[1,2], choices=[1,2,4])
@@ -275,6 +284,10 @@ def main():
     parser.add_argument('--policy', choices=['mix','dense','dense-streaming'], default='mix', help='comparison stage only; existing production policies')
     parser.add_argument('--allow-shared-gpu', action='store_true', help='explicitly authorized shared-GPU run; timings labelled shared')
     parser.add_argument('--prefix-input-dir',type=Path,default=ROOT/'experiments/prefix256k_input_20261208',help='256K build source tokens.json and source.json')
+    parser.add_argument('--data',type=Path, help='TP1 LooGLE dataset directory')
+    parser.add_argument('--traffic',choices=['formal','calibrate','gc','fixed'],default='formal')
+    parser.add_argument('--rate',type=float,help='fixed high arrival rate for GC and IO comparisons')
+    parser.add_argument('--freeze-gc',action='store_true')
     parser.add_argument('--worker', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
     if os.environ.get('GRANULEKV_BOUNDED_DENSE')=='1' and args.policy!='dense-streaming':
@@ -337,6 +350,30 @@ def main():
         if os.environ.get('SGLANG_GRANULEKV_CONFIG') != str(CONFIG):
             raise RuntimeError('worker requires the reviewed real-SSD configuration')
         return worker(args)
+    loogle = args.stage.startswith("loogle-")
+    if loogle:
+        if any(os.environ.get(k) for k in ("GRANULEKV_SHARED_ORACLE","GRANULEKV_MIX_TIMELINE",
+                "GRANULEKV_MIX_NUMERIC","GRANULEKV_PRESSURE_GATE","GRANULEKV_STRATA_SHADOW",
+                "GRANULEKV_PAIR_OBSERVE","GRANULEKV_PERSISTENT_RUN","GKV_TP1_TASK",
+                "GKV_TP1_BANK_BUILD","GRANULEKV_TP1_PAIR","GKV_TRACE")):
+            parser.error("LooGLE requires an isolated experiment environment")
+        if args.tokens != [1024,8192] or args.output != 18:
+            parser.error("LooGLE fixes inputs and output lengths in the trace")
+        if args.stage == 'loogle-serve':
+            parser.error("HTTP stage not enabled yet")
+        if not args.data or args.policy != "mix" or any((args.validate, args.pressure, args.lifecycle,
+                args.hot, args.strata_shadow, args.allow_shared_gpu)) or args.batches != [1,2]:
+            parser.error("LooGLE requires --data and the dedicated TP1 Mix configuration")
+        if args.stage != "loogle-serve" and (args.traffic!="formal" or args.rate or args.freeze_gc):
+            parser.error("traffic options require loogle-serve")
+        if args.stage != "loogle-prepare" and not args.overlap:
+            parser.error("TP1 LooGLE requires --overlap")
+        if args.traffic in ("gc", "fixed") and not (args.rate and 0 < args.rate < float("inf")):
+            parser.error("fixed replay needs a calibrated --rate")
+        sys.path.insert(0,str(REPO/'test/manual/granulekv'))
+        from loogle_single import prepare
+        if args.stage == "loogle-prepare":
+            return prepare(args.data.resolve())
     if args.stage in ('prefix-build','prefix-reuse','prefix-comparison'):
         registry_path=REPO/'python/sglang/srt/mem_cache/storage/granulekv/local-prefixes/registry.json'
         existing=json.loads(registry_path.read_text()) if registry_path.exists() else None
@@ -368,7 +405,10 @@ def main():
         if (not Path(native.__file__).resolve().is_relative_to(ROOT/'GranuleKV/gids_module/build')
                 or not hasattr(granulekv_native.GranuleKVIO, 'submit_readv')):
             raise RuntimeError("explicit merged reads require the reviewed readv extension")
-    before = subprocess.check_output(['sudo','-n','/usr/local/sbin/granulekv-bam-g202','status'],text=True)
+    if loogle:
+        from loogle_single import preflight
+        preflight(args.data.resolve(),args.stage)
+    before = subprocess.check_output(['sudo' ,'-n','/usr/local/sbin/granulekv-bam-g202','status'],text=True)
     status = json.loads(before)
     assert status['allowed_bdf'] == IDENTITY['bdf']
     assert status['receipt']['identity']['serial'] == IDENTITY['serial']
@@ -435,6 +475,15 @@ def main():
         TORCH_EXTENSIONS_DIR=str(ROOT.parent/'.cache/torch_extensions/sglang-granulekv-a40'),
         SGLANG_UNIFIED_RADIX_TREE_CORE_BACKEND='python', SGLANG_BUILD_RUST_EXTS='none',
         HF_HUB_OFFLINE='1',TRANSFORMERS_OFFLINE='1')
+    for key in ('GKV_TP1_BANK_BUILD','GKV_TP1_TASK','GKV_TP1_DATA','SGLANG_GRANULEKV_PREFIX_BUILD'):
+        env.pop(key,None)
+    if loogle:
+        import uuid
+        env.update(GKV_TP1_TASK=args.stage, GKV_TP1_DATA=str(args.data.resolve()),
+                   GKV_TP1_RUN=str(args.run), GKV_TP1_TRAFFIC=args.traffic,
+                   GKV_TP1_RATE=str(args.rate or 0), GKV_TP1_FREEZE=str(int(args.freeze_gc)))
+        if args.stage == 'loogle-build':
+            env['GKV_TP1_BANK_BUILD'] = uuid.uuid4().hex
     env.pop('GRANULEKV_TP1_IO_MODE', None)
     env.pop('GRANULEKV_TP1_PAIR',None)
     if args.io_mode == 'paired':
@@ -490,6 +539,9 @@ def main():
     (args.run/'driver-after.json').write_text(after)
     assert json.loads(after) == status
     assert Path('/sys/module/libnvm/refcnt').read_text().strip() == '0'
+    if loogle and completed.returncode == 0:
+        from loogle_single import finish
+        finish(args.run,env)
     raise SystemExit(completed.returncode)
 
 

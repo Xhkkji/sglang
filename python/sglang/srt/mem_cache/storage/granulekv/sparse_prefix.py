@@ -34,6 +34,7 @@ class SparsePrefixCatalog:
     def __init__(self, cache, runtime, namespace):
         self.cache, self.runtime, self.namespace = cache, runtime, namespace
         self.records = {}
+        self.active_records = None
         self.failed_staging = []
         self.generation = 0
 
@@ -103,7 +104,10 @@ class SparsePrefixCatalog:
         # history nor be reused as a committed tail. All compared keys remain
         # full-prefix chained, including model/cache isolation namespaces.
         candidates = []
-        for record in self.records.values():
+        active = getattr(self, "active_records", None)
+        records = (self.records.values() if active is None
+                   else (record for key, record in self.records.items() if key in active))
+        for record in records:
             pages = min(len(record.keys), len(keys), max(0, limit//16))
             if pages and record.keys[:pages] == keys[:pages]:
                 candidates.append((record, pages*16))
@@ -144,6 +148,7 @@ class SparsePrefixCatalog:
         for record in self.records.values():
             self.runtime.store.release(record.lease)
         self.records.clear()
+        self.active_records = None
 
     def report(self):
         return dict(prefixes=len(self.records), pages=sum(len(r.keys) for r in self.records.values()),

@@ -54,6 +54,10 @@ class DaemonConnector:
             purpose = "prefix256"
         elif record["state"] == "READY":
             purpose = "scratch"
+            if os.environ.get("GKV_TP1_BANK_BUILD"):
+                from .loogle_tp1 import begin_build
+                begin_build()
+                purpose = "loogle"
         else:
             raise RuntimeError("incomplete 256K corpus")
         self.write_range = tp1_writes(purpose)

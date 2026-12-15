@@ -31,10 +31,10 @@ def prefix(rows):
     return rows[0][: min(limit, n) // 16 * 16]
 
 
-def prepare(folder, out):
+def prepare(folder, out, *, model=MODEL):
     from transformers import AutoTokenizer
 
-    tok = AutoTokenizer.from_pretrained(MODEL, local_files_only=True)
+    tok = AutoTokenizer.from_pretrained(model, local_files_only=True)
     docs = documents()
     by_doc = {key: [] for key in docs}
     sources = {}
@@ -50,7 +50,7 @@ def prepare(folder, out):
         template=TEMPLATE,
         sources=sources,
         tokenizer=dict(
-            model=MODEL, chat_template_sha256=digest(tok.chat_template or "")
+            model=model, chat_template_sha256=digest(tok.chat_template or "")
         ),
         context_length=32768,
         output_limit=32,
@@ -67,7 +67,7 @@ def prepare(folder, out):
         bundle["documents"][key] = body
         prompts = [prompt_ids(tok, body, row["question"]) for row in rows]
         ids = prefix(prompts)
-        if len(ids) != expected or any(
+        if (model == MODEL and len(ids) != expected) or any(
             len(p) + 128 > 32768 or not 1 <= len(p) - len(ids) <= 1024 for p in prompts
         ):
             raise ValueError(f"tokenizer, DCA or suffix differs at {key}")
@@ -87,6 +87,8 @@ def prepare(folder, out):
                     token_sha256=token_digest(p),
                 )
             )
+    if model != MODEL and (len(prefixes) != 12 or sum(len(d["ids"]) for d in prefixes) != 260080):
+        raise ValueError("unexpected TP1 frozen workload")
     out.mkdir(exist_ok=False)
     for name, data in (("bundle", bundle), ("prefixes", prefixes)):
         (out / (name + ".json")).write_text(json.dumps(data, ensure_ascii=False) + "\n")
