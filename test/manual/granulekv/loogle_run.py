@@ -18,7 +18,7 @@ if __name__ == "__mp_main__" and os.environ.get("GKV_LOOGLE_TASK") == "serve":
 
     prp_performance.install()
     install()
-    if os.environ.get("GKV_PIPELINE") in ("v1", "v2", "v3", "v4"):
+    if os.environ.get("GKV_PIPELINE") in ("v1", "v2", "v3", "v4", "v5"):
         import pipeline_observe
 
         pipeline_observe.install(os.environ["GKV_PIPELINE"])
@@ -156,7 +156,7 @@ def main():
     p.add_argument("task", choices=("build", "verify", "serve"))
     p.add_argument("data", type=Path)
     p.add_argument("run", type=Path)
-    p.add_argument("--pipeline", choices=("v0", "v1", "v2", "v3", "v4"))
+    p.add_argument("--pipeline", choices=("v0", "v1", "v2", "v3", "v4", "v5"))
     p.add_argument("--trace", action="store_true")
     p.add_argument("--cases", default="D0,D1,D2,D3,D4,D5,high-A")
     p.add_argument(

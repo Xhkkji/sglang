@@ -42,7 +42,7 @@ def shape_factory(base):
     return FixedShape
 
 
-def exercise_shapes(url, run, data, control, tok):
+def exercise_shapes(url, run, data, control, tok, *, delivery=False):
     from sglang.benchmark.datasets.frozen_prefix import FrozenPrefixDataset
 
     rows = FrozenPrefixDataset(str(data / "B-8.json"), 8).load(tok)
@@ -95,6 +95,17 @@ def exercise_shapes(url, run, data, control, tok):
                 and all(k == 1 for k in sizes[n:]),
                 f"wrong controlled shape {label}: {sizes}",
             )
+            if delivery and n == 0:
+                handoff = [
+                    e for e in trace if e["event"] == "delivery" and e["rid"] == new
+                ]
+                ensure(
+                    len(handoff) == 1
+                    and handoff[0]["rids"] == [old]
+                    and handoff[0]["end"] <= forwards[0]["begin"]
+                    and times[-1][1] < forwards[0]["begin"],
+                    "terminal response delayed until new Extend",
+                )
             item = next(e for e in events(run, rank) if e["rid"] == new)
             ensure(len(item["ids"]) == 32, "missing control tokens")
             result = dict(

@@ -12,15 +12,15 @@ def install(version):
     from sglang.srt.mem_cache.storage.granulekv.multigpu.tp import TPCoordinator
 
     gc_probe = None
-    if version in ("v3", "v4"):
+    if version in ("v3", "v4", "v5"):
         import pipeline_gc
 
         gc_probe = pipeline_gc.install(Scheduler)
-    if version in ("v2", "v3", "v4"):
+    if version in ("v2", "v3", "v4", "v5"):
         from sglang.srt.mem_cache.storage.granulekv.multigpu.bubble import BubbleRestore
 
         factory = BubbleRestore
-        if version == "v4":
+        if version in ("v4", "v5"):
             from sglang.srt.mem_cache.storage.granulekv.multigpu.submitted import (
                 SubmittedRestore,
             )
@@ -33,6 +33,8 @@ def install(version):
         factory = EarlyRestore
     else:
         raise ValueError("unknown experiment")
+    if version == "v5":
+        install_delivery(Scheduler)
     admit = TPCoordinator.prepare_restore_batch
     run = Scheduler.run_batch
     control = Scheduler.granulekv_experiment
@@ -42,7 +44,7 @@ def install(version):
             if not self.overlap_enabled or self.runtime.connector.corpus_build:
                 raise ValueError("TP2 serve with overlap required")
             self.restore_pipeline = factory()
-        if version == "v4":
+        if version in ("v4", "v5"):
             from pipeline_shapes import defer_pair
 
             if defer_pair(scheduler, running_batch):
@@ -126,3 +128,19 @@ def install_hold_hooks(scheduler):
 
     scheduler.collect_inflight_reqs = inflight
     scheduler.is_fully_idle = quiescent
+
+
+def install_delivery(scheduler):
+    """Only this TP2 serve process opts in, before the normal plan is selected."""
+    from sglang.srt.mem_cache.storage.granulekv.multigpu.delivery import (
+        deliver_terminal,
+    )
+
+    original = scheduler.get_next_batch_to_run
+
+    def select(self, running_batch, last_batch):
+        if deliver_terminal(self, running_batch, last_batch):
+            last_batch = None
+        return original(self, running_batch=running_batch, last_batch=last_batch)
+
+    scheduler.get_next_batch_to_run = select
