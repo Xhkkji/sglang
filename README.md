@@ -1,3 +1,5 @@
+**个人 fork 共享版本** · [GranuleKV 与 SGLang 复现入口](GRANULEKV_QUICKSTART.md)
+
 <div align="center" id="sglangtop">
 <img src="https://raw.githubusercontent.com/sgl-project/sglang/main/assets/logo.png" alt="logo" width="400" margin="10px"></img>
 

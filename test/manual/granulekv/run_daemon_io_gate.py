@@ -8,12 +8,14 @@ from sglang.srt.mem_cache.storage.granulekv.daemon_connector import DaemonConnec
 def main():
     from pathlib import Path
     import os
+    if os.environ.get("GKV_TP1_BANK_BUILD") or os.environ.get("SGLANG_GRANULEKV_PREFIX_BUILD"):
+        raise RuntimeError("IO gate cannot write a persistent pool")
     connector = DaemonConnector([(8*1024*1024//2,), (8*1024*1024//2,)],torch.float16,'cuda:0')
     host = connector.allocate_host((16*1024*1024//2,))
     connector.start()
     torch.manual_seed(42)
     host.copy_(torch.rand_like(host))
-    base = connector.config['ssd_offset']
+    base = connector.write_range[0]
     hr, ho = connector.region(host.data_ptr(),host.untyped_storage().nbytes())
     gr, go = connector.region(connector.gpu_tensors[0].data_ptr(),connector.gpu_tensors[0].nbytes)
     def batch(op, entries):

@@ -155,6 +155,10 @@ def worker(run, cfg):
 
 
 def main():
+    raise SystemExit("Retired: the former 2 GiB area contains the protected 256K prefix. Use the unified compare task.")
+
+
+def _historical_main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run", type=Path)
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)

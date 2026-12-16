@@ -1,5 +1,6 @@
 """Frozen TP2 LooGLE cohort. Never truncate an input or tokenize the question separately."""
 
+import os
 import argparse
 import hashlib
 import json
@@ -17,7 +18,7 @@ from prepare_loogle import (
     token_digest,
 )
 
-MODEL = "/data/xhk/models/Qwen2.5-14B-Instruct-1M"
+MODEL = os.getenv("GKV_MODEL_14B", "/data/xhk/models/Qwen2.5-14B-Instruct-1M")
 GROUPS = "ABC"
 
 

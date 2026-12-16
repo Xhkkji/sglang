@@ -17,7 +17,7 @@ APPROVED_END = 45097160704
 def load_config():
     path = Path(
         os.environ.get(
-            "SGLANG_GRANULEKV_CONFIG", "/home/xhk/llm-inference/granulekv-local.json"
+            "SGLANG_GRANULEKV_CONFIG", Path(__file__).resolve().parents[7] / "granulekv-local.json"
         )
     )
     cfg = json.loads(path.read_text())

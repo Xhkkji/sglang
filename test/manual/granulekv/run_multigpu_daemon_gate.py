@@ -11,10 +11,10 @@ import tempfile
 import time
 import uuid
 
-GPUS = ('GPU-0529adb3-1539-ef40-052c-5f4e3ed26832',
-        'GPU-b5512704-0747-e21a-204b-11eee2cae440')
 SG = Path(__file__).resolve().parents[3]
 GKV = SG.parent / 'GranuleKV'
+DEPLOY = runpy.run_path(str(SG/'scripts/cache_deployment.py'))
+GPUS = DEPLOY["TP2_GPUS"]
 
 
 def child(rank, deployment):
@@ -97,6 +97,7 @@ def main():
             windows(args.curve_trace,rank)
     if args.rank is not None:
         child(args.rank,args.deployment); return
+    DEPLOY["check_checkout"]()
     users=subprocess.check_output(['nvidia-smi','--query-compute-apps=gpu_uuid,pid','--format=csv,noheader'],text=True)
     if any(line.split(',')[0].strip() in GPUS for line in users.splitlines()):
         raise RuntimeError('GPU2/3 busy')
@@ -149,14 +150,14 @@ Path(sys.argv[1]).write_text(json.dumps(paths, default=str, indent=2))
     model_gate=os.environ.get('GRANULEKV_TP_MODEL_GATE')=='1'
     if model_gate:
         runpy.run_path(str(SG/'scripts/dependencies/flashinfer-4401/runtime.py'))['configure'](env)
-        cuda='/home/xhk/miniconda3/envs/sglang-strata-a40/lib/python3.11/site-packages/nvidia/cu13'
+        cuda=str(Path(sys.prefix)/'lib/python3.11/site-packages/nvidia/cu13')
         env.update(SGLANG_GRANULEKV_TP_DEPLOYMENT=str(deployment),SGLANG_GRANULEKV_POLICY='mix',
             SGLANG_GRANULEKV_CLOSED_RECEIPT=str(args.run/'runtime-closed.json'),
             CUDA_HOME=cuda,PATH=cuda+'/bin:'+env['PATH'],CXX='/usr/bin/g++-13',CC='/usr/bin/gcc-13',
             NVCC_CCBIN='/usr/bin/g++-13',
-            SGLANG_JIT_CACHE_DIR='/home/xhk/.cache/sglang/jit-multigpu',
-            TORCH_EXTENSIONS_DIR='/home/xhk/.cache/torch_extensions/sglang-multigpu',
-            FLASHINFER_WORKSPACE_BASE='/home/xhk/llm-inference/dependencies/flashinfer-multigpu-workspace',
+            SGLANG_JIT_CACHE_DIR=str(Path.home()/'.cache/sglang/jit-multigpu'),
+            TORCH_EXTENSIONS_DIR=str(Path.home()/'.cache/torch_extensions/sglang-multigpu'),
+            FLASHINFER_WORKSPACE_BASE=str(SG.parent/'dependencies/flashinfer-multigpu-workspace'),
             OMP_NUM_THREADS='8',MKL_NUM_THREADS='8')
         # Before MPS/controller/DMA: prove range/protected-prefix identity and
         # exact per-rank model capacity, including recompute/private tails.
@@ -168,9 +169,9 @@ from sglang.srt.mem_cache.storage.granulekv.multigpu.deployment import read_depl
 from sglang.srt.mem_cache.storage.granulekv.multigpu.preflight import capacity, validate_model
 from transformers import AutoConfig
 _, leases = read_deployment(os.environ['SGLANG_GRANULEKV_TP_DEPLOYMENT'])
-hf=AutoConfig.from_pretrained('/data/xhk/models/Qwen2.5-14B-Instruct-1M',local_files_only=True)
+hf=AutoConfig.from_pretrained(os.getenv("GKV_MODEL_14B", "/data/xhk/models/Qwen2.5-14B-Instruct-1M"),local_files_only=True)
 from sglang.srt.utils.hf_transformers import get_sparse_attention_config
-native_sparse=get_sparse_attention_config('/data/xhk/models/Qwen2.5-14B-Instruct-1M')
+native_sparse=get_sparse_attention_config(os.getenv("GKV_MODEL_14B", "/data/xhk/models/Qwen2.5-14B-Instruct-1M"))
 if native_sparse:
     hf.dual_chunk_attention_config['sparse_attention_config']=native_sparse
     hf.dual_chunk_attention_config.setdefault('sparse_attention_enabled',True)

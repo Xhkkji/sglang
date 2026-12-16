@@ -22,13 +22,16 @@ def measure_pair(engine, control, ids, output_tokens, measure, *, clock=time.per
 
 
 def worker(args, root, repo):
+    from pathlib import Path
     import sglang as sgl
     helpers = repo/'test/manual/granulekv'
     perf = runpy.run_path(str(helpers/'mix_performance.py'))
     workloads = runpy.run_path(str(helpers/'mix_workloads.py'))
-    rows = [json.loads(line) for line in
-            (root/'experiments/strata_a40_20261128_071856/inputs.jsonl').read_text().splitlines()]
     count = args.tokens[0]
+    rows = []
+    if count <= 32768:
+        source = Path(os.getenv("GKV_INPUTS", root / "experiments/strata_a40_20261128_071856/inputs.jsonl"))
+        rows = [json.loads(line) for line in source.read_text().splitlines()]
     ids = workloads['body'](root, rows, count)
     capacity = workloads['capacities'](count,args.output,2) if count>32768 else dict(native_tokens=40048,host_pages=8200,host_gb=perf['HOST_GB'])
     result = dict(shared_gpu_authorized=args.allow_shared_gpu, status='RUNNING', performance_eligible=False, policy=args.policy,
@@ -50,7 +53,7 @@ def worker(args, root, repo):
         path.write_text(json.dumps(result, indent=2)+'\n')
     engine = None
     try:
-        engine = sgl.Engine(model_path=str(root/'models/Qwen2.5-7B-Instruct'), dtype='float16',
+        engine = sgl.Engine(model_path=os.getenv('GKV_MODEL_7B',str(root/'models/Qwen2.5-7B-Instruct')), dtype='float16',
             context_length=max(16384,count+args.output+16),
             json_model_override_args=json.dumps({'max_position_embeddings': count+args.output+16} if count+args.output+16>32768 else {}),
             max_total_tokens=capacity['native_tokens'], max_running_requests=2, page_size=16,

@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 import uuid
 
-LOCAL = Path('/home/xhk/llm-inference/sglang/python/sglang/srt/mem_cache/storage/granulekv/local-prefixes')
+LOCAL = Path(__file__).resolve().parent / 'local-prefixes'
 REGISTRY = LOCAL/'registry.json'
 
 

@@ -1,5 +1,6 @@
 """TP2 layout and DCA activation for the immutable g202 corpus."""
 
+import os
 from types import SimpleNamespace
 import torch
 from ..config import TARGET, SERIAL
@@ -13,7 +14,7 @@ from ..loogle_corpus import (
 
 BANK = LOCAL / "qwen25-14b-tp2-loogle-v1"
 INDEX = BANK / "index.json"
-MODEL = "/data/xhk/models/Qwen2.5-14B-Instruct-1M"
+MODEL = os.getenv("GKV_MODEL_14B", "/data/xhk/models/Qwen2.5-14B-Instruct-1M")
 
 
 def geometry():

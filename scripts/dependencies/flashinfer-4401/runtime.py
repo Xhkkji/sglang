@@ -5,7 +5,7 @@ import json
 import os
 from pathlib import Path
 
-ROOT = Path('/home/xhk/llm-inference/dependencies/flashinfer-0.6.18-4401')
+ROOT = Path(os.environ.get('GKV_FLASHINFER', Path(__file__).resolve().parents[4] / 'dependencies/flashinfer-0.6.18-4401'))
 FIX = 'd7f2c64647585b641590e309c75974519dea17db'
 
 

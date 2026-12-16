@@ -16,8 +16,8 @@ import time
 
 REPO = Path(__file__).resolve().parents[1]
 ROOT = REPO.parent
-PYTHON = ROOT.parent / 'miniconda3/envs/sglang-strata-a40/bin/python'
-CONFIG = ROOT / 'granulekv-local.json'
+PYTHON = Path(sys.executable)
+CONFIG = Path(os.environ.get('SGLANG_GRANULEKV_CONFIG', ROOT / 'granulekv-local.json')).resolve()
 IDENTITY = dict(bdf='0000:49:00.0', serial='PHAO235601Q31P9EGN', ssd_offset=4096, ssd_bytes=45097156608)
 
 if os.environ.get("GKV_TP1_TASK") and __name__ == "__mp_main__":
@@ -382,7 +382,7 @@ def main():
             parser.error('prefix-reuse requires a READY corpus; no MPS or IO started')
     if not __debug__ or os.environ.get('SGLANG_GRANULEKV_TP_DEPLOYMENT'):
         parser.error('TP1 requires enabled safety checks and no TP deployment')
-    assert Path(sys.executable).resolve() == PYTHON.resolve(), 'use the dedicated conda Python'
+    runpy.run_path(str(REPO/'scripts/cache_deployment.py'))['check_checkout']()
     assert json.loads(CONFIG.read_text()) == IDENTITY
     assert args.gpu.startswith('GPU-') and ',' not in args.gpu
     clients = subprocess.check_output(['nvidia-smi','--query-compute-apps=gpu_uuid,pid',
@@ -393,17 +393,6 @@ def main():
         assert free_mib >= 32768, 'shared run needs 32GiB free headroom'
     gpu_clients_before = clients
     assert Path('/sys/module/libnvm/refcnt').read_text().strip() == '0'
-    for name in ('sglang','GranuleKV'):
-        branch = subprocess.check_output(['git','branch','--show-current'],cwd=ROOT/name,text=True).strip()
-        if branch != 'xhk/GranuleKV-sglang-multigpu':
-            raise RuntimeError(f'Unexpected {name} branch: {branch}')
-    if args.io_mode not in (None, "16"):
-        # Reject a stale extension without constructing a controller.
-        from granulekv.io import granulekv_native
-        native = sys.modules[granulekv_native.GranuleKVIO.__module__]
-        if (not Path(native.__file__).resolve().is_relative_to(ROOT/'GranuleKV/gids_module/build')
-                or not hasattr(granulekv_native.GranuleKVIO, 'submit_readv')):
-            raise RuntimeError("explicit merged reads require the reviewed readv extension")
     if loogle:
         from loogle_single import preflight
         preflight(args.data.resolve(),args.stage)
@@ -471,7 +460,7 @@ def main():
         CUDA_VISIBLE_DEVICES=args.gpu, VLLM_GRANULEKV_SERVICE_LIFETIME='io_active',
         CUDA_MPS_PIPE_DIRECTORY=str(mps/'pipe'),CUDA_MPS_LOG_DIRECTORY=str(mps/'log'),
         SGLANG_GRANULEKV_CLOSED_RECEIPT=str(args.run/'dma-closed.json'),
-        TORCH_EXTENSIONS_DIR=str(ROOT.parent/'.cache/torch_extensions/sglang-granulekv-a40'),
+        TORCH_EXTENSIONS_DIR=str(Path.home()/'.cache/torch_extensions/sglang-granulekv-a40'),
         SGLANG_UNIFIED_RADIX_TREE_CORE_BACKEND='python', SGLANG_BUILD_RUST_EXTS='none',
         HF_HUB_OFFLINE='1',TRANSFORMERS_OFFLINE='1')
     for key in ('GKV_TP1_BANK_BUILD','GKV_TP1_TASK','GKV_TP1_DATA','SGLANG_GRANULEKV_PREFIX_BUILD'):
@@ -531,10 +520,11 @@ def main():
                 cwd=REPO,env=env,stdout=log,stderr=subprocess.STDOUT)
         (args.run/'exit.json').write_text(json.dumps(dict(exit_code=completed.returncode))+'\n')
     finally:
-        if (args.run/'dma-closed.json').exists():
+        receipt = args.run/'dma-closed.json'
+        if receipt.is_file() and json.loads(receipt.read_text()).get('dma_closed') is True:
             subprocess.run([str(PYTHON),str(helper),'stop',*common],env=env,check=True)
         else:
-            print('DMA close unconfirmed: retain owned MPS and stop hardware work',flush=True)
+            raise RuntimeError('DMA close unconfirmed: retain owned MPS and stop hardware work')
     after = subprocess.check_output(['sudo','-n','/usr/local/sbin/granulekv-bam-g202','status'],text=True)
     (args.run/'driver-after.json').write_text(after)
     assert json.loads(after) == status

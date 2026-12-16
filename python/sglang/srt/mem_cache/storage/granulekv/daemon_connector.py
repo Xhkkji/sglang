@@ -19,8 +19,8 @@ from .config import load_config, verify_bound_device
 from .ownership import claim_device
 
 MODE = 'registered_regions_v1'
-ROOT = Path(os.environ.get('SGLANG_GRANULEKV_ROOT', '/home/xhk/llm-inference/GranuleKV')).resolve()
-BRIDGE = Path(os.environ.get('SGLANG_GRANULEKV_BRIDGE', '/home/xhk/llm-inference/dependencies/sglang-granulekv-torch-bridge')).resolve()
+ROOT = Path(os.environ.get('SGLANG_GRANULEKV_ROOT', Path(__file__).resolve().parents[7] / 'GranuleKV')).resolve()
+BRIDGE = Path(os.environ.get('SGLANG_GRANULEKV_BRIDGE', Path(__file__).resolve().parents[7] / 'dependencies/sglang-granulekv-torch-bridge')).resolve()
 _QUARANTINE = []
 
 
@@ -68,7 +68,7 @@ class DaemonConnector:
         self.host_tensor = None
         self.device, self.dtype = torch.device(device), dtype
         receipt = os.environ.get('SGLANG_GRANULEKV_CLOSED_RECEIPT')
-        parent = Path(receipt).parent if receipt else Path('/home/xhk/.tmp')
+        parent = Path(receipt).parent if receipt else Path(tempfile.gettempdir())
         self.directory = Path(tempfile.mkdtemp(prefix='granulekv-daemon-', dir='/dev/shm'))
         self.evidence = Path(tempfile.mkdtemp(prefix='granulekv-daemon-', dir=parent))
         (self.evidence/'control-path.txt').write_text(str(self.directory)+'\n')

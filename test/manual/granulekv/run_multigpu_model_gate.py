@@ -69,10 +69,10 @@ def worker(run):
     import sglang as sgl
     counts=[int(x) for x in os.environ.get('GRANULEKV_TP_GATE_TOKENS','1024,8192').split(',')]
     output=int(os.environ.get('GRANULEKV_TP_GATE_OUTPUT','32'))
-    model='/data/xhk/models/Qwen2.5-14B-Instruct-1M'
+    model=os.getenv("GKV_MODEL_14B", "/data/xhk/models/Qwen2.5-14B-Instruct-1M")
     from transformers import AutoTokenizer
     tokenizer=AutoTokenizer.from_pretrained(model,local_files_only=True)
-    source=SG.parent/'experiments/strata_a40_20261128_071856/inputs.jsonl'
+    source=Path(os.getenv('GKV_INPUTS',SG.parent/'experiments/strata_a40_20261128_071856/inputs.jsonl'))
     rows=[json.loads(line) for line in source.read_text().splitlines()]
     # Same local long-context corpus, token IDs retokenized for model identity.
     base=max((row['input_ids'] for row in rows),key=len)

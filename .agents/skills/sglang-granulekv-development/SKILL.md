@@ -77,8 +77,9 @@ description: 在 xhk 的 SGLang、GranuleKV 与 Strata 项目中执行计划、�
 - g202 只保留 `/home/xhk/llm-inference/sglang` 和同级 `GranuleKV` 两个主目录。
   新建或切换分支时，直接在各仓库原目录中用 Git 管理版本、开发和测试。
   不为分支另建项目目录、添加 Git 工作树、重新克隆或复制仓库。不擅自合并分支。
-  双卡开发使用两仓同名分支 `xhk/GranuleKV-sglang-multigpu`。单卡基线保留在
-  `xhk/GranuleKV-sglang-cache-linker`。测试前核对两仓分支、提交和导入路径。
+  单卡、双卡统一在两仓 `xhk/GranuleKV-sglang-cache-linker` 开发。
+  `xhk/GranuleKV-sglang-multigpu` 保留历史验收版本。两仓个人 fork 的 `main` 仅用于
+  经用户授权、筛选资料并验收后的合作交付。不要向社区上游推送或自动同步。测试前核对两仓分支、提交和导入路径。
   切换 GranuleKV 版本后重新构建对应的用户态扩展，核对实际动态库路径。
 - 原生 Strata 复现使用同一 sglang 目录下的 `xhk/sglang-strata-reproduction` 分支，
   使用独立用户 conda 环境 `sglang-strata-native-a40`，保持原生分支与 GranuleKV 隔离。
@@ -86,7 +87,8 @@ description: 在 xhk 的 SGLang、GranuleKV 与 Strata 项目中执行计划、�
   公共策略、benchmark与原生生命周期适配分开提交，便于未来PR和最小回接。
   写入前核对，禁止在main或vLLM参考分支上实现。遇到不符先检查工作区和上下文，
   不带着未知未提交改动强制切分支、reset、clean或覆盖用户代码。
-- 本项目当前持续授权：新阶段开始前确认上一已验收进度已提交/push；每个阶段
+- 以下项目授权仅适用于项目所有者明确授权的会话，合作者不继承推送权限。
+  本项目当前持续授权：新阶段开始前确认上一已验收进度已提交/push；每个阶段
   逻辑与正确性验证通过后，以详细中文commit推送用户fork的同名分支。
   不机械重复push，不为空仓库改动创建提交，不把未验收/已知错误的运行逻辑推送。
 - GPU门禁未跑不意味着不能提交独立验收的CPU策略、工具、文档或未启用接口；

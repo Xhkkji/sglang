@@ -9,7 +9,7 @@ from .config import TARGET, SERIAL
 from .loogle_corpus import Corpus, require
 from .persistent_prefix import LOCAL
 
-MODEL = str(Path(__file__).resolve().parents[7] / "models/Qwen2.5-7B-Instruct")
+MODEL = os.environ.get("GKV_MODEL_7B", str(Path(__file__).resolve().parents[7] / "models/Qwen2.5-7B-Instruct"))
 PAGE_BYTES = 28 * 2 * 16384
 
 

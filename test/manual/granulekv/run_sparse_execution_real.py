@@ -7,6 +7,8 @@ import subprocess
 import sys
 import tempfile
 
+raise SystemExit("Retired: the old 2 GiB area now holds a protected prefix. Use scripts/run_cache_backend.sh granulekv --task compare.")
+
 ROOT = Path(__file__).resolve().parents[4]
 RUN = Path(sys.argv[1]).resolve()
 GPU = 'GPU-c71993c2-1a63-2462-2d0c-33c8bf79108c'

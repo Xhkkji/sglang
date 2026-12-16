@@ -7,8 +7,8 @@
 
 - SGLang：`/home/xhk/llm-inference/sglang`
 - GranuleKV：`/home/xhk/llm-inference/GranuleKV`
-- 双卡开发使用两仓同名分支 `xhk/GranuleKV-sglang-multigpu`。
-- 单卡基线保留在两仓 `xhk/GranuleKV-sglang-cache-linker`。
+- 两仓统一使用 `xhk/GranuleKV-sglang-cache-linker` 开发，`xhk/GranuleKV-sglang-multigpu` 保留。
+- 合作版本对应两个个人 fork 的 `main`，不得推送官方仓库。
 - 原生 Strata 在同一 sglang 目录切换到分支
   `xhk/sglang-strata-reproduction`；conda `sglang-strata-native-a40`。
   已冻结上游基点为`2b71d22d6a0acd96b045d87c8e71de2c1cc9a4a7`。
@@ -18,29 +18,29 @@
   已有编译配置使用`/usr/bin/gcc-13`、`/usr/bin/g++-13`。
 - 模型起点：`/home/xhk/llm-inference/models/Qwen2.5-7B-Instruct`；
   FP16/TP1/A40已有验收。不同模型、TP、多GPU与更长上下文不能沿用旧验收结论。
-- 双卡入口为 `sglang/test/manual/granulekv/run_multigpu_model_gate.py`，参见同目录 `IO_TRACE.md`。
+- 双卡入口为 `sglang/test/manual/granulekv/run_multigpu_model_gate.py`，使用总入口 `--tp 2 --task compare`。
 - 单卡总入口：SGLang `scripts/run_cache_backend.sh` / `.py`；
   新共享Mix两阶段实验：`scripts/bench_granulekv_mix.py`。
 - 原生/Dense/Mix共用的私有FlashInfer修复见`sglang/scripts/dependencies/flashinfer-4401/`。
 
 ## 优先读取的状态文档（均相对 SGLang 根目录）
 
-- `scripts/STRATA_BASELINE_AND_ROUTES.md`：两级开关、上游与论文版本、A40复现差距。
-- `test/manual/granulekv/MIX_REPRODUCTION.md`：共享恢复、异步IO、真实B2与性能进度。
-- `test/manual/granulekv/STRATA_INTERFACE_REVIEW.md`：只读策略、adapter/shadow的验证边界。
-- `scripts/GRANULEKV.md`：当前部署，注意顶部更新优先于历史条目。
+- `GRANULEKV_QUICKSTART.md` 包含正式入口、复现配置和安全边界。
+- `test/manual/granulekv/TP1_REPRODUCTION.md` 与 `LOOGLE_TP2.md` 记录两种打流方案。
 - `python/sglang/srt/managers/strata_policy.py`：后端无关纯批次策略。
 - `python/sglang/srt/mem_cache/storage/granulekv/`：GranuleKV策略与引擎生命周期适配。
 
-## 2026-12-14 双卡 LooGLE 持久区（优先于旧临时区说明）
+## 2026-12-16 单卡与双卡 LooGLE 持久区（优先于旧临时区说明）
 
 每个 rank 的 56 GiB 租约内已有专用 24 GiB 保留区。所有范围左闭右开。
 
 | rank | 普通写回范围 | 持久区，普通运行只读 |
 | --- | --- | --- |
-| 0 | [15032389632,49391603712) | [49391603712,75161407488) |
+| 0 | [30065823744,49391603712) | [49391603712,75161407488) |
 | 1 | [75161931776,109521145856) | [109521145856,135290949632) |
 
+单卡 LooGLE 保留 [15032389632,30064775168)，单卡临时区仅为 [30064775168,45097160704)。
+rank 0 从槽 9558 开始。即使元数据缺失，也不能将上述持久区用于写回。
 每个 rank 的末尾 512 KiB 不参与分配。原 7B/256K 前缀和盘头继续保护。
 持久目录在 SGLang 的 `storage/granulekv/local-prefixes/qwen25-14b-tp2-loogle-v1/`。
 BUILDING、READY、目录不完整或丢失时都不得将保留区当作临时区。禁止使用旧版写入口。

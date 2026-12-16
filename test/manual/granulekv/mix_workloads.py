@@ -1,4 +1,6 @@
 """Pinned real-body inputs and capacity arithmetic for extended Mix gates."""
+import os
+from pathlib import Path
 import hashlib
 import json
 
@@ -14,9 +16,9 @@ def body(root, rows, count):
         ids = row['input_ids'][:count]
     else:
         from transformers import AutoTokenizer
-        source = root/'datasets/strata_sources/narrative_qa.jsonl'
+        source = Path(os.getenv('GKV_NARRATIVE_QA',root/'datasets/strata_sources/narrative_qa.jsonl'))
         record = json.loads(source.read_text().splitlines()[13])
-        tokenizer = AutoTokenizer.from_pretrained(root/'models/Qwen2.5-7B-Instruct', local_files_only=True)
+        tokenizer = AutoTokenizer.from_pretrained(os.getenv('GKV_MODEL_7B',str(root/'models/Qwen2.5-7B-Instruct')), local_files_only=True)
         full = tokenizer.encode(record['input'], add_special_tokens=False)
         assert len(full) == 191504
         assert digest(full) == 'ad2c07a352b5e7ca067d49976318a2e85e6a3a047678db200a19423d96bf1358'

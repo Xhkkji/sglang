@@ -14,7 +14,7 @@ def prepare(data):
     from loogle_data import prepare as tokenize
 
     tokenize(
-        Path(MODEL).parents[1] / "datasets/loogle-strata-4b50b4cb", data, model=MODEL
+        Path(os.environ.get("GKV_LOOGLE_SOURCE", Path(__file__).resolve().parents[4] / "datasets/loogle-strata-4b50b4cb")), data, model=MODEL
     )
 
 
