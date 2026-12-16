@@ -871,6 +871,11 @@ class ModelRunner:
 
     def alloc_memory_pool(self, memory_pool_config: Optional[MemoryPoolConfig] = None):
         """Allocate KV cache memory pools only (no backends or cuda graphs)."""
+        import os
+        if (self.server_args.cache_io_backend == "granulekv"
+                and os.environ.get("SGLANG_GRANULEKV_TP_DEPLOYMENT")):
+            from sglang.srt.mem_cache.storage.granulekv.multigpu.preflight import validate_model
+            validate_model(self.server_args, self.model_config)
         if memory_pool_config is not None:
             self.memory_pool_config = memory_pool_config
 
@@ -1742,6 +1747,9 @@ class ModelRunner:
 
             # Replay cuda graph if applicable
             if can_run_graph:
+                granulekv_counter = getattr(self, "granulekv_layer_counter", None)
+                if granulekv_counter is not None:
+                    granulekv_counter.wait_for_graph()
                 ret = self.decode_cuda_graph_runner.execute(
                     forward_batch,
                     pp_proxy_tensors=pp_proxy_tensors,
@@ -1780,6 +1788,10 @@ class ModelRunner:
                     self.prefill_cuda_graph_runner, forward_batch
                 )
             ):
+                # Captured execution bypasses Python layer waits in KV getters.
+                granulekv_counter = getattr(self, "granulekv_layer_counter", None)
+                if granulekv_counter is not None:
+                    granulekv_counter.wait_for_graph()
                 # Prefill cuda graph (piecewise).
                 kwargs = self._extend_forward_kwargs(forward_batch, pp_proxy_tensors)
                 category = (

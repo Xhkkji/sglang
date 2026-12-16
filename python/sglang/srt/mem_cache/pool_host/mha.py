@@ -187,6 +187,11 @@ class MHATokenToKVPoolHost(HostKVCache):
         self.token_stride_size = self.head_num * self.head_dim * self.dtype.itemsize
         self.layout_dim = self.token_stride_size * self.layer_num
 
+        connector = getattr(self.device_pool, "granulekv_daemon", None)
+        if connector is not None:
+            if self.layout != "layer_first" or self.mtp_draft_device_pools:
+                raise ValueError("GranuleKV shared host pool requires ordinary layer_first MHA")
+            return connector.allocate_host(dims)
         alloc_func = ALLOC_MEMORY_FUNCS[self.device_pool.device]
         buffer = alloc_func(
             dims,

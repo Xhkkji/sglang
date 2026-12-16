@@ -591,10 +591,16 @@ class Scheduler(
         self.token_to_kv_pool_allocator = result.token_to_kv_pool_allocator
         self.disable_radix_cache = result.disable_radix_cache
         self.tree_cache = result.tree_cache
+        self.enable_external_cache_linker = (
+            getattr(self.tree_cache, "linker", None) is not None
+        )
         if self.enable_hierarchical_cache:
             cache_controller = self.tree_cache.cache_controller
             if cache_controller is not None:
                 cache_controller.load_fence_stream = (
+                    self.tp_worker.model_runner.forward_stream
+                )
+                cache_controller.write_fence_stream = (
                     self.tp_worker.model_runner.forward_stream
                 )
         self.emit_metrics_constants()
@@ -2391,16 +2397,19 @@ class Scheduler(
         # into the waiting queue but can never be scheduled, blocking the queue
         # and eventually making health checks fail.
         paged_input_len = -(-input_len // self.page_size) * self.page_size
+        physical_output_limit = (
+            self.max_total_num_tokens * get_parallel().attn_dcp_size
+            - paged_input_len - self.page_size - 1
+        )
+        sparse = getattr(getattr(self, "tree_cache", None), "granulekv_sparse", None)
+        if sparse is not None and sparse.experiment_phase in ("cold", "hot"):
+            # Restore bypasses PrefillAdder: committed SSD history does not
+            # consume a full native GPU row. Sparse admission still checks the
+            # matching prefix, suffix, working set and private tail capacity.
+            physical_output_limit = self.max_req_len - input_len - 1
         req.sampling_params.max_new_tokens = max(
-            0,
-            min(
-                max_new_tokens,
-                self.max_req_len - input_len - 1,
-                self.max_total_num_tokens * get_parallel().attn_dcp_size
-                - paged_input_len
-                - self.page_size
-                - 1,
-            ),
+            0, min(max_new_tokens, self.max_req_len - input_len - 1,
+                   physical_output_limit),
         )
         # Clipping above can push max_new_tokens below min_new_tokens, which
         # would suppress EOS for the whole generation. Restore the invariant.
@@ -3094,6 +3103,9 @@ class Scheduler(
                     # Release prefetch events associated with the request
                     self.tree_cache.release_aborted_request(candidate_req.rid)
                 self.waiting_queue.pop(idx)
+                sparse = getattr(self.tree_cache, "granulekv_sparse", None)
+                if sparse is not None:
+                    sparse.release_waiting(candidate_req)
                 self.beam_coordinator.retire_group(candidate_req)
                 req_to_abort = candidate_req
                 message = "The request is aborted by a higher priority request."
@@ -3136,6 +3148,9 @@ class Scheduler(
                     req,
                 )
                 deleted_reqs.add(req)
+                sparse = getattr(self.tree_cache, "granulekv_sparse", None)
+                if sparse is not None:
+                    sparse.release_waiting(req)
                 self.beam_coordinator.retire_group(req)
 
         if deleted_reqs:
@@ -3539,7 +3554,16 @@ class Scheduler(
             for req in ready_grammar_requests:
                 self._add_request_to_queue(req)
 
-        if self.enable_hierarchical_cache or get_memory().enable_flexkv:
+        sparse = getattr(self.tree_cache, "granulekv_sparse", None)
+        if sparse is not None and sparse.experiment_phase in ("cold", "hot"):
+            self.tree_cache.check_hicache_events()
+            return sparse.prepare_restore_batch(self, running_batch)
+
+        if (
+            self.enable_hierarchical_cache
+            or get_memory().enable_flexkv
+            or self.enable_external_cache_linker
+        ):
             self.tree_cache.check_hicache_events()
             if self.enable_hicache_storage:
                 self._retry_missed_storage_prefetches()
@@ -3682,6 +3706,10 @@ class Scheduler(
                 if loaded_tokens > 0:
                     req.storage_hit_length = loaded_tokens
 
+            sparse = getattr(self.tree_cache, "granulekv_sparse", None)
+            if sparse is not None and not sparse.admit(req):
+                continue
+
             req.init_next_round_input(self.tree_cache)
             if (
                 self.enable_hicache_storage
@@ -3740,6 +3768,14 @@ class Scheduler(
         if mamba_allocator is not None:
             mamba_allocator.alloc_group_end()
 
+        # A candidate rejected by native Prefill admission must not retain a
+        # separate Sparse lease while waiting (or starve the next candidate).
+        sparse = getattr(self.tree_cache, "granulekv_sparse", None)
+        if sparse is not None:
+            for pending in self.waiting_queue:
+                if pending not in adder.can_run_list:
+                    sparse.release_waiting(pending)
+
         # Update waiting queue
         can_run_list: List[Req] = adder.can_run_list
         if len(can_run_list) == 0:
@@ -3777,7 +3813,7 @@ class Scheduler(
             self.chunked_req is None or len(can_run_list) != 1
         )
 
-        if self.enable_hierarchical_cache:
+        if self.enable_hierarchical_cache or self.enable_external_cache_linker:
             # todo (zhiqiang): disable cuda graph execution if hicache loading triggered
             new_batch.hicache_consumer_index = (
                 self.tree_cache.ready_to_load_host_cache()
@@ -4482,6 +4518,9 @@ class Scheduler(
 
     def on_idle(self):
         """Idle housekeeping: guard, check, metrics, reset, sleep."""
+        if self.enable_external_cache_linker:
+            self.tree_cache.check_hicache_events()
+
         # Flush any health-check signal deferred while the engine was busy.
         self.maybe_send_health_check_signal()
 
@@ -4518,8 +4557,11 @@ class Scheduler(
             and self.disagg_decode_transfer_queue.has_pending_deferred_releases()
         )
         if not self.enable_hisparse and not deferred_pending:
+            sparse = getattr(self.tree_cache, "granulekv_sparse", None)
+            sparse_held = sparse.reserved_gpu_tokens() if sparse is not None else 0
             has_leak, messages = self.invariant_checker._check_all_pools(
                 self.pool_stats_observer.get_pool_stats(),
+                uncached=sparse_held,
             )
             if has_leak:
                 self.invariant_checker._report_leak("pool", "\n".join(messages))
@@ -4905,6 +4947,70 @@ class Scheduler(
     def save_sharded_model(self, **kwargs):
         self.weight_updater.save_sharded_model(kwargs)
 
+    def granulekv_experiment(self, action, report_path=None):
+        """Idle-only experiment boundaries; never alter native flush semantics."""
+        sparse = getattr(self.tree_cache, "granulekv_sparse", None)
+        if sparse is None or sparse.prefix_catalog is None:
+            raise RuntimeError("experiment control requires GranuleKV Mix")
+        tp_context = getattr(sparse, "tp_context", None)
+        if tp_context is not None and not tp_context.in_control:
+            from sglang.srt.mem_cache.storage.granulekv.multigpu.control import run
+            return run(self, action, report_path)
+        if not self.is_fully_idle() or sparse.sessions or sparse.resources.active:
+            raise RuntimeError("experiment boundary requires an idle engine")
+        sparse.runtime.drain()
+        checked = 0
+        if action == "populate":
+            if sparse.prefix_catalog.failed_staging:
+                raise RuntimeError("previous populate has unknown DMA state")
+            sparse.experiment_phase = "populate"
+        elif action == "cold":
+            if not sparse.prefix_catalog.records:
+                raise RuntimeError("cold restore requires a committed SSD prefix")
+            sparse.preserve_prefix_on_reset = True
+            try:
+                if hasattr(sparse.resources, 'clear'):
+                    sparse.resources.clear(host=True)
+                if not self.flush_cache(empty_cache=False):
+                    raise RuntimeError("cold boundary failed to clear native KV")
+            finally:
+                sparse.preserve_prefix_on_reset = False
+            sparse.experiment_phase = "cold"
+        elif action == "hot":
+            if not hasattr(sparse.resources, 'clear'):
+                raise RuntimeError('hot boundary requires a completed restore warmup')
+            sparse.resources.clear(host=False)
+            sparse.experiment_phase = "hot"
+        elif action == "verify":
+            if sparse.experiment_phase != "cold":
+                raise RuntimeError("readback requires a cleared cold boundary")
+            checked = sparse.prefix_catalog.verify()
+        elif action != "status":
+            raise ValueError(f"unknown GranuleKV experiment action: {action}")
+        if report_path is not None:
+            import json
+            from pathlib import Path
+
+            report = dict(phase=sparse.experiment_phase, overlap=self.enable_overlap,
+                          catalog=sparse.prefix_catalog.report(),
+                          gpu_free=self.token_to_kv_pool_allocator.available_size(),
+                          gpu_size=sparse.pool.size,
+                          host_free=sparse.host.available_size(),
+                          host_size=sparse.host.size,
+                          sparse_reserved_gpu_tokens=sparse.reserved_gpu_tokens(),
+                          stats=dict(sparse.stats), io=dict(sparse.runtime.stats),
+                          verified_pages=checked)
+            completion = getattr(sparse.resources, 'layer_completions', None)
+            tail_writeback = getattr(sparse.resources, 'tail_writeback', None)
+            if tail_writeback is not None:
+                report['tail_writeback'] = dict(tail_writeback.stats)
+            if completion is not None:
+                report['layer_completion'] = dict(
+                    pending=len(completion.pending), completed=completion.completed,
+                    host_waits=completion.host_waits, max_pending=completion.max_pending,
+                    failed=completion.failed)
+            Path(report_path).write_text(json.dumps(report, indent=2) + "\n")
+
     def handle_rpc_request(self, recv_req: RpcReqInput):
         # Handle RPC requests
         logger.info(
@@ -4985,6 +5091,9 @@ class Scheduler(
             # This only works for requests that have not started anything.
             # We still need to send something back to TokenizerManager to clean up the state.
             req = self.waiting_queue.pop(i)
+            sparse = getattr(self.tree_cache, "granulekv_sparse", None)
+            if sparse is not None:
+                sparse.release_waiting(req)
             self.beam_coordinator.retire_group(req)
             if self.enable_hicache_storage:
                 # to release prefetch events associated with the request
@@ -5393,6 +5502,17 @@ class Scheduler(
         self.ipc_channels.send_to_detokenizer.send_output(recv_req, recv_req)
         return None
 
+    def close_granulekv_backend(self):
+        """Engine RPC: acknowledge DMA quiescence before parent kills children."""
+        if self.server_args.cache_io_backend != "granulekv":
+            raise ValueError("GranuleKV backend is not enabled")
+        if not self.is_fully_idle():
+            raise RuntimeError("GranuleKV shutdown requires idle serving")
+        self.tree_cache.release_host_resources()
+        # The current event-loop iteration may still poll cache events after RPC.
+        self.enable_external_cache_linker = False
+        self.gracefully_exit = True
+
     def handle_shutdown(self, recv_req: ShutdownReq):
         # Break the event loop; the finally in run_scheduler_process releases resources.
         self.gracefully_exit = True
@@ -5602,6 +5722,19 @@ def run_scheduler_process(
     except Exception:
         traceback = get_exception_traceback()
         logger.error(f"Scheduler hit an exception: {traceback}")
+        # Direct SSD DMA must quiesce before the parent tears down CUDA owners.
+        # Keep the native exception path unchanged.
+        if server_args.cache_io_backend == "granulekv":
+            try:
+                from sglang.srt.mem_cache.storage.granulekv.runtime import (
+                    close_active_linkers,
+                )
+
+                close_active_linkers()
+            except Exception:
+                logger.exception(
+                    "GranuleKV teardown failed; do not restore the SSD driver"
+                )
         parent_process.send_signal(signal.SIGQUIT)
         # Opt-in: SIGKILL the pgroup so sibling ranks don't spew thousands
         # of NCCL/TCPStore tracebacks before they finally die.

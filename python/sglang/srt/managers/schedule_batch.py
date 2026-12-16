@@ -2044,6 +2044,8 @@ def release_req(
     offload_kv: bool = True,
 ) -> bool:
     """Returns False when the KV backup failed and the request cannot be resumed."""
+    if getattr(req, "granulekv_sparse_owner", None) is not None:
+        raise RuntimeError("Sparse history cannot be retracted through native KV recomputation")
     if hisparse_coordinator is not None and not req.finished():
         hisparse_coordinator.retract_req(req)
 
@@ -2510,11 +2512,13 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
 
         # Init tensors
         reqs = self.reqs
-        input_ids = [r.get_fill_ids()[len(r.prefix_indices) :] for r in reqs]
+        sparse_restore = all(getattr(r, "granulekv_sparse_owner", None) is not None for r in reqs)
+        prefix_lens = ([r.granulekv_sparse_prefix_len for r in reqs] if sparse_restore
+                       else [len(r.prefix_indices) for r in reqs])
+        input_ids = [r.get_fill_ids()[prefix:] for r, prefix in zip(reqs, prefix_lens)]
         extend_num_tokens = sum(len(ids) for ids in input_ids)
         seq_lens = [r.extend_range.end for r in reqs]
         orig_seq_lens = [max(r.extend_range.end, len(r.origin_input_ids)) for r in reqs]
-        prefix_lens = [len(r.prefix_indices) for r in reqs]
         extend_lens = [r.extend_range.length for r in reqs]
         extend_logprob_start_lens = [
             compute_extend_logprob_start_len(
@@ -2546,9 +2550,22 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
         self.extend_num_tokens = extend_num_tokens
 
         # Allocate memory
-        out_cache_loc, req_pool_indices_tensor, req_pool_indices_cpu = alloc_for_extend(
-            self
-        )
+        if sparse_restore:
+            req_pool_indices_cpu = self.req_to_token_pool.alloc(reqs)
+            if req_pool_indices_cpu is None:
+                raise RuntimeError("Sparse restore lacks an admitted request row")
+            req_pool_indices_cpu = torch.tensor(
+                req_pool_indices_cpu, dtype=torch.int64,
+                pin_memory=is_pin_memory_available(self.device),
+            )
+            req_pool_indices_tensor = req_pool_indices_cpu.to(self.device, non_blocking=True)
+            out_cache_loc = None
+            for req in reqs:
+                req.kv.kv_committed_len = req.extend_range.end
+                req.kv.kv_allocated_len = req.extend_range.end
+                self.req_to_token_pool.req_to_token[req.kv.req_pool_idx].fill_(-1)
+        else:
+            out_cache_loc, req_pool_indices_tensor, req_pool_indices_cpu = alloc_for_extend(self)
 
         # Set fields
         input_embeds = []
@@ -3000,7 +3017,9 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
 
         if self.spec_algorithm.is_none():
             new_pages = sum(
-                1 for r in requests if r.kv.kv_committed_len % page_size == 0
+                1 for r in requests
+                if getattr(r, "granulekv_sparse_owner", None) is None
+                and r.kv.kv_committed_len % page_size == 0
             )
             return new_pages * page_size + num_beam_member_rows(requests)
 
@@ -3320,7 +3339,11 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
 
         # Allocate memory (DSV4-NPU c{4,128}_state alloc lens are computed inside
         # the allocator, triggered from mem_cache/common.py.)
-        self.out_cache_loc = alloc_for_decode(self, token_per_req=1)
+        sparse = getattr(self.tree_cache, "granulekv_sparse", None)
+        self.out_cache_loc = (
+            sparse.prepare_decode(self) if sparse is not None
+            else alloc_for_decode(self, token_per_req=1)
+        )
 
         for req in self.reqs:
             req.decode_batch_idx += 1

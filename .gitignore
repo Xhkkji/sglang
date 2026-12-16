@@ -282,3 +282,6 @@ artifacts/
 
 # Internal, non-published docs
 internal-docs/
+
+# Local persistent SSD corpus metadata/summaries; never commit machine data.
+/python/sglang/srt/mem_cache/storage/granulekv/local-prefixes/

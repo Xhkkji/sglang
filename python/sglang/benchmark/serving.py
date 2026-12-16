@@ -1510,7 +1510,12 @@ async def benchmark(
         )
         pbar_total *= args.mooncake_num_rounds
     else:
-        request_generator = get_request(input_requests, request_rate)
+        request_generator = get_request(
+            input_requests,
+            request_rate,
+            use_trace_timestamps=use_trace_timestamps,
+            slowdown_factor=mooncake_slowdown_factor,
+        )
 
     # Prepare LoRA request distribution parameters
     if lora_request_distribution == "distinct":
@@ -1888,6 +1893,11 @@ async def benchmark(
         "errors": [output.error for output in outputs],
     }
 
+    if args.dataset_name == "frozen-prefix":
+        result_details["send_times"] = [o.start_time for o in outputs]
+        result_details["latencies"] = [o.latency for o in outputs]
+        result_details["success"] = [o.success for o in outputs]
+
     if args.cache_report:
         result_details["cached_tokens"] = [o.cached_tokens for o in outputs]
         result_details["cached_tokens_details"] = [
@@ -2244,6 +2254,7 @@ def cli_main():
             "openai",
             "random",
             "random-ids",
+            "frozen-prefix",
             "generated-shared-prefix",
             "mmmu",
             "image",

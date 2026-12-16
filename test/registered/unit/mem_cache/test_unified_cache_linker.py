@@ -96,6 +96,7 @@ def _cache_for_wrapper(**kwargs):
 
 def test_cache_linker_attachment_is_backend_independent():
     cache = UnifiedRadixCache.__new__(UnifiedRadixCache)
+    cache.granulekv = None
     cache.tree_core = SimpleNamespace(
         enable_external_cache_linker=False,
         write_through_threshold=256,
@@ -275,6 +276,7 @@ def test_failed_offload_rolls_back_split_fragments():
 def test_split_action_retargets_pending_external_offload():
     calls = []
     cache = UnifiedRadixCache.__new__(UnifiedRadixCache)
+    cache.granulekv = None
     cache.linker = SimpleNamespace(
         replace_pending_offload_node=lambda *args: calls.append(("linker", *args))
     )
@@ -364,6 +366,7 @@ def test_close_quiesces_backend_before_releasing_pending_loads():
 def test_check_hicache_events_commits_common_rank_results():
     committed = []
     cache = UnifiedRadixCache.__new__(UnifiedRadixCache)
+    cache.granulekv = None
     cache.linker = SimpleNamespace(
         num_completed_loads=lambda: 1,
         drain_loads=lambda count: committed.append(("load", count)),
