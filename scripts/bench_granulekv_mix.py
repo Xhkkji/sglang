@@ -20,6 +20,11 @@ PYTHON = Path(sys.executable)
 CONFIG = Path(os.environ.get('SGLANG_GRANULEKV_CONFIG', ROOT / 'granulekv-local.json')).resolve()
 IDENTITY = dict(bdf='0000:49:00.0', serial='PHAO235601Q31P9EGN', ssd_offset=4096, ssd_bytes=45097156608)
 
+if os.environ.get("GKV_TP1_CONFIDENCE") and __name__ == "__mp_main__":
+    sys.path.insert(0, str(REPO / "test/manual/granulekv"))
+    from confidence_observer import install
+    install()
+
 if os.environ.get("GKV_TP1_TASK") and __name__ == "__mp_main__":
     sys.path.insert(0, str(REPO / "test/manual/granulekv"))
     from loogle_single import install
@@ -72,6 +77,10 @@ def worker(args):
     import sglang as sgl
 
     run = args.run
+    confidence = args.stage == 'confidence'
+    if confidence:
+        sys.path.insert(0, str(REPO / 'test/manual/granulekv'))
+        import confidence_experiment as experiment
     result = dict(status='FAIL', stage=args.stage, real_ssd=True, cases=[])
     source = ROOT / 'experiments/strata_a40_20261128_071856/inputs.jsonl'
     rows = [json.loads(line) for line in source.read_text().splitlines()]
@@ -94,13 +103,13 @@ def worker(args):
         performance = (runpy.run_path(str(REPO/'test/manual/granulekv/mix_performance.py'))
                        if args.stage == 'performance' else None)
         host_gb = (runpy.run_path(str(REPO/'test/manual/granulekv/mix_performance.py'))['HOST_GB']
-                   if args.pressure else performance['HOST_GB'] if performance else 8)
+                   if args.pressure or confidence else performance['HOST_GB'] if performance else 8)
         if extended:
             host_gb = extended['host_gb']
         engine = sgl.Engine(model_path=str(ROOT/'models/Qwen2.5-7B-Instruct'), dtype='float16',
             context_length=context, json_model_override_args=json.dumps(model_override),
             max_total_tokens=extended['native_tokens'] if extended else 40048,
-            max_running_requests=max(2, max(args.batches)),
+            max_running_requests=1 if confidence else max(2, max(args.batches)),
             page_size=16, mem_fraction_static=.80, random_seed=42,
             attention_backend='flashinfer', cache_io_backend='granulekv',
             disable_cuda_graph=True, disable_overlap_schedule=not args.overlap,
@@ -110,7 +119,9 @@ def worker(args):
             hicache_mem_layout='layer_first', hicache_io_backend='kernel',
             hicache_host_memory_mode='cache', hicache_write_policy='write_through')
         for count in args.tokens:
-            if count == 32768:
+            if confidence:
+                ids = workload['body'](ROOT, [], 131072)[:count]
+            elif count == 32768:
                 expected_hash = '55654d95f05461d73b71de5f9c1756868f3749c1eb8dfc5005f00cd6680b2d26'
                 ids = next(row['input_ids'] for row in rows if row.get('token_sha256') == expected_hash)
                 assert len(ids) == count
@@ -140,8 +151,10 @@ def worker(args):
                         time.sleep(.05)
                 return json.loads(path.read_text())
             control('populate')
+            populate_start = time.perf_counter()
             engine.generate(input_ids=ids, sampling_params=dict(temperature=0,max_new_tokens=1,ignore_eos=True))
             populated = control('status')
+            populate_s = time.perf_counter() - populate_start
             assert populated['sparse_reserved_gpu_tokens'] == 0
             assert populated['catalog']['pages'] == count//16
             assert populated['io']['cpu_write_bytes'] > 0
@@ -156,6 +169,9 @@ def worker(args):
             assert verified['host_free'] == cold['host_free']
             result['cases'].append(dict(tokens=count,populated=populated,cold=cold,verified=verified,
                 input_sha256=hashlib.sha256(json.dumps(ids,separators=(',',':')).encode()).hexdigest()))
+            if confidence:
+                result['cases'][-1]['population_seconds'] = populate_s
+                experiment.run(engine, control, ids, run, args.output, populate_s)
             if performance:
                 result['cases'][-1]['performance'] = performance['run'](engine, control, ids, run,
                     batches=tuple(args.batches), output_tokens=args.output,
@@ -255,7 +271,7 @@ def worker(args):
                 engine.shutdown()
             if args.pressure and result['status'] == 'PASS':
                 assert (run/'dma-closed.json').exists(), 'missing normal DMA close receipt'
-            if args.stage == 'performance' and result['status'] == 'PASS':
+            if (args.stage == 'performance' or (confidence and not args.validate)) and result['status'] == 'PASS':
                 assert (run/'dma-closed.json').exists(), 'missing normal DMA close receipt'
                 result['performance_eligible'] = True
         except BaseException as error:
@@ -271,7 +287,8 @@ def main():
     parser.add_argument('--io-mode', choices=['16','32','64','auto','paired'],
                         help='Mix sparse reads only, in KiB. Auto allows up to 128.')
     parser.add_argument('--gpu', default='GPU-c71993c2-1a63-2462-2d0c-33c8bf79108c')
-    parser.add_argument('--stage', choices=['populate','restore','performance','comparison','prefix-build','prefix-reuse','prefix-comparison','loogle-prepare','loogle-probe','loogle-build','loogle-check','loogle-serve'], default='populate')
+    parser.add_argument('--stage', choices=['confidence','populate','restore','performance','comparison','prefix-build','prefix-reuse','prefix-comparison','loogle-prepare','loogle-probe','loogle-build','loogle-check','loogle-serve'], default='populate')
+    parser.add_argument('--trials', nargs='+', help='confidence only, e.g. 1024-full 1024-solid 1024-confidence25')
     parser.add_argument('--tokens', type=int, nargs='+', default=[1024,8192])
     parser.add_argument('--output',type=int,default=18)
     parser.add_argument('--batches', type=int, nargs='+', default=[1,2], choices=[1,2,4])
@@ -335,7 +352,13 @@ def main():
     if args.stage == 'performance' and (args.tokens not in ([32768], [131072]) or args.output != 512
                                        or args.validate or args.hot):
         parser.error('performance requires tokens32768 or131072/output512 without --validate/--hot; 64K acceptance is pending')
-    if args.stage not in ('prefix-build','prefix-reuse') and (args.batches != sorted(set(args.batches)) or args.batches[:1] != [1] or 2 not in args.batches):
+    if args.stage == 'confidence':
+        sys.path.insert(0, str(REPO / 'test/manual/granulekv'))
+        from confidence_experiment import preflight
+        preflight(args, parser)
+    elif args.trials or os.environ.get('GKV_TP1_CONFIDENCE'):
+        parser.error('confidence hooks require the dedicated stage')
+    if args.stage not in ('confidence','prefix-build','prefix-reuse') and (args.batches != sorted(set(args.batches)) or args.batches[:1] != [1] or 2 not in args.batches):
         parser.error('batches must be 1 2 or 1 2 4, in ascending order')
     if args.pressure and args.batches != [1,2]:
         parser.error('pressure gate requires B1/B2')
@@ -473,6 +496,10 @@ def main():
                    GKV_TP1_RATE=str(args.rate or 0), GKV_TP1_FREEZE=str(int(args.freeze_gc)))
         if args.stage == 'loogle-build':
             env['GKV_TP1_BANK_BUILD'] = uuid.uuid4().hex
+    if args.stage == 'confidence':
+        env['GKV_TP1_CONFIDENCE'] = str(args.run)
+        (args.run/'trials.json').write_text(json.dumps(dict(
+            tokens=args.tokens[0], output=args.output, trials=args.trials)))
     env.pop('GRANULEKV_TP1_IO_MODE', None)
     env.pop('GRANULEKV_TP1_PAIR',None)
     if args.io_mode == 'paired':
@@ -513,6 +540,7 @@ def main():
                 '--run',str(args.run),'--stage',args.stage,'--policy',args.policy,'--tokens',*map(str,args.tokens),
                 '--output',str(args.output),'--prefix-input-dir',str(args.prefix_input_dir),*(['--allow-shared-gpu'] if args.allow_shared_gpu else []),*(['--validate'] if args.validate else []),
                 '--batches', *map(str,args.batches),
+                *(['--io-mode',args.io_mode,'--trials',*args.trials] if args.stage == 'confidence' else []),
                 *(['--pressure'] if args.pressure else []),
                 *(['--strata-shadow'] if args.strata_shadow else []),
                 *(['--hot'] if args.hot else []), *(['--overlap'] if args.overlap else []),
