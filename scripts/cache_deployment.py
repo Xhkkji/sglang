@@ -10,7 +10,8 @@ SG = Path(__file__).resolve().parents[1]
 GKV = SG.parent / "GranuleKV"
 DEV = "xhk/GranuleKV-sglang-cache-linker"
 MULTI = "xhk/GranuleKV-sglang-multigpu"
-PAIRS = {(MULTI, MULTI), (DEV, DEV), (DEV, "main"), ("main", "main")}
+CONFIDENCE = "xhk/GranuleKV-sglang-confidence-prefetch"
+PAIRS = {(CONFIDENCE, CONFIDENCE), (MULTI, MULTI), (DEV, DEV), (DEV, "main"), ("main", "main")}
 TP2_GPUS = (
     "GPU-0529adb3-1539-ef40-052c-5f4e3ed26832",
     "GPU-b5512704-0747-e21a-204b-11eee2cae440",
