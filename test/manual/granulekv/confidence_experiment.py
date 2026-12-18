@@ -32,9 +32,14 @@ def parse(label, output):
 def preflight(args, parser):
     smoke = args.tokens == [1024] and args.output == 4 and args.validate
     timed = args.tokens == [131072] and args.output == 512 and not args.validate
+    batched = getattr(args, "batch_layout", None)
+    if batched:
+        from confidence_batch import preflight_batch
+        preflight_batch(args, parser, smoke)
+        timed = not smoke
     if (
         not (smoke or timed)
-        or args.batches != [1]
+        or (not batched and args.batches != [1])
         or not args.trials
         or not args.overlap
         or args.io_mode != "32"
@@ -70,6 +75,8 @@ def preflight(args, parser):
         parser.error("missing confidence worker environment or invalid diagnostic mode")
     if any(os.environ.get(k) for k in blocked):
         parser.error("incompatible diagnostic or policy environment")
+    if batched:
+        return
     try:
         for label in args.trials:
             case = parse(label, args.output)

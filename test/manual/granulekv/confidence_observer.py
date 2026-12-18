@@ -19,7 +19,7 @@ class Trace:
         self.unused = {}
         self.total = 0
 
-    def selected(self, step, layer, selection):
+    def selected(self, step, layer, selection, *, count_use=True):
         self.phase = (
             "extend" if step == 1 else "decode" if step <= self.output else "discarded"
         )
@@ -28,7 +28,8 @@ class Trace:
         c["history_pages"] += len(selection.history)
         self.digest.update(array("I", (step, layer, len(selection.attention))))
         self.digest.update(array("I", selection.attention))
-        self.unused[layer].difference_update(selection.history)
+        if count_use:
+            self.unused[layer].difference_update(selection.history)
 
     def summary(self):
         result = {}
@@ -76,6 +77,12 @@ def install():
     sample = spec["tokens"] - 32
     queries, build = {}, dict(sample_positions=[sample, sample + 16])
     trace = rankings = None
+    batched = spec.get("layout")
+    if batched:
+        from confidence_batch import BatchTrace
+    prefixes = {}
+    builds = []
+    restore = SparseSession.restore_prefix
     forward = SparseDispatchBackend.forward
     populate = SparsePrefixCatalog.populate
     write = GranuleKVRuntime.write_async
@@ -106,7 +113,9 @@ def install():
         return write(self, keys, host_indices)
 
     def commit(self, req, pool, native_indices):
-        nonlocal rankings
+        nonlocal rankings, build
+        if batched:
+            build = dict(sample_positions=[sample, sample + 16])
         # Only population is synchronized. Timed serving retains native overlap.
         torch.cuda.synchronize(pool.k_buffer[0].device)
         build["catalog_start"] = perf_counter()
@@ -129,7 +138,12 @@ def install():
         finally:
             queries.clear()
         build["ranking_s"] = perf_counter() - ranked
-        (directory / "build.json").write_text(json.dumps(build))
+        if batched:
+            if "ranking_error" in build:
+                raise RuntimeError(build["ranking_error"])
+            prefixes[record.lease] = rankings
+            builds.append(build)
+        (directory / "build.json").write_text(json.dumps(builds if batched else build))
         return record
 
     def boundary(self, action, report_path=None):
@@ -145,7 +159,8 @@ def install():
             sparse.enable_shared()
             m = sparse.resources
             assert not m.active and not m.host_indices and m.gpu is None
-            assert sparse.shared_request_capacity == 1 and sparse.overlap_enabled
+            capacity = spec["batch"] if batched else 1
+            assert sparse.shared_request_capacity == capacity and sparse.overlap_enabled
             assert (
                 sparse.config == SparseConfig()
                 and sparse.runtime.connector.read_limit == 32
@@ -153,9 +168,13 @@ def install():
             working = sparse.config.working_set_bound(
                 m.admission.query_heads, m.admission.max_query_tokens
             )
-            assert working <= case["pages"] <= sparse.pool.size // 16
+            assert working * capacity <= case["pages"] <= sparse.pool.size // 16
             m.gpu_pages = case["pages"]
             m.partial_backing = None
+            if batched:
+                assert not getattr(m, "pending_windows", {})
+                trace = BatchTrace(case, spec["tokens"], prefixes, sparse.config)
+                return outcome
             if case["mode"] == "solid":
                 m.partial_backing = PartialBacking(0)
             elif case["mode"] == "confidence":
@@ -184,8 +203,17 @@ def install():
             trace = None
         return outcome
 
+    def restored(self, record, history_tokens):
+        restore(self, record, history_tokens)
+        if batched and trace is not None:
+            assert history_tokens == spec["tokens"] - 16
+            self.prefetch.partial = trace.bind(self.state.owner, record.lease)
+
     def prepared(self, request, layer, selection, keys, *args, **kwargs):
-        trace.selected(request.step, layer, selection)
+        if batched:
+            trace.observe(request.owner, request.step, layer, selection)
+        else:
+            trace.selected(request.step, layer, selection)
         result = prepare(self, request, layer, selection, keys, *args, **kwargs)
         trace.counts[trace.phase].update(
             gpu_hits=result.gpu_hits,
@@ -222,6 +250,8 @@ def install():
     SparsePrefixCatalog.populate = commit
     GranuleKVRuntime.write_async = writing
     Scheduler.granulekv_experiment = boundary
+    if batched:
+        SparseSession.restore_prefix = restored
     SparseSession.prepare_layer = prepared
     MixedSparseTransport.submit = submitted
     LayerResidency._allocate_gpu = allocated

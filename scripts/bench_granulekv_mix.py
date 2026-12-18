@@ -87,7 +87,12 @@ def worker(args):
     result['performance_eligible'] = False
     longest = max(args.tokens)
     workload = runpy.run_path(str(REPO/'test/manual/granulekv/mix_workloads.py'))
-    extended = (workload['capacities'](longest, args.output, max(args.batches))
+    batched = confidence and args.batch_layout
+    if batched:
+        import confidence_batch as experiment
+        extended = experiment.capacity(args)
+    else:
+        extended = (workload['capacities'](longest, args.output, max(args.batches))
                 if longest > 32768 or max(args.batches) > 2 else None)
     if extended:
         assert extended['ssd_bytes'] <= (14 << 30)
@@ -109,7 +114,7 @@ def worker(args):
         engine = sgl.Engine(model_path=str(ROOT/'models/Qwen2.5-7B-Instruct'), dtype='float16',
             context_length=context, json_model_override_args=json.dumps(model_override),
             max_total_tokens=extended['native_tokens'] if extended else 40048,
-            max_running_requests=1 if confidence else max(2, max(args.batches)),
+            max_running_requests=(max(args.batches) if batched else 1) if confidence else max(2, max(args.batches)),
             page_size=16, mem_fraction_static=.80, random_seed=42,
             attention_backend='flashinfer', cache_io_backend='granulekv',
             disable_cuda_graph=True, disable_overlap_schedule=not args.overlap,
@@ -119,7 +124,10 @@ def worker(args):
             hicache_mem_layout='layer_first', hicache_io_backend='kernel',
             hicache_host_memory_mode='cache', hicache_write_policy='write_through')
         for count in args.tokens:
-            if confidence:
+            if batched:
+                bodies, prompts, sources = experiment.inputs(ROOT, args)
+                ids = bodies[0]
+            elif confidence:
                 ids = workload['body'](ROOT, [], 131072)[:count]
             elif count == 32768:
                 expected_hash = '55654d95f05461d73b71de5f9c1756868f3749c1eb8dfc5005f00cd6680b2d26'
@@ -171,7 +179,10 @@ def worker(args):
                 input_sha256=hashlib.sha256(json.dumps(ids,separators=(',',':')).encode()).hexdigest()))
             if confidence:
                 result['cases'][-1]['population_seconds'] = populate_s
-                experiment.run(engine, control, ids, run, args.output, populate_s)
+                if batched:
+                    experiment.run_batch(engine, control, args, bodies, prompts, sources, populate_s)
+                else:
+                    experiment.run(engine, control, ids, run, args.output, populate_s)
             if performance:
                 result['cases'][-1]['performance'] = performance['run'](engine, control, ids, run,
                     batches=tuple(args.batches), output_tokens=args.output,
@@ -288,6 +299,8 @@ def main():
                         help='Mix sparse reads only, in KiB. Auto allows up to 128.')
     parser.add_argument('--gpu', default='GPU-c71993c2-1a63-2462-2d0c-33c8bf79108c')
     parser.add_argument('--stage', choices=['confidence','populate','restore','performance','comparison','prefix-build','prefix-reuse','prefix-comparison','loogle-prepare','loogle-probe','loogle-build','loogle-check','loogle-serve'], default='populate')
+    parser.add_argument('--batch-layout', choices=['shared','distinct','alternate','serial','serial-distinct'],
+                        help='TP1 confidence only, with distinct 16-token query tails')
     parser.add_argument('--trials', nargs='+', help='confidence only, e.g. 1024-full 1024-solid 1024-confidence25')
     parser.add_argument('--tokens', type=int, nargs='+', default=[1024,8192])
     parser.add_argument('--output',type=int,default=18)
@@ -308,7 +321,9 @@ def main():
     parser.add_argument('--early-delivery',action='store_true',help='TP1 HTTP only: retire a final Decode before cold Extend')
     parser.add_argument('--worker', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
-    if os.environ.get('GRANULEKV_BOUNDED_DENSE')=='1' and args.policy!='dense-streaming':
+    if (os.environ.get('GRANULEKV_BOUNDED_DENSE')=='1' and args.policy!='dense-streaming'
+            and not (args.worker and args.stage=='confidence' and args.batch_layout
+                     and args.trials and all(x.endswith('-dense') for x in args.trials))):
         parser.error('bounded Dense environment requires explicit dense-streaming policy')
     if os.environ.get('GRANULEKV_DENSE_ORACLE')=='1' and (args.policy!='dense-streaming' or args.tokens!=[1024]):
         parser.error('FP32 Dense oracle requires dense-streaming 1024-token gate')
@@ -356,7 +371,7 @@ def main():
         sys.path.insert(0, str(REPO / 'test/manual/granulekv'))
         from confidence_experiment import preflight
         preflight(args, parser)
-    elif args.trials or os.environ.get('GKV_TP1_CONFIDENCE'):
+    elif args.batch_layout or args.trials or os.environ.get('GKV_TP1_CONFIDENCE'):
         parser.error('confidence hooks require the dedicated stage')
     if args.stage not in ('confidence','prefix-build','prefix-reuse') and (args.batches != sorted(set(args.batches)) or args.batches[:1] != [1] or 2 not in args.batches):
         parser.error('batches must be 1 2 or 1 2 4, in ascending order')
@@ -499,7 +514,10 @@ def main():
     if args.stage == 'confidence':
         env['GKV_TP1_CONFIDENCE'] = str(args.run)
         (args.run/'trials.json').write_text(json.dumps(dict(
-            tokens=args.tokens[0], output=args.output, trials=args.trials)))
+            tokens=args.tokens[0], output=args.output, trials=args.trials,
+            layout=args.batch_layout, batch=max(args.batches))))
+        if args.batch_layout and args.trials[0].endswith('-dense'):
+            env['GRANULEKV_BOUNDED_DENSE'] = '1'
     env.pop('GRANULEKV_TP1_IO_MODE', None)
     env.pop('GRANULEKV_TP1_PAIR',None)
     if args.io_mode == 'paired':
@@ -540,6 +558,7 @@ def main():
                 '--run',str(args.run),'--stage',args.stage,'--policy',args.policy,'--tokens',*map(str,args.tokens),
                 '--output',str(args.output),'--prefix-input-dir',str(args.prefix_input_dir),*(['--allow-shared-gpu'] if args.allow_shared_gpu else []),*(['--validate'] if args.validate else []),
                 '--batches', *map(str,args.batches),
+                *(['--batch-layout',args.batch_layout] if args.batch_layout else []),
                 *(['--io-mode',args.io_mode,'--trials',*args.trials] if args.stage == 'confidence' else []),
                 *(['--pressure'] if args.pressure else []),
                 *(['--strata-shadow'] if args.strata_shadow else []),

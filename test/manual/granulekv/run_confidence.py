@@ -97,9 +97,11 @@ def audit(directory):
     assert not data["skipped"] and report["performance_eligible"] == (
         not data["oracle"]
     )
-    assert [s["case"]["label"] for s in data["samples"]] == read(
-        directory / "trials.json"
-    )["trials"]
+    spec = read(directory / "trials.json")
+    repeats = 2 if (spec.get("layout") or "").startswith("serial") else 1
+    assert [s["case"]["label"] for s in data["samples"]] == [
+        name for name in spec["trials"] for _ in range(repeats)
+    ]
     (log,) = directory.glob("granulekv-daemon-*/daemon.log")
     events = list(daemon_batches(log))
     for s in data["samples"]:
