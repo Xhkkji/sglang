@@ -4,7 +4,7 @@
 
 ## 先核对版本和设备
 
-两个仓库都使用 `xhk/GranuleKV-sglang-multigpu`，在原目录开发。不要从旧分支启动任何实盘写入，旧代码不认识新的保留区。另一台机器要先单独审核 SSD 身份、使用权、写区间、MPS 和依赖，不能复制 g202 的授权或持久化索引。
+开发使用两仓同名的 `xhk/GranuleKV-sglang-cache-linker`，在原目录开发。合作复现按[交接手册](../../../GRANULEKV_HANDOFF.md)选择 SGLang `xhk/sglang-main` 与 GranuleKV `main`。不要从旧分支启动任何实盘写入，旧代码不认识新的保留区。另一台机器要先单独审核 SSD 身份、使用权、写区间、MPS 和依赖，不能复制 g202 的授权或持久化索引。
 
 ```bash
 cd /home/xhk/llm-inference/sglang
