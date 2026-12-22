@@ -4,7 +4,7 @@
 
 ## 1. 准备两个仓库
 
-个人工作目录下并排放置 [Xhkkji/sglang](https://github.com/Xhkkji/sglang) 与 [Xhkkji/GranuleKV](https://github.com/Xhkkji/GranuleKV)，目录名分别为 `sglang`、`GranuleKV`。合作者使用两仓 `main`。已有工作区先检查分支、工作区和本地资料，禁止覆盖他人的 checkout。本文命令从 sglang 根目录执行。
+个人工作目录下并排放置 [Xhkkji/sglang](https://github.com/Xhkkji/sglang/tree/xhk/sglang-main) 与 [Xhkkji/GranuleKV](https://github.com/Xhkkji/GranuleKV)，目录名分别为 `sglang`、`GranuleKV`。合作者使用 SGLang `xhk/sglang-main` 与 GranuleKV `main`。请先读[复现交接](GRANULEKV_HANDOFF.md)，其中第 6 节末尾单列置信度短测。普通单卡和双卡 Mix 不启用该实验。已有工作区先检查分支、工作区和本地资料，禁止覆盖他人的 checkout。本文命令从 sglang 根目录执行。
 
 ```bash
 git status -sb

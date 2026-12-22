@@ -197,6 +197,8 @@ def test_checked_out_pairs(launcher):
     for pair in (
         (d["DEV"], d["DEV"]),
         (d["MULTI"], d["MULTI"]),
+        (d["CONFIDENCE"], d["CONFIDENCE"]),
+        (d["COLLAB"], "main"),
         ("main", "main"),
         (d["DEV"], "main"),
     ):
@@ -223,3 +225,20 @@ def test_no_implicit_build_from_missing_or_partial_metadata(launcher, tmp_path, 
             deployment["check_ready"](1)
     path.write_text(json.dumps({"state": "READY"}))
     deployment["check_ready"](2)
+
+def test_confidence_pairs_are_explicit(launcher):
+    d = launcher.DEPLOY
+    pairs = {
+        (d["DEV"], d["DEV"]),
+        (d["CONFIDENCE"], d["CONFIDENCE"]),
+        ("xhk/sglang-main", "main"),
+    }
+    for engine in ("", "main", d["MULTI"], d["DEV"], d["CONFIDENCE"], d["COLLAB"]):
+        for storage in ("", "main", d["MULTI"], d["DEV"], d["CONFIDENCE"], d["COLLAB"]):
+            if (engine, storage) in pairs:
+                d["check_pair"](engine, storage, confidence=True)
+            else:
+                with pytest.raises(RuntimeError, match="Unreviewed"):
+                    d["check_pair"](engine, storage, confidence=True)
+    with pytest.raises(ValueError):
+        launcher.resolve_route("granulekv", "confidence")

@@ -7,6 +7,10 @@ from types import SimpleNamespace as NS
 import pytest
 import torch
 
+from sglang.srt.mem_cache.storage.granulekv.sparse_confidence_policy import (
+    PartialBacking,
+    rank_history,
+)
 from sglang.srt.mem_cache.storage.granulekv.sparse_mix_policy import VllmMixPrefetch
 from sglang.srt.mem_cache.storage.granulekv.sparse_mixed import MixedSparseTransport
 from sglang.srt.mem_cache.storage.granulekv.sparse_placement import FixedLayerPlacement
@@ -28,9 +32,10 @@ class Read(Future):
         return super().result(timeout=timeout)
 
 
-def shared(*, host=False):
+def shared(*, host=False, partial=None):
     cfg = SparseConfig(window_layers=1, budget=1)
     manager = NS(admission=NS(config=cfg, query_heads=1, max_query_tokens=1))
+    manager.partial_backing = partial
     ledger = LayerResidency(range(8))
     lease = NS(ledgers=[ledger], closed=False)
     keys = {i: PageKey("model", str(i)) for i in range(3)}
@@ -185,3 +190,60 @@ def test_full_drain_after_gpu_join_backs_predictions_only_once():
     assert a.stats["history_d2h_pages"] == 1
     assert all(page.host_ready for page in ledger.pages.values())
     assert not a.manager.pending_windows and not ledger.tickets and not ledger.reservations
+
+
+def test_causal_prefill_ranking_uses_gqa_envelopes_and_stable_ties():
+    q = torch.ones(16, 4, 1)
+    k = torch.zeros(5, 2, 2, 1)
+    k[:3, 1, :, 0] = torch.tensor([[2], [5], [2]])
+    k[:3, 0, :, 0] = torch.tensor([[-4], [-1], [-5]])
+    k[3:] = float("nan")  # Query page and later keys must be invisible.
+    assert rank_history(q, k, 48) == (1, 0, 2)
+    assert rank_history(-q, k, 48) == (2, 0, 1)
+    with pytest.raises(ValueError):
+        rank_history(q, k, 47)
+    with pytest.raises(ValueError):
+        rank_history(q, k, 64)
+
+
+def test_ranked_complement_has_nested_quotas_and_stays_in_ssd_order():
+    ranks = ((0, 4, 3, 1, 2),)
+    assert PartialBacking(0.5, ranks).cpu_pages(0, (1, 2, 3, 4)) == (3, 4)
+    assert PartialBacking(0.25, ranks).cpu_pages(0, (1, 2, 3, 4)) == (4,)
+    with pytest.raises(ValueError):
+        PartialBacking(0.25)
+    with pytest.raises(ValueError):
+        PartialBacking(1, ranks).cpu_pages(0, (1, 2, 3, 5))
+
+
+@pytest.mark.parametrize("ratio", [0, 0.5])
+def test_partial_uses_same_gpu_prediction_and_no_implicit_backups(ratio):
+    start, ledger, reads, events = shared(partial=PartialBacking(ratio, ((2, 1, 0),)))
+    pf = start("a")
+    pages, future = reads[0]
+    assert len(pages) == 1 + int(bool(ratio))
+    assert pages[0].gpu_page is not None and pages[0].host_page is None
+    if ratio:
+        assert pages[1].host_page == 2 and pages[1].gpu_page is None
+    future.set_result(None)
+    pf.before_layer(0, NS(history=(0, 1, 2)))
+    pf.finish_step()
+    gpu, low, middle = ledger.pages.values()
+    assert gpu.gpu_ready and not gpu.host_ready
+    assert not low.gpu_ready and not low.host_ready
+    assert middle.host_ready == bool(ratio)
+    assert not pf.stats["history_d2h_pages"]
+    assert not pf.manager.pending_windows and not ledger.tickets
+    # Actual misses go straight to the GPU unless a ranked CPU copy is ready.
+    pf.request.step += 1
+    pf.prediction = lambda *_: (1, 2)
+    pf.begin()
+    pf._arm(0)
+    assert pf.stats["rolling_ssd_candidates"] == 2 - int(bool(ratio))
+    assert pf.stats["rolling_h2d_candidates"] == int(bool(ratio))
+    assert all(r.gpu_page is not None for r in reads[1][0])
+    reads[1][1].set_result(None)
+    pf.finish_step()
+    assert len(events) == int(bool(ratio))
+    assert all(p.gpu_ready for p in ledger.pages.values())
+    assert not ledger.tickets and not ledger.reservations

@@ -14,8 +14,10 @@ BYTES_PER_TOKEN = 57344  # Qwen2.5-7B, 28 layers, FP16 KV
 HOST_GB = (HOST_PAGES * 16 - 8) * BYTES_PER_TOKEN / 1e9
 
 
-def measure(engine, control, ids, batch, output_tokens, *, clock=time.perf_counter):
+def measure(engine, control, ids, batch, output_tokens, *, clock=time.perf_counter, prompts=None):
     """No policy changes; collect streamed outputs and then wait for real drain."""
+    requests = [ids] * batch if prompts is None else prompts
+    assert len(requests) == batch
     outputs = [None] * batch
     lengths = [0] * batch
     ttft = [None] * batch
@@ -33,7 +35,7 @@ def measure(engine, control, ids, batch, output_tokens, *, clock=time.perf_count
     old_alarm = signal.signal(signal.SIGALRM, watchdog)
     signal.setitimer(signal.ITIMER_REAL, 120)
     try:
-        for item in engine.generate(input_ids=ids if batch == 1 else [ids] * batch,
+        for item in engine.generate(input_ids=requests[0] if batch == 1 else requests,
                 sampling_params=dict(temperature=0, max_new_tokens=output_tokens, ignore_eos=True),
                 stream=True):
             index = item.get('index', 0)

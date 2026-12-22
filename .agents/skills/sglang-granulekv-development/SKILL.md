@@ -77,15 +77,18 @@ description: 在 xhk 的 SGLang、GranuleKV 与 Strata 项目中执行计划、�
 - g202 只保留 `/home/xhk/llm-inference/sglang` 和同级 `GranuleKV` 两个主目录。
   新建或切换分支时，直接在各仓库原目录中用 Git 管理版本、开发和测试。
   不为分支另建项目目录、添加 Git 工作树、重新克隆或复制仓库。不擅自合并分支。
-  单卡、双卡统一在两仓 `xhk/GranuleKV-sglang-cache-linker` 开发。
-  `xhk/GranuleKV-sglang-multigpu` 保留历史验收版本。两仓个人 fork 的 `main` 仅用于
-  经用户授权、筛选资料并验收后的合作交付。不要向社区上游推送或自动同步。测试前核对两仓分支、提交和导入路径。
+  单卡、双卡统一使用两仓 `xhk/GranuleKV-sglang-cache-linker` 开发。独立实验分支
+  经授权及验收后正常合入开发主线，保留 `xhk/GranuleKV-sglang-multigpu` 历史版本。
+  合作交付仅从开发主线筛选本轮代码、测试、必要文档和 skill，保留合作主线已有改动。
+  配对为 SGLang 个人 fork 的 `xhk/sglang-main` 与 GranuleKV 的 `main`。不得把实验记录
+  或完整研发历史带入合作主线。未经授权不发布，不更新 SGLang 原 main，不推社区上游。
+  测试前核对两仓分支、提交和导入路径。复现从根目录 GRANULEKV_HANDOFF.md 开始。
   切换 GranuleKV 版本后重新构建对应的用户态扩展，核对实际动态库路径。
 - 原生 Strata 复现使用同一 sglang 目录下的 `xhk/sglang-strata-reproduction` 分支，
   使用独立用户 conda 环境 `sglang-strata-native-a40`，保持原生分支与 GranuleKV 隔离。
   切换前检查工作区和使用该目录的进程，保护本地前缀元数据与未提交文件。
   公共策略、benchmark与原生生命周期适配分开提交，便于未来PR和最小回接。
-  写入前核对，禁止在main或vLLM参考分支上实现。遇到不符先检查工作区和上下文，
+  写入前核对，禁止在合作主线、原 main 或 vLLM 参考分支上实现。遇到不符先检查工作区和上下文，
   不带着未知未提交改动强制切分支、reset、clean或覆盖用户代码。
 - 以下项目授权仅适用于项目所有者明确授权的会话，合作者不继承推送权限。
   本项目当前持续授权：新阶段开始前确认上一已验收进度已提交/push；每个阶段

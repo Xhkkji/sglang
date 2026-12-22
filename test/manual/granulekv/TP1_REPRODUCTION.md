@@ -1,6 +1,6 @@
 # 单卡 7B 复现
 
-先按 [共享指南](../../../GRANULEKV_QUICKSTART.md) 准备个人环境和实际设备授权。两个个人仓库使用 main。A40、Qwen2.5-7B-Instruct、FP16、page16、FlashInfer eager，固定输入实验与 LooGLE 使用原生 overlap。
+先按 [共享指南](../../../GRANULEKV_QUICKSTART.md) 准备个人环境和实际设备授权。合作配对为 SGLang `xhk/sglang-main` 与 GranuleKV `main`。默认 Mix 保持原有补集策略，显式单卡实验见[交接手册第 6 节](../../../GRANULEKV_HANDOFF.md)。A40、Qwen2.5-7B-Instruct、FP16、page16、FlashInfer eager，固定输入实验与 LooGLE 使用原生 overlap。
 
 ## 固定输入
 

@@ -56,6 +56,8 @@ class VllmMixPrefetch:
         self.mixed_transport,self.manager = mixed_transport,manager
         self.previous,self.windows,self.stats = {},{},Counter()
         self.backed_layers = set()
+        # Set only by the single-request cold benchmark on a drained manager.
+        self.partial = getattr(manager, 'partial_backing', None)
         from .sparse_policy import SparseSelector
         self.predictor = SparseSelector(config)
         self.step = None
@@ -125,7 +127,11 @@ class VllmMixPrefetch:
                 for p in plan.predicted[layer-plan.start]:
                     key = self.keys[p]
                     page = ledger.pages[key]
-                    if page.gpu_ready or page.pending or not page.host_ready:
+                    if page.gpu_ready or page.pending:
+                        continue
+                    if not page.host_ready and not (
+                        self.partial and self.partial.may_read_ssd(key, page)
+                    ):
                         continue
                     if page.gpu_slot is None:
                         if room == 0:
@@ -136,7 +142,11 @@ class VllmMixPrefetch:
                 if predicted:
                     window.reservations[layer] = ledger.reserve_working_set(predicted)
                     reads.extend((layer,key) for key in predicted)
-                self.stats['rolling_h2d_candidates'] += len(predicted)
+                ssd = (sum(not ledger.pages[key].host_ready for key in predicted)
+                       if self.partial else 0)
+                if ssd:
+                    self.stats['rolling_ssd_candidates'] += ssd
+                self.stats['rolling_h2d_candidates'] += len(predicted) - ssd
                 continue
             # A pending host-only read must not gain a GPU slot here: doing
             # so would invalidate the producer's captured destination.
@@ -151,12 +161,16 @@ class VllmMixPrefetch:
                     predicted = []
                     skipped = True
             reads.extend((layer,key) for key in predicted if not ledger.pages[key].gpu_ready)
-            for p in range(pages):
-                key = self.keys[p]
-                page = ledger.pages[key]
-                if page.pending is None and page.gpu_ready and not page.host_ready:
-                    window.backups.append((layer,key))
-            for p in (range(pages) if skipped else plan.cpu_pages):
+            complement = range(pages) if skipped else plan.cpu_pages
+            if self.partial is None:
+                for p in range(pages):
+                    key = self.keys[p]
+                    page = ledger.pages[key]
+                    if page.pending is None and page.gpu_ready and not page.host_ready:
+                        window.backups.append((layer,key))
+            else:
+                complement = self.partial.cpu_pages(layer, complement)
+            for p in complement:
                 key = self.keys[p]
                 page = ledger.pages[key]
                 if page.pending is None and not page.host_ready and not page.gpu_ready:
@@ -180,7 +194,7 @@ class VllmMixPrefetch:
                 self.mixed_transport.wait_gpu(window.mixed)
             else:
                 self.mixed_transport.progress(window.mixed,wait=True)
-            if not window.gpu_completed:
+            if not window.gpu_completed and self.partial is None:
                 # wait_gpu moves the GPU subset out of io_tickets. A full
                 # completion taken first instead leaves it in io_tickets.
                 tickets = window.mixed.gpu_io_tickets or window.mixed.io_tickets

@@ -1,6 +1,6 @@
 # 双卡 14B 复现
 
-先完成 [共享指南](../../../GRANULEKV_QUICKSTART.md) 的环境检查。需要两个 main、g202 两张已审核且同时空闲的 A40、已准备的只读模型和完整的双 rank 持久前缀清单。单卡 LooGLE 数据目录不能当作双卡清单。
+先完成 [共享指南](../../../GRANULEKV_QUICKSTART.md) 的环境检查。使用 SGLang `xhk/sglang-main` 与 GranuleKV `main`。双卡沿用原 Mix，不启用单卡置信度实验。需要 g202 已审核且同时空闲的 GPU 2 和 GPU 3、已准备的只读模型和完整的双 rank 持久前缀清单。单卡 LooGLE 数据目录不能当作双卡清单。
 
 ```bash
 bash scripts/run_cache_backend.sh granulekv --policy mix --tp 2 --task compare --dry-run
