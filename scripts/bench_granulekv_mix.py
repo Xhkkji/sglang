@@ -420,7 +420,9 @@ def main():
             parser.error('prefix-reuse requires a READY corpus; no MPS or IO started')
     if not __debug__ or os.environ.get('SGLANG_GRANULEKV_TP_DEPLOYMENT'):
         parser.error('TP1 requires enabled safety checks and no TP deployment')
-    runpy.run_path(str(REPO/'scripts/cache_deployment.py'))['check_checkout']()
+    runpy.run_path(str(REPO/'scripts/cache_deployment.py'))['check_checkout'](
+        confidence=args.stage == 'confidence'
+    )
     assert json.loads(CONFIG.read_text()) == IDENTITY
     assert args.gpu.startswith('GPU-') and ',' not in args.gpu
     clients = subprocess.check_output(['nvidia-smi','--query-compute-apps=gpu_uuid,pid',

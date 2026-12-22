@@ -125,3 +125,26 @@ def test_missing_dma_receipt_cannot_resume(tmp_path):
     ex.save(tmp_path / "dma-closed.json", dict(dma_closed=False))
     with pytest.raises(AssertionError):
         runner.audit(tmp_path)
+
+
+def test_experiment_checkout_uses_reviewed_pairs(monkeypatch):
+    branches = {"sglang": "xhk/sglang-main", "GranuleKV": "main"}
+    dirty = set()
+
+    def git(cmd, cwd, **kwargs):
+        if cmd[1] == "status":
+            return " M file" if cwd.name in dirty else ""
+        if cmd[1] == "branch":
+            return branches[cwd.name]
+        assert cmd[1] == "rev-parse"
+        return cwd.name + "-head"
+
+    monkeypatch.setattr(runner.subprocess, "check_output", git)
+    assert runner.checkout() == {repo: repo + "-head" for repo in branches}
+    dirty.add("GranuleKV")
+    with pytest.raises(RuntimeError, match="commit validated"):
+        runner.checkout()
+    dirty.clear()
+    branches["sglang"] = "main"
+    with pytest.raises(RuntimeError, match="Unreviewed"):
+        runner.checkout()

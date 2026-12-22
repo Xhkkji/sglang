@@ -11,28 +11,33 @@ GKV = SG.parent / "GranuleKV"
 DEV = "xhk/GranuleKV-sglang-cache-linker"
 MULTI = "xhk/GranuleKV-sglang-multigpu"
 CONFIDENCE = "xhk/GranuleKV-sglang-confidence-prefetch"
-PAIRS = {(CONFIDENCE, CONFIDENCE), (MULTI, MULTI), (DEV, DEV), (DEV, "main"), ("main", "main")}
+COLLAB = "xhk/sglang-main"
+# Confidence is an explicit TP1 study. Older releases only support normal runs.
+CONFIDENCE_PAIRS = {(CONFIDENCE, CONFIDENCE), (DEV, DEV), (COLLAB, "main")}
+PAIRS = CONFIDENCE_PAIRS | {(MULTI, MULTI), (DEV, "main"), ("main", "main")}
 TP2_GPUS = (
     "GPU-0529adb3-1539-ef40-052c-5f4e3ed26832",
     "GPU-b5512704-0747-e21a-204b-11eee2cae440",
 )
 
 
-def check_pair(engine, storage):
-    if (engine, storage) not in PAIRS:
+def check_pair(engine, storage, *, confidence=False):
+    allowed = CONFIDENCE_PAIRS if confidence else PAIRS
+    if (engine, storage) not in allowed:
         raise RuntimeError(
             f"Unreviewed SGLang / GranuleKV branches: {engine!r}, {storage!r}"
         )
 
 
-def check_checkout():
+def check_checkout(*, confidence=False):
     check_pair(
         *(
             subprocess.check_output(
                 ["git", "branch", "--show-current"], cwd=repo, text=True
             ).strip()
             for repo in (SG, GKV)
-        )
+        ),
+        confidence=confidence,
     )
     if not __debug__:
         raise RuntimeError("Run with Python safety checks enabled")

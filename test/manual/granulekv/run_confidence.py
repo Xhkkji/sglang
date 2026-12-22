@@ -6,6 +6,7 @@ import fcntl
 import hashlib
 import json
 import os
+import runpy
 from pathlib import Path
 import subprocess
 import sys
@@ -15,7 +16,7 @@ from confidence_experiment import save
 from loogle_summary import daemon_batches
 
 REPO = Path(__file__).resolve().parents[3]
-BRANCH = "xhk/GranuleKV-sglang-confidence-prefetch"
+DEPLOY = runpy.run_path(str(REPO / "scripts/cache_deployment.py"))
 
 
 def matrix(primary=1024):
@@ -58,18 +59,19 @@ def available():
 
 def checkout():
     heads = {}
+    branches = []
     for repo in (REPO, REPO.parent / "GranuleKV"):
 
         def git(*args):
             return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
 
-        if git("branch", "--show-current") != BRANCH:
-            raise RuntimeError("experiment requires both confidence branches")
+        branches.append(git("branch", "--show-current"))
         heads[repo.name] = git("rev-parse", "HEAD")
         if git("status", "--porcelain"):
             raise RuntimeError(
                 f"commit validated sources before automatic runs in {repo}"
             )
+    DEPLOY["check_pair"](*branches, confidence=True)
     return heads
 
 
