@@ -183,7 +183,7 @@ SSD 目录始终保留。在 result.json 比较同一冷热条件下的 `service
 
 默认 Mix 将预测页送 GPU、补集送 CPU。置信度实验在建池时用 Prefill 尾段的历史 Q 和 K 页摘要排名，只将补集里排名靠前的一部分送 CPU。其余页留在 SSD，实际选页缺失时按需补读。三种模式共用实际选页规则，均不启用 Strata。
 
-仅在第 5 节全部满足且普通 Mix 已通过后运行。该独立实验入口沿用 g202 目录约定，需有 `../models/Qwen2.5-7B-Instruct` 和 `../experiments/strata_a40_20261128_071856/inputs.jsonl`。正式 128K 对照另需 `../datasets/strata_sources/narrative_qa.jsonl`。这里使用第 3 节已配置的解释器，选择独占空闲卡。
+仅在第 5 节全部满足且普通 Mix 已通过后运行。该独立实验入口沿用 g202 目录约定，需有 `../models/Qwen2.5-7B-Instruct` 和 `../experiments/strata_a40_20261128_071856/inputs.jsonl`。短测和正式对照都要准备 `GKV_NARRATIVE_QA`（默认 `../datasets/strata_sources/narrative_qa.jsonl`）。短测截取同一篇长文的前 1024 个 token，输入与普通 Mix 短测不同。只在同一实验内比较三条路线的输出。这里使用第 3 节已配置的解释器，选择独占空闲卡。
 
 ```bash
 export RUN="${GKV_RESULTS:-$(realpath ..)/experiments}/tp1-confidence-$(date +%Y%m%d-%H%M%S)"
