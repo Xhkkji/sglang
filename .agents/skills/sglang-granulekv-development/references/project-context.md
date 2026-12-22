@@ -7,9 +7,9 @@
 
 - SGLang：`/home/xhk/llm-inference/sglang`
 - GranuleKV：`/home/xhk/llm-inference/GranuleKV`
-- 两仓统一使用 `xhk/GranuleKV-sglang-cache-linker` 开发，`xhk/GranuleKV-sglang-multigpu` 保留。
+- 两仓统一使用 `xhk/GranuleKV-sglang-cache-linker` 开发，双卡阶段使用两仓同名标签 `archive/sglang-multigpu-20261216` 归档（SGLang `5d51e5fbd2`，GranuleKV `c7a49bf`）。
 - 合作版本使用 SGLang `xhk/sglang-main` 与 GranuleKV `main`，不得推送官方仓库。
-- 单卡置信度须显式指定 `--stage confidence`，仅限上述合作配对、两仓 cache-linker 或两仓同名 `xhk/GranuleKV-sglang-confidence-prefetch`。常规单卡和双卡 Mix 沿用原策略。
+- 单卡置信度须显式指定 `--stage confidence`，使用上述合作配对或两仓 cache-linker。原置信度实验分支已合入并清理。常规单卡和双卡 Mix 沿用原策略。
 - 原生 Strata 在同一 sglang 目录切换到分支
   `xhk/sglang-strata-reproduction`；conda `sglang-strata-native-a40`。
   已冻结上游基点为`2b71d22d6a0acd96b045d87c8e71de2c1cc9a4a7`。
