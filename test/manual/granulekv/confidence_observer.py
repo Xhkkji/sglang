@@ -76,7 +76,7 @@ def install():
     spec = json.loads((directory / "trials.json").read_text())
     sample = spec["tokens"] - 32
     queries, build = {}, dict(sample_positions=[sample, sample + 16])
-    trace = rankings = None
+    trace = rankings = semantic = None
     batched = spec.get("layout")
     if batched:
         from confidence_batch import BatchTrace
@@ -113,7 +113,7 @@ def install():
         return write(self, keys, host_indices)
 
     def commit(self, req, pool, native_indices):
-        nonlocal rankings, build
+        nonlocal rankings, build, semantic
         if batched:
             build = dict(sample_positions=[sample, sample + 16])
         # Only population is synchronized. Timed serving retains native overlap.
@@ -132,6 +132,11 @@ def install():
             build["ranking_sha256"] = sha256(
                 b"".join(array("I", r).tobytes() for r in rankings)
             ).hexdigest()
+            if not batched and any(t.endswith("-semantic25") for t in spec["trials"]):
+                from semantic_tp1 import build as build_semantic
+
+                semantic = build_semantic(queries, record.summaries, pool, native_indices, sample)
+                build["semantic_sha256"] = sha256(semantic.rankings.tobytes()).hexdigest()
             build["ranked_pages_per_layer"] = len(rankings[0])
         except (AssertionError, ValueError, KeyError) as exc:
             build["ranking_error"] = repr(exc)
@@ -177,6 +182,9 @@ def install():
                 return outcome
             if case["mode"] == "solid":
                 m.partial_backing = PartialBacking(0)
+            elif case["mode"] == "semantic25":
+                assert semantic is not None
+                m.partial_backing = semantic
             elif case["mode"] == "confidence":
                 m.partial_backing = PartialBacking(case["ratio"], rankings)
             else:
