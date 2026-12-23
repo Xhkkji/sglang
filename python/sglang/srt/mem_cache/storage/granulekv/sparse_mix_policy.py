@@ -79,6 +79,10 @@ class VllmMixPrefetch:
             ticket = page.pending
             if ticket is None:
                 continue
+            background = getattr(self.manager, "semantic_background", None)
+            if background is not None and background.join(ledger, key, self.request.owner):
+                self.stats["selected_background_joins"] += 1
+                continue
             entry = self.manager.pending_windows.get(ticket.dependency)
             if entry is None:
                 raise RuntimeError('shared page has an untracked pending transfer')
@@ -261,3 +265,8 @@ class VllmMixPrefetch:
 
     def close(self):
         self.drain()
+        # A sibling can hold tickets to the same leased pages. Close must
+        # reach quiescence even for cancellation of a non-producing owner.
+        background = getattr(self.manager, "semantic_background", None)
+        if background is not None:
+            background.progress(wait=True)
