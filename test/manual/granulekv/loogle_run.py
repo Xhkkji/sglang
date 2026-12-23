@@ -19,6 +19,9 @@ if __name__ == "__mp_main__" and os.environ.get("GKV_LOOGLE_TASK") == "serve":
 
     prp_performance.install()
     install()
+    if os.getenv("GKV_SEMANTIC") == "trace":
+        from semantic_trace import install as observe
+        observe()
     if os.environ.get("GKV_PIPELINE") in PIPELINES[1:]:
         import pipeline_observe
 
@@ -131,6 +134,9 @@ def worker(run, task, data):
         result["readback_s"] = time.perf_counter() - start
         if building:
             control("corpus-export")
+        elif os.getenv("GKV_SEMANTIC") == "trace":
+            from semantic_trace import collect
+            collect(engine, control, run, data)
         elif task == "serve":
             from loogle_http import serve
 
@@ -158,12 +164,15 @@ def main():
     p.add_argument("data", type=Path)
     p.add_argument("run", type=Path)
     p.add_argument("--pipeline", choices=PIPELINES)
+    p.add_argument("--semantic", choices=("trace",), default="")
     p.add_argument("--trace", action="store_true")
     p.add_argument("--cases", default="D0,D1,D2,D3,D4,D5,high-A")
     p.add_argument(
         "--offset", type=float, help="Fixed D0 eighth-token timestamp in seconds"
     )
     args = p.parse_args()
+    if args.semantic and (args.pipeline or args.task != "serve"):
+        p.error("semantic experiments need standalone serve")
     if args.pipeline:
         from pipeline_cases import validate
 
@@ -173,6 +182,7 @@ def main():
 
     env = dict(
         os.environ,
+        GKV_SEMANTIC=args.semantic,
         GKV_PIPELINE=args.pipeline or "",
         GKV_CASES=args.cases,
         GKV_OFFSET=str(args.offset or 0),

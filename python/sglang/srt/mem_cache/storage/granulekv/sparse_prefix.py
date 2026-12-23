@@ -135,6 +135,9 @@ class SparsePrefixCatalog:
                 actual = hashlib.sha256(tensor_bytes(k) + tensor_bytes(v)).hexdigest()
                 if actual != expected:
                     raise RuntimeError(f'SSD populate readback mismatch at layer {layer}')
+                observer = getattr(self, "verified_keys", None)
+                if observer is not None:
+                    observer(record, layer, k)
             self.runtime.drain()
             host_resources(self.cache).free(indices)
             self.failed_staging.pop()
