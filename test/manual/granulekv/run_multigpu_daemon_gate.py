@@ -16,8 +16,18 @@ GKV = SG.parent / 'GranuleKV'
 DEPLOY = runpy.run_path(str(SG/'scripts/cache_deployment.py'))
 GPUS = DEPLOY["TP2_GPUS"]
 if os.environ.get("GKV_SEMANTIC_GPUS") == "0,1":
-    if (os.environ.get("GKV_SEMANTIC"), os.environ.get("GKV_LOOGLE_TASK")) != ("http", "serve"):
-        raise ValueError("alternative pair only available for semantic HTTP")
+    http_pair = (os.environ.get("GKV_SEMANTIC"), os.environ.get("GKV_LOOGLE_TASK")) == ("http", "serve")
+    demand_pair = (
+        os.environ.get("GKV_SEMANTIC") == "pressure"
+        and os.environ.get("GKV_ARM") == "demand"
+        and os.environ.get("GKV_DEMAND_POLICY") in {f"P{i}" for i in range(7)}
+        and not os.environ.get("GKV_LOOGLE_TASK")
+        and os.environ.get("GRANULEKV_TP_MODEL_GATE") == "1"
+        and os.environ.get("GRANULEKV_TP_PERFORMANCE") == "1"
+        and os.environ.get("GRANULEKV_TP_GATE_TOKENS") == "131072"
+    )
+    if not (http_pair or demand_pair):
+        raise ValueError("alternative pair requires semantic HTTP or the 128K demand gate")
     GPUS = (
         "GPU-c71993c2-1a63-2462-2d0c-33c8bf79108c",
         "GPU-cfa93a9f-ec9d-4e1d-7130-4733ac28a5c4",

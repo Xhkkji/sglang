@@ -1,0 +1,83 @@
+"""Bounded diagnostics for fixed-shape serial runs only. Never enable for timing."""
+
+import hashlib
+import json
+
+
+def install(experiment):
+    import torch
+    from sglang.srt.layers.sampler import Sampler
+    from sglang.srt.mem_cache.storage.granulekv.sparse_session import SparseSession
+
+    finish = SparseSession.finish_layer
+    sample = Sampler.forward
+
+    def record(event):
+        name = experiment.state["name"]
+        path = experiment.root / f"numeric-{name}-{experiment.rank}.jsonl"
+        with path.open("a") as f:
+            print(json.dumps(event), file=f)
+
+    def layer(session, prepared, output):
+        view = prepared.view
+        l = prepared.layer
+        step = prepared.step
+        if step <= 32 and l in (0, session.state.layers // 2, session.state.layers - 1):
+            # Read the logical order before finish_layer releases the reservation.
+            k, v = session.pool.get_kv_buffer(l)
+            slots = torch.tensor(view.physical_pages, device=k.device)
+            positions = (
+                slots[:, None] * 16 + torch.arange(16, device=k.device)
+            ).flatten()
+            block = positions[: (len(slots) - 1) * 16 + view.last_page_len]
+            digest = hashlib.sha256()
+            for buf in (k, v):
+                digest.update(
+                    buf[block].contiguous().view(torch.uint8).cpu().numpy().tobytes()
+                )
+            record(
+                {
+                    "step": step,
+                    "layer": l,
+                    "kv": digest.hexdigest(),
+                    "selection": hashlib.sha256(
+                        str(view.logical_pages).encode()
+                    ).hexdigest(),
+                }
+            )
+        return finish(session, prepared, output)
+
+    def logits(sampler, logits_output, *args, **kwargs):
+        if getattr(experiment, "state", {}).get("check"):
+            scores, ids = logits_output.next_token_logits.topk(5, dim=-1)
+            record({"ids": ids.cpu().tolist(), "logits": scores.float().cpu().tolist()})
+        return sample(sampler, logits_output, *args, **kwargs)
+
+    SparseSession.finish_layer = layer
+    Sampler.forward = logits
+
+
+def compare(directory, arms, count=2):
+    def events(name, rank):
+        path = directory / f"numeric-{name}-{rank}.jsonl"
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        kv = [r for r in rows if "kv" in r]
+        top = [r for r in rows if "logits" in r]
+        if len(kv) != count * 32 * 3 or len(top) < count * 32:
+            raise ValueError("incomplete diagnostics")
+        return kv, top
+
+    result = {}
+    for rank in range(2):
+        base = events("full", rank)
+        for arm in arms:
+            trial = events(arm, rank)
+            for kind, a, b in zip(("kv", "logits"), base, trial, strict=True):
+                first = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), None)
+                if first is None and len(a) != len(b):
+                    first = min(len(a), len(b))
+                result[f"{arm}-{rank}-{kind}"] = {
+                    "count": len(b),
+                    "first_difference": first,
+                }
+    return result

@@ -45,26 +45,56 @@ def install():
     arm = VllmMixPrefetch._arm
     finish = VllmMixPrefetch.finish_step
     stats = Counter()
+    experiment = None
+    if os.getenv("GKV_DEMAND_POLICY"):
+        from semantic_warmup_online import Experiment, config, proxy_plan
+
+        experiment = Experiment(config(), root, stats)
+        experiment.install()
+        if scope is not None:
+            scope.settings = experiment.settings
 
     def control(self, action, report_path=None):
         sparse = self.tree_cache.granulekv_sparse
         local = sparse.tp_context.in_control
         result = boundary(self, action, report_path)
+        retained = (
+            experiment
+            and http
+            and action == "status"
+            and os.getenv("GKV_WORKLOAD") == "cached"
+            and "-before.json.rank-" in str(report_path)
+            and json.loads((root / "trial.json").read_text()).get("retain_history")
+        )
         if local and (
-            action == "cold" or (http and action.startswith("corpus-group-"))
+            retained
+            or action == "cold"
+            or (http and action.startswith("corpus-group-"))
         ):
             trial = json.loads((root / "trial.json").read_text())
             state.clear()
             stats.clear()
             state.update(trial, digests=[], selection=hashlib.sha256())
+            if experiment:
+                experiment.reset(state, sparse.tp_context.rank, retained=retained)
             if scope is not None:
                 scope.reset(trial)
             elif trial["name"] != "full":
                 name = trial["rank"]
+                if name == "demand":
+                    key = (name, trial["ratio"])
+                    if key not in cache:
+                        cache[key] = proxy_plan(
+                            index, trial["ratio"], experiment.settings
+                        )
+                    state["plan"] = cache[key]
+                    return result
                 if name not in cache:
                     cache[name] = np.load(index / f"{name}.npy").astype(np.int32)
                 state["plan"] = PagePlan(trial["ratio"], cache[name])
         if local and action == "status" and state:
+            if experiment:
+                experiment.status()
             Path(str(report_path) + ".metrics").write_text(
                 json.dumps(
                     {
@@ -93,8 +123,13 @@ def install():
         if plan is not None:
             if plan.rankings.shape != (self.pool.layer_num, history_tokens // 16):
                 raise ValueError("plan length differs from history")
-            self.prefetch.partial = plan
-            state["digests"].append(hashlib.sha256(plan.rankings.tobytes()).hexdigest())
+            signature = hashlib.sha256(plan.rankings.tobytes())
+            if experiment:
+                experiment.attach(self.prefetch, plan, record.lease)
+                signature.update(str(getattr(plan, "quotas", ())).encode())
+            else:
+                self.prefetch.partial = plan
+            state["digests"].append(signature.hexdigest())
         else:
             state["digests"].append("full")
         stats["policy_ns"] += perf_counter_ns() - start
@@ -123,12 +158,18 @@ def install():
     def observed_read(self, rid, reads, ready, *, speculative=False):
         start = perf_counter_ns()
         f = read(self, rid, reads, ready, speculative=speculative)
+        elapsed = perf_counter_ns() - start
         if speculative:
+            if experiment:
+                experiment.active[:] = [v for v in experiment.active if not v.done()]
+                experiment.active.append(f)
+                stats["spec_host_pages"] += sum(r.host_page is not None for r in reads)
             stats["prefetch_batches"] += 1
             stats["prefetch_pages"] += len(reads)
             return f
         phase = state["phase"]
-        stats[phase + "_submit_ns"] += perf_counter_ns() - start
+        entry = experiment.record(phase, reads, elapsed, start) if experiment else None
+        stats[phase + "_submit_ns"] += elapsed
         stats[phase + "_batches"] += 1
         stats[phase + "_pages"] += len(reads)
         result = f.result
@@ -139,6 +180,8 @@ def install():
                 return result(*a, **kw)
             finally:
                 duration = perf_counter_ns() - start
+                if entry is not None:
+                    entry["wait_us"] = duration / 1e3
                 stats[phase + "_wait_ns"] += duration
                 if len(reads) <= 4:
                     stats[phase + "_small_ns"] += duration
@@ -169,3 +212,7 @@ def install():
     VllmMixPrefetch._arm = schedule
     VllmMixPrefetch.before_layer = advance
     VllmMixPrefetch.finish_step = drain
+    if experiment and os.environ.get("GKV_SERIAL_CHECK"):
+        import semantic_demand_capture
+
+        semantic_demand_capture.install(experiment)

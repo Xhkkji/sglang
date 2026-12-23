@@ -17,6 +17,11 @@ ARMS = {
     "semantic25": ("semantic", 0.25),
     "assoc25": ("assoc", 0.25),
     "cost25": ("cost", 0.25),
+    "D1": ("history", 0.25),
+    "D2": ("demand", 0.25),
+    "D3": ("demand", 0.1),
+    "D4": ("demand", 0.1),
+    "D5": ("demand", 0.25),
 }
 
 
@@ -79,7 +84,14 @@ def benchmark(engine, control, ids, output, run, results, native):
         rank, ratio = ARMS[name]
         write(
             run / "trial.json",
-            {"rank": rank, "ratio": ratio, "name": name, "check": check, "n": n},
+            {
+                "rank": rank,
+                "ratio": ratio,
+                "name": name,
+                "check": check,
+                "n": n,
+                "mode": mode,
+            },
         )
         (run / "read-mode").write_text(mode + " timed")
         print("start", label, flush=True)
@@ -140,7 +152,17 @@ def benchmark(engine, control, ids, output, run, results, native):
                 m["stats"].get(p + "_pages", 0)
                 for p in ("extend", "decode", "discarded")
             )
-            assert io["cpu_read_bytes"] == int(8155 * ratio) * 48 * 32768
+            initial = int(8155 * ratio) * 48
+            bg = m["stats"].get("background_pages", 0)
+            if name.startswith("D"):
+                from sglang.srt.mem_cache.storage.granulekv.semantic_warmup import (
+                    ROUTES,
+                )
+
+                assert bg == m["stats"].get("background_completed", 0)
+                assert initial + bg <= 8155 * ROUTES[name][1] // 100 * 48
+                assert io["cpu_read_bytes"] == m["stats"]["spec_host_pages"] * 32768
+            assert io["cpu_read_bytes"] == (initial + bg) * 32768
             if mode == "32":
                 assert io["readv_commands"] * 32768 == total
             if name == "full":
@@ -169,6 +191,11 @@ def benchmark(engine, control, ids, output, run, results, native):
     (run / "read-mode").write_text("32 timed")
     control("cold")
     assert all(r["verified_pages"] == 8192 for r in control("verify")["ranks"])
+    if winner == "demand":
+        from semantic_warmup_matrix import pressure
+
+        pressure(sample, stop, results)
+        return
     for name in ("full", winner, "ssd"):
         sample(name, 2, 2, check=True)
     if stop == "probe":
@@ -199,10 +226,19 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("index", type=Path)
     p.add_argument("run", type=Path)
-    p.add_argument("--arm", choices=("assoc25", "cost25"), required=True)
+    p.add_argument("--arm", choices=("assoc25", "cost25", "demand"), required=True)
     p.add_argument("--previous", type=Path)
+    p.add_argument("--semantic-gpus", choices=("0,1", "2,3"), default="2,3")
     p.add_argument("--stop", choices=("probe", "short", "all"), default="all")
+    from semantic_warmup_matrix import environment, options
+
+    options(p)
     a = p.parse_args()
+    demand = environment(p, a, a.arm == "demand")
+    if a.semantic_gpus == "0,1" and a.arm != "demand":
+        p.error("alternate pair requires --arm demand")
+    if a.arm == "demand" and a.previous:
+        p.error("demand trials require fresh controls")
     from semantic_index import load
     from sglang.srt.mem_cache.storage.granulekv.persistent_prefix import weight_identity
 
@@ -211,6 +247,7 @@ def main():
     env = dict(
         os.environ,
         GKV_SEMANTIC="pressure",
+        GKV_SEMANTIC_GPUS=a.semantic_gpus,
         GKV_ARM=a.arm,
         GKV_STOP=a.stop,
         GKV_PREVIOUS=str(a.previous.resolve()) if a.previous else "",
@@ -221,6 +258,7 @@ def main():
         GRANULEKV_TP_GATE_TOKENS="131072",
         GRANULEKV_TP_IO_MODE="32",
     )
+    env.update(demand)
     subprocess.run(
         [
             sys.executable,

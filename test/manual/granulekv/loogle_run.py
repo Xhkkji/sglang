@@ -189,7 +189,15 @@ def main():
     p.add_argument(
         "--offset", type=float, help="Fixed D0 eighth-token timestamp in seconds"
     )
+    from semantic_warmup_matrix import environment, options
+
+    options(p, http=True)
     args = p.parse_args()
+    demand = environment(
+        p, args, bool(args.workload or (args.serial_check and args.demand_replay))
+    )
+    if args.workload and (args.semantic != "http" or args.serial_check):
+        p.error("workload requires standalone semantic HTTP")
     if args.semantic and (args.pipeline or args.task != "serve"):
         p.error("semantic experiments need standalone serve")
     if args.serial_check and args.semantic != "http":
@@ -225,6 +233,7 @@ def main():
         GKV_LOOGLE_TASK=args.task,
         GKV_LOOGLE_DATA=str(args.data.resolve()),
     )
+    env.update(demand)
     subprocess.run(
         [
             sys.executable,

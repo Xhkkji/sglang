@@ -53,7 +53,12 @@ class Online:
     def reset(self, trial):
         if self.active:
             raise RuntimeError("live observations at idle boundary")
-        self.history = defaultdict(list)
+        if not trial.get("retain_history"):
+            self.history = defaultdict(list)
+        elif (
+            self.trial["group"] != trial["group"] or self.trial["name"] != trial["name"]
+        ):
+            raise RuntimeError("unrelated training cohort")
         self.decisions = {}
         self.trial = trial
         for i, doc in enumerate(self.docs):
@@ -101,7 +106,7 @@ class Online:
                 message = (
                     identity,
                     self.decisions[rid],
-                    plan.rankings.astype("<u2"),
+                    (plan.rankings.astype("<u2"), getattr(plan, "quotas", None)),
                     None,
                 )
             except Exception as exc:  # noqa: BLE001 - send failure to peer before raising
@@ -110,7 +115,14 @@ class Online:
         if error or key != identity:
             raise RuntimeError(f"invalid TP2 semantic proposal: {error or key}")
         self.decisions[rid] = count
-        return PagePlan(self.trial["ratio"], pages)
+        ranks, quotas = pages
+        if quotas is not None:
+            from sglang.srt.mem_cache.storage.granulekv.semantic_budget import (
+                BudgetPlan,
+            )
+
+            return BudgetPlan(self.trial["ratio"], ranks, quotas)
+        return PagePlan(self.trial["ratio"], ranks)
 
     def plan(self, rid, record, history_tokens):
         t = self.trial
@@ -131,7 +143,18 @@ class Online:
         self.decisions[rid] = len(states)
         if t["rank"] != "history":
             self.active[rid] = (doc, np.zeros((32, 48, n), bool))
-        query = bm(pieces, q["question"], n) if t["rank"] == "assoc" else 0
+        query = bm(pieces, q["question"], n) if t["rank"] in ("assoc", "demand") else 0
+        if t["rank"] == "demand":
+            from sglang.srt.mem_cache.storage.granulekv.semantic_reuse import placement
+
+            return placement(
+                h,
+                seed_score(h, s, query),
+                states,
+                t["ratio"],
+                self.settings["policy"],
+                self.settings["cost"],
+            )
         return prior_plan(h, s, query, states, t["ratio"], t["rank"])
 
     def observed(self, request, layer, selection):
@@ -207,7 +230,9 @@ def serve(engine, control, run, data):
     rows = FrozenPrefixDataset(str(traffic / "A-8.json"), 8).load(tok)
     cases = []
 
-    def trial(arm, group, rate, label):
+    def trial(
+        arm, group, rate, label, *, n=8, training=False, retain=False, cached=False
+    ):
         rank, ratio = ARMS[arm]
         write(
             run / "trial.json",
@@ -218,6 +243,7 @@ def serve(engine, control, run, data):
                 "group": group,
                 "label": label,
                 "check": False,
+                "retain_history": retain,
             },
         )
         item = measure(
@@ -227,15 +253,17 @@ def serve(engine, control, run, data):
             control,
             tok,
             group,
-            8,
+            n,
             rate,
             label,
             partial=arm != "full",
+            retained=cached,
+            trace_name="train" if training else None,
         )
         obs = [
             load(run / f"{label}-after.json.rank-{r}.json.metrics") for r in range(2)
         ]
-        assert obs[0]["plans"] == obs[1]["plans"] and len(obs[0]["plans"]) == 8
+        assert obs[0]["plans"] == obs[1]["plans"] and len(obs[0]["plans"]) == n
         assert obs[0]["decisions"] == obs[1]["decisions"]
         logs = [{ev["rid"]: ev for ev in events(run, r)} for r in range(2)]
         for q in item["requests_detail"]:
@@ -246,24 +274,32 @@ def serve(engine, control, run, data):
             )
         item.update(observations=obs, arm=arm)
         write(run / f"{label}.json", item)
-        cases.append(label)
+        if not training:
+            cases.append(label)
         write(run / "cases.json", cases)
         return item["throughput"]
 
     with http(engine) as url:
         diagnostics(url, control, run, rows)
         rate = trial("full", "A", 0, "calibration")
-        arms = list(
-            dict.fromkeys(
-                ["full", os.environ["GKV_SEMANTIC_HISTORY"], "history25", "assoc25"]
+        if os.environ.get("GKV_DEMAND_POLICY"):
+            from semantic_warmup_http import matrix
+
+            matrix(trial, traffic, run, rate)
+        else:
+            arms = list(
+                dict.fromkeys(
+                    ["full", os.environ["GKV_SEMANTIC_HISTORY"], "history25", "assoc25"]
+                )
             )
-        )
-        write(run / "matrix.json", {"rate": rate, "arms": arms, "seed": 42})
-        for factor in (50, 90):
-            for j, group in enumerate("ABC"):
-                shift = (j + int(factor == 90)) % len(arms)
-                for arm in arms[shift:] + arms[:shift]:
-                    trial(arm, group, rate * factor / 100, f"t{factor}-{group}-{arm}")
+            write(run / "matrix.json", {"rate": rate, "arms": arms, "seed": 42})
+            for factor in (50, 90):
+                for j, group in enumerate("ABC"):
+                    shift = (j + int(factor == 90)) % len(arms)
+                    for arm in arms[shift:] + arms[:shift]:
+                        trial(
+                            arm, group, rate * factor / 100, f"t{factor}-{group}-{arm}"
+                        )
     control("cold", "end-cold")
     for rank in control("verify", "end-verify")["ranks"]:
         assert rank["verified_pages"] == rank["catalog"]["pages"]
@@ -275,17 +311,22 @@ def serial(engine, control, run, traffic, tok, question):
 
     bundle = load(traffic / "bundle.json")
     by_id = {q["id"]: q for q in bundle["requests"]}
-    target = by_id[question]
-    group = target["group"]
+    targets = [by_id[key] for key in question.split(",")]
+    group = targets[0]["group"]
     sequence = load(traffic / f"{group}-8.json")["requests"]
-    pair = [
-        by_id[q["id"]]
-        for q in sequence
-        if by_id[q["id"]]["document"] == target["document"]
-    ]
-    assert len(pair) == 2 and target in pair
+    docs = {q["document"] for q in targets}
+    pair = [by_id[q["id"]] for q in sequence if by_id[q["id"]]["document"] in docs]
+    if len(pair) != 2 * len(docs) or not all(q in pair for q in targets):
+        raise ValueError("serial diagnostics need frozen questions from one group")
     records = {}
-    for arm, rank, ratio in (("full", "history", 1.0), ("assoc25", "assoc", 0.25)):
+    from semantic_pressure import ARMS
+
+    diagnostic = bool(os.getenv("GKV_DEMAND_POLICY"))
+    names = (
+        ("full", "D2", os.environ["GKV_DYNAMIC"]) if diagnostic else ("full", "assoc25")
+    )
+    for arm in names:
+        rank, ratio = ARMS[arm]
         write(
             run / "trial.json",
             {
@@ -325,7 +366,8 @@ def serial(engine, control, run, traffic, tok, question):
                 and obs[0]["selection"] == obs[1]["selection"]
             )
             if arm != "full":
-                assert obs[0]["decisions"][rid] == obs[1]["decisions"][rid] == j
+                prior = sum(prev["document"] == q["document"] for prev in pair[:j])
+                assert obs[0]["decisions"][rid] == obs[1]["decisions"][rid] == prior
             assert len(reply["output_ids"]) == 32
             replies.append(
                 {
@@ -336,7 +378,17 @@ def serial(engine, control, run, traffic, tok, question):
             )
         records[arm] = replies
         write(run / "serial.json", records)
-    assert records["full"] == records["assoc25"], (
+    if diagnostic:
+        from semantic_demand_capture import verify
+        from semantic_demand_numeric import compare
+
+        write(run / "source-summary.json", verify(run, names, len(pair)))
+
+        differences = compare(run, names[1:], len(pair))
+        write(run / "numeric.json", differences)
+        if any(r["first_difference"] is not None for r in differences.values()):
+            raise ValueError("fixed-shape KV/logit divergence")
+    assert all(records["full"] == records[name] for name in names[1:]), (
         "fixed-shape selection or token divergence"
     )
     control("cold", "end-cold")
