@@ -15,6 +15,13 @@ SG = Path(__file__).resolve().parents[3]
 GKV = SG.parent / 'GranuleKV'
 DEPLOY = runpy.run_path(str(SG/'scripts/cache_deployment.py'))
 GPUS = DEPLOY["TP2_GPUS"]
+if os.environ.get("GKV_SEMANTIC_GPUS") == "0,1":
+    if (os.environ.get("GKV_SEMANTIC"), os.environ.get("GKV_LOOGLE_TASK")) != ("http", "serve"):
+        raise ValueError("alternative pair only available for semantic HTTP")
+    GPUS = (
+        "GPU-c71993c2-1a63-2462-2d0c-33c8bf79108c",
+        "GPU-cfa93a9f-ec9d-4e1d-7130-4733ac28a5c4",
+    )
 
 
 def child(rank, deployment):
@@ -100,7 +107,7 @@ def main():
     DEPLOY["check_checkout"]()
     users=subprocess.check_output(['nvidia-smi','--query-compute-apps=gpu_uuid,pid','--format=csv,noheader'],text=True)
     if any(line.split(',')[0].strip() in GPUS for line in users.splitlines()):
-        raise RuntimeError('GPU2/3 busy')
+        raise RuntimeError('selected GPU pair busy')
     args.run.mkdir(parents=True,exist_ok=False)
     control=Path(tempfile.mkdtemp(prefix='gkv-tp2-',dir='/dev/shm'))
     deployment=control/'deployment.json'
@@ -204,7 +211,7 @@ Path(os.environ['GRANULEKV_TP_GATE_RUN'],'preflight.json').write_text(json.dumps
              '--gpu-uuid',env['CUDA_VISIBLE_DEVICES']]
     users = subprocess.check_output(['nvidia-smi', '--query-compute-apps=gpu_uuid,pid', '--format=csv,noheader'], text=True)
     if any(line.split(',')[0].strip() in GPUS for line in users.splitlines()):
-        raise RuntimeError('GPU2/3 became busy during preflight')
+        raise RuntimeError('selected GPU pair became busy during preflight')
     subprocess.run(mps+['start']+options,env=env,check=True)
     with (args.run/'owner.log').open('x') as log:
         owner_entry = ([str(GKV/'tests/manual/io_curve_owner.py')] if curve else
@@ -234,7 +241,7 @@ Path(os.environ['GRANULEKV_TP_GATE_RUN'],'preflight.json').write_text(json.dumps
                     '--deployment',str(deployment)],env=env,stdout=childlog,stderr=subprocess.STDOUT))
         # The paired PRP matrix has its own per-request progress watchdog.
         # Keep the DMA owner supervised through all measured requests.
-        matrix = model_gate and os.environ.get('GRANULEKV_TP_PRP_MATRIX') == '1'
+        matrix = model_gate and (os.environ.get('GRANULEKV_TP_PRP_MATRIX') == '1' or os.environ.get('GKV_SEMANTIC') == 'pressure')
         codes=[proc.wait() if curve or matrix or loogle else proc.wait(timeout=1800 if model_gate else 180) for proc in children]
         # Keep the launcher alive through owner teardown even if an engine
         # child fails. Exiting the outer command can make its supervisor reap

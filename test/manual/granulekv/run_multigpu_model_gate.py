@@ -8,6 +8,7 @@ import time
 
 SG=Path(__file__).resolve().parents[3]
 
+SEMANTIC = os.environ.get("GKV_SEMANTIC") == "pressure"
 PERFORMANCE = os.environ.get('GRANULEKV_TP_PERFORMANCE') == '1'
 OVERLAP = os.environ.get('GRANULEKV_TP_GATE_OVERLAP') == '1'
 PRP_MATRIX = os.environ.get("GRANULEKV_TP_PRP_MATRIX") == "1"
@@ -47,9 +48,12 @@ if PERFORMANCE and os.environ.get('GRANULEKV_TP_GATE_DIAGNOSTICS') == '1':
 if PERFORMANCE and __name__ == '__mp_main__':
     from multigpu_performance import install
     install()
-    if PRP_MATRIX:
+    if PRP_MATRIX or SEMANTIC:
         import prp_performance
         prp_performance.install()
+    if SEMANTIC:
+        from semantic_online import install
+        install()
     if COLD_REPEATS:
         import cold_restore_gate
         cold_restore_gate.install()
@@ -139,6 +143,8 @@ def worker(run):
                     from prp_performance import run as benchmark
                 if COLD_REPEATS:
                     from cold_restore_gate import run as benchmark
+                if SEMANTIC:
+                    from semantic_pressure import benchmark
                 benchmark(engine,control,ids[:count],output,run,results,native)
                 continue
             cold=control('cold')

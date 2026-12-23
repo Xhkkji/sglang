@@ -225,7 +225,9 @@ def replay(url, run, tok, rows, rate, label, *, model=MODEL):
     )
 
 
-def measure(url, run, data, control, tok, group, n, rate, label, *, bank=None):
+def measure(
+    url, run, data, control, tok, group, n, rate, label, *, bank=None, partial=False
+):
     from sglang.benchmark.datasets.frozen_prefix import FrozenPrefixDataset
 
     path = data / f"{group}-{n}.json"
@@ -346,7 +348,14 @@ def measure(url, run, data, control, tok, group, n, rate, label, *, bank=None):
         item["read_amplification"] = (
             io["gpu_read_bytes"] + io["cpu_read_bytes"]
         ) / item["unique_bytes"]
-        ensure(item["read_amplification"] >= 1, "incomplete cold SSD population")
+        if partial:
+            total = io["gpu_read_bytes"] + io["cpu_read_bytes"]
+            ensure(
+                total == io["readv_segments"] * 16384 == io["readv_commands"] * 32768,
+                "inconsistent partial read accounting",
+            )
+        else:
+            ensure(item["read_amplification"] >= 1, "incomplete cold SSD population")
     summary = dict(
         label=label,
         group=group,

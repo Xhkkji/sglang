@@ -21,7 +21,12 @@ if __name__ == "__mp_main__" and os.environ.get("GKV_LOOGLE_TASK") == "serve":
     install()
     if os.getenv("GKV_SEMANTIC") == "trace":
         from semantic_trace import install as observe
+
         observe()
+    elif os.getenv("GKV_SEMANTIC") == "http":
+        from semantic_online import install as online
+
+        online()
     if os.environ.get("GKV_PIPELINE") in PIPELINES[1:]:
         import pipeline_observe
 
@@ -50,6 +55,8 @@ def worker(run, task, data):
     building = task == "build"
     if task == "serve":
         (run / "read-mode").write_text("32 time")
+        if os.getenv("GKV_SEMANTIC") == "http":
+            (run / "trial.json").write_text(json.dumps(dict(name="full", check=False)))
     result = dict(status="FAIL", task=task)
     start = time.perf_counter()
     engine = sgl.Engine(
@@ -136,7 +143,12 @@ def worker(run, task, data):
             control("corpus-export")
         elif os.getenv("GKV_SEMANTIC") == "trace":
             from semantic_trace import collect
+
             collect(engine, control, run, data)
+        elif os.getenv("GKV_SEMANTIC") == "http":
+            from semantic_http import serve
+
+            serve(engine, control, run, data)
         elif task == "serve":
             from loogle_http import serve
 
@@ -164,7 +176,14 @@ def main():
     p.add_argument("data", type=Path)
     p.add_argument("run", type=Path)
     p.add_argument("--pipeline", choices=PIPELINES)
-    p.add_argument("--semantic", choices=("trace",), default="")
+    p.add_argument("--semantic", choices=("trace", "http"), default="")
+    p.add_argument("--semantic-index", type=Path)
+    p.add_argument(
+        "--serial-check",
+        help="A frozen question id for a paired two-question diagnostic",
+    )
+    p.add_argument("--semantic-gpus", choices=("0,1", "2,3"))
+    p.add_argument("--history", choices=("history25", "history50"), default="history25")
     p.add_argument("--trace", action="store_true")
     p.add_argument("--cases", default="D0,D1,D2,D3,D4,D5,high-A")
     p.add_argument(
@@ -173,6 +192,12 @@ def main():
     args = p.parse_args()
     if args.semantic and (args.pipeline or args.task != "serve"):
         p.error("semantic experiments need standalone serve")
+    if args.serial_check and args.semantic != "http":
+        p.error("--serial-check requires semantic HTTP")
+    if args.semantic_gpus and args.semantic != "http":
+        p.error("--semantic-gpus requires semantic HTTP")
+    if bool(args.semantic_index) != (args.semantic == "http"):
+        p.error("--semantic-index is required only for semantic HTTP")
     if args.pipeline:
         from pipeline_cases import validate
 
@@ -183,6 +208,12 @@ def main():
     env = dict(
         os.environ,
         GKV_SEMANTIC=args.semantic,
+        GKV_SERIAL_CHECK=args.serial_check or "",
+        GKV_SEMANTIC_GPUS=args.semantic_gpus or "2,3",
+        GKV_SEMANTIC_INDEX=str(args.semantic_index.resolve())
+        if args.semantic_index
+        else "",
+        GKV_SEMANTIC_HISTORY=args.history,
         GKV_PIPELINE=args.pipeline or "",
         GKV_CASES=args.cases,
         GKV_OFFSET=str(args.offset or 0),

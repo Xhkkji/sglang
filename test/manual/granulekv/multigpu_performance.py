@@ -57,7 +57,7 @@ def delta(after, before):
     return {k: v - before.get(k, 0) for k, v in after.items()}
 
 
-def check_rank(before, after, batch, output, cache, geometry):
+def check_rank(before, after, batch, output, cache, geometry, *, ssd_only=False):
     layers, page, token_bytes = geometry
     stats = delta(after["stats"], before["stats"])
     io = delta(after["io"], before["io"])
@@ -74,7 +74,8 @@ def check_rank(before, after, batch, output, cache, geometry):
     if cache == "cold":
         assert before["host_free"] == before["host_size"]
         assert before["gpu_free"] == before["gpu_size"]
-        assert io["cpu_read_bytes"] > 0 and io["gpu_read_bytes"] > 0
+        assert io["gpu_read_bytes"] > 0
+        assert (io["cpu_read_bytes"] == 0 if ssd_only else io["cpu_read_bytes"] > 0)
     else:
         assert io["cpu_read_bytes"] == io["gpu_read_bytes"] == 0
         if cache == "hot":

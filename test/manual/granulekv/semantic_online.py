@@ -1,0 +1,171 @@
+"""TP2 experiment hooks. Install only inside the dedicated experiment subprocess."""
+
+import hashlib
+import json
+import os
+from collections import Counter
+from pathlib import Path
+from time import perf_counter_ns
+
+import numpy as np
+from sglang.srt.mem_cache.storage.granulekv.semantic_policy import PagePlan
+
+
+def install():
+    from sglang.srt.managers.scheduler import Scheduler
+    from sglang.srt.mem_cache.storage.granulekv.runtime import GranuleKVRuntime
+    from sglang.srt.mem_cache.storage.granulekv.sparse_mix_policy import VllmMixPrefetch
+    from sglang.srt.mem_cache.storage.granulekv.sparse_session import SparseSession
+
+    root = Path(os.environ["GRANULEKV_TP_GATE_RUN"])
+    index = Path(os.environ["GKV_SEMANTIC_INDEX"])
+    http = os.environ.get("GKV_SEMANTIC") == "http"
+    scope = None
+    cache = {}
+    state = {}
+    if http:
+        from semantic_http import Online
+
+        scope = Online(index, root)
+        from sglang.srt.mem_cache.storage.granulekv.multigpu.tp import TPCoordinator
+
+        release = TPCoordinator.release
+
+        def finish_request(self, req):
+            value = release(self, req)
+            scope.complete(req)
+            return value
+
+        TPCoordinator.release = finish_request
+    boundary = Scheduler.granulekv_experiment
+    restore = SparseSession.restore_prefix
+    prepare = SparseSession.prepare_layer
+    read = GranuleKVRuntime.read_sparse_async
+    before = VllmMixPrefetch.before_layer
+    arm = VllmMixPrefetch._arm
+    finish = VllmMixPrefetch.finish_step
+    stats = Counter()
+
+    def control(self, action, report_path=None):
+        sparse = self.tree_cache.granulekv_sparse
+        local = sparse.tp_context.in_control
+        result = boundary(self, action, report_path)
+        if local and (
+            action == "cold" or (http and action.startswith("corpus-group-"))
+        ):
+            trial = json.loads((root / "trial.json").read_text())
+            state.clear()
+            stats.clear()
+            state.update(trial, digests=[], selection=hashlib.sha256())
+            if scope is not None:
+                scope.reset(trial)
+            elif trial["name"] != "full":
+                name = trial["rank"]
+                if name not in cache:
+                    cache[name] = np.load(index / f"{name}.npy").astype(np.int32)
+                state["plan"] = PagePlan(trial["ratio"], cache[name])
+        if local and action == "status" and state:
+            Path(str(report_path) + ".metrics").write_text(
+                json.dumps(
+                    {
+                        "name": state["name"],
+                        "plans": state["digests"],
+                        "decisions": scope.decisions if http else {},
+                        "selection": state["selection"].hexdigest(),
+                        "stats": dict(stats),
+                    }
+                )
+            )
+        return result
+
+    def restored(self, record, history_tokens):
+        restore(self, record, history_tokens)
+        start = perf_counter_ns()
+        if scope is None:
+            plan = state.get("plan")
+        else:
+            plan = scope.shared(
+                self.resources.manager.tp_context,
+                self.resources.owner.request,
+                record,
+                history_tokens,
+            )
+        if plan is not None:
+            if plan.rankings.shape != (self.pool.layer_num, history_tokens // 16):
+                raise ValueError("plan length differs from history")
+            self.prefetch.partial = plan
+            state["digests"].append(hashlib.sha256(plan.rankings.tobytes()).hexdigest())
+        else:
+            state["digests"].append("full")
+        stats["policy_ns"] += perf_counter_ns() - start
+
+    def prepared(self, request, layer, selection, keys, *args, **kwargs):
+        # The mask is already materialized by SGLang. No extra CUDA sync.
+        if state.get("check"):
+            state["selection"].update(
+                np.asarray(selection.attention, dtype="<u4").tobytes()
+            )
+            state["selection"].update(b"\xff" * 4)
+        if scope is not None:
+            scope.observed(request, layer, selection)
+        state["phase"] = (
+            "discarded"
+            if request.step > state.get("n", 32)
+            else ("extend" if request.step == 1 else "decode")
+        )
+        result = prepare(self, request, layer, selection, keys, *args, **kwargs)
+        stats["layers"] += 1
+        stats["gpu_hits"] += result.gpu_hits
+        stats["cpu_hits"] += result.cpu_reads
+        stats["demand_layers"] += int(result.ssd_reads > 0)
+        return result
+
+    def observed_read(self, rid, reads, ready, *, speculative=False):
+        start = perf_counter_ns()
+        f = read(self, rid, reads, ready, speculative=speculative)
+        if speculative:
+            stats["prefetch_batches"] += 1
+            stats["prefetch_pages"] += len(reads)
+            return f
+        phase = state["phase"]
+        stats[phase + "_submit_ns"] += perf_counter_ns() - start
+        stats[phase + "_batches"] += 1
+        stats[phase + "_pages"] += len(reads)
+        result = f.result
+
+        def wait(*a, **kw):
+            start = perf_counter_ns()
+            try:
+                return result(*a, **kw)
+            finally:
+                duration = perf_counter_ns() - start
+                stats[phase + "_wait_ns"] += duration
+                if len(reads) <= 4:
+                    stats[phase + "_small_ns"] += duration
+
+        f.result = wait
+        return f
+
+    def schedule(self, start):
+        t = perf_counter_ns()
+        arm(self, start)
+        stats["arm_ns"] += perf_counter_ns() - t
+
+    def advance(self, layer, actual):
+        t = perf_counter_ns()
+        prior = stats["arm_ns"]
+        before(self, layer, actual)
+        stats["window_ready_ns"] += perf_counter_ns() - t - (stats["arm_ns"] - prior)
+
+    def drain(self):
+        t = perf_counter_ns()
+        finish(self)
+        stats["finish_ns"] += perf_counter_ns() - t
+
+    Scheduler.granulekv_experiment = control
+    SparseSession.restore_prefix = restored
+    SparseSession.prepare_layer = prepared
+    GranuleKVRuntime.read_sparse_async = observed_read
+    VllmMixPrefetch._arm = schedule
+    VllmMixPrefetch.before_layer = advance
+    VllmMixPrefetch.finish_step = drain
