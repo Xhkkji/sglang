@@ -66,7 +66,7 @@ class Ticket:
     epoch: int
     operation: Transfer | str
     gpu_slot: int | None
-    host_slot: int
+    host_slot: int | None
     ledger_identity: object
     valid_tokens: int | None = None
     # Scheduler-local identity of the owning speculative window, if any.
@@ -75,7 +75,7 @@ class Ticket:
 
 @dataclass
 class Page:
-    host_slot: int
+    host_slot: int | None
     epoch: int
     owners: set[Owner] = field(default_factory=set)
     gpu_slot: int | None = None
@@ -104,6 +104,7 @@ class LayerResidency:
             or page_size <= 0
         ):
             raise ValueError("expected unique reserved GPU pages and positive page size")
+        self.history = None
         self.page_size = page_size
         self.pages: dict[PageKey, Page] = {}
         # Reverse uniqueness index only; pages remains the ownership authority.
@@ -128,13 +129,16 @@ class LayerResidency:
         page.last_used = self.clock
 
     def acquire(
-        self, key: PageKey, owner: Owner, host_slot: int, *,
+        self, key: PageKey, owner: Owner, host_slot: int | None, *,
         host_ready=False, ssd_ready=False, valid_tokens=16
     ):
         self._check()
         if owner in self.retired or key.private_owner not in (None, owner):
             raise RuntimeError("stale owner or another request's private page")
-        if not 0 <= valid_tokens <= self.page_size or host_slot < 0:
+        if host_slot is None and (not self.history or host_ready or key.private_owner is not None
+                                  or not (ssd_ready or key in self.pages)):
+            raise ValueError("only SSD-backed history may lack a host slot")
+        if not 0 <= valid_tokens <= self.page_size or (host_slot is not None and host_slot < 0):
             raise ValueError("invalid host slot or page length")
         if key.private_owner is None and valid_tokens != self.page_size:
             raise ValueError("only complete immutable pages may be shared")
@@ -150,18 +154,22 @@ class LayerResidency:
                 ssd_ready=ssd_ready, valid_tokens=valid_tokens
             )
             self.pages[key] = page
-            self.host_slots[host_slot] = key
+            if host_slot is not None:
+                self.host_slots[host_slot] = key
         elif page.host_slot != host_slot or page.valid_tokens != valid_tokens:
             raise RuntimeError("shared page identity/host lease changed")
         # Re-acquisition cannot publish readiness while a transfer is pending.
         page.owners.add(owner)
-        self._touch(page)
+        if not self.history or page.gpu_slot is None:
+            self._touch(page)
 
     def _allocate_gpu(self, page, *, victims=None):
         if page.gpu_slot is not None:
             return
         victim = None
         if not self.free:
+            if victims is None and self.history:
+                victims=iter(self.history.gpu_victims((),1))
             if victims is None:
                 candidates = [
                     p for p in self.pages.values()
@@ -172,6 +180,9 @@ class LayerResidency:
                 victim = min(candidates, key=lambda p: p.last_used, default=None)
             else:
                 victim = next(victims, None)
+                if self.history and victim is not None:
+                    key, victim = victim
+                    self.history.gpu_evicted(key)
             if victim is None:
                 raise CapacityError("no GPU slot with completed consumption and backing")
             self.free.append(victim.gpu_slot)
@@ -200,23 +211,27 @@ class LayerResidency:
         # Keep tuple order for allocation and publication, use hashing only for
         # membership. A hit/free-slot reservation needs no global victim scan.
         if needed > len(self.free):
-            victims = [page for key, page in self.pages.items()
-                       if key not in key_set and page.gpu_slot is not None
-                       and not page.pending and not page.readers and not page.reservations
-                       and not page.dirty and (page.host_ready or page.ssd_ready)]
+            if self.history:
+                victims = self.history.gpu_victims(key_set, needed-len(self.free))
+            else:
+                victims = [page for key, page in self.pages.items()
+                           if key not in key_set and page.gpu_slot is not None
+                           and not page.pending and not page.readers and not page.reservations
+                           and not page.dirty and (page.host_ready or page.ssd_ready)]
             if needed > len(self.free) + len(victims):
                 raise CapacityError("actual working set exceeds safely available slots")
-            # Stable sorting preserves the old min() tie order. This local
-            # iterator is consumed only in this synchronous reservation; it is
-            # never retained across IO or another scheduler operation.
-            candidates = iter(sorted(victims, key=lambda p: p.last_used))
+            # This iterator is consumed only inside the synchronous reservation.
+            candidates = iter(victims if self.history else sorted(victims, key=lambda p: p.last_used))
         self.clock += 1
         reservation = self.clock
         for key in keys:
             self.pages[key].reservations.add(reservation)
         self.reservations[reservation] = keys
         for key in keys:
-            self._allocate_gpu(self.pages[key], victims=candidates)
+            page = self.pages[key]
+            self._allocate_gpu(page, victims=candidates)
+            if self.history and self.history.gpu_lru is not None:
+                self.history.gpu_lru.setdefault(key,page)
         return reservation
 
     def release_working_set(self, reservation: int):
@@ -230,6 +245,9 @@ class LayerResidency:
     def _ticket(self, key, operation, valid_tokens=None, *, dependency=None):
         page = self.pages[key]
         self._touch(page)
+        if self.history and self.history.gpu_lru is not None and page.gpu_slot is not None:
+            self.history.gpu_lru[key] = page
+            self.history.gpu_lru.move_to_end(key)
         ticket = Ticket(
             self.clock, key, page.epoch, operation, page.gpu_slot, page.host_slot,
             self.identity, valid_tokens, dependency,
@@ -256,6 +274,8 @@ class LayerResidency:
         self._check()
         operation = Transfer(operation)
         page = self.pages[key]
+        if operation != Transfer.SSD_GPU and page.host_slot is None:
+            raise RuntimeError("transfer needs a host lease")
         if read_only_backup and operation is not Transfer.D2H:
             raise ValueError('concurrent read-only backup requires D2H')
         if not page.owners or page.pending or (page.readers and not read_only_backup):
@@ -363,10 +383,15 @@ class LayerResidency:
         page = self.pages[key]
         if page.owners or page.pending or page.readers or page.dirty or page.reservations:
             raise RuntimeError("page still owned, dirty or in flight")
+        if self.history and key.private_owner is None:
+            raise RuntimeError("bounded history remains catalog-owned until reset")
         if page.gpu_slot is not None:
+            if self.history and self.history.gpu_lru is not None:
+                del self.history.gpu_lru[key]
             self.free.append(page.gpu_slot)
         del self.pages[key]
-        del self.host_slots[page.host_slot]
+        if page.host_slot is not None:
+            del self.host_slots[page.host_slot]
 
     def discard_cancelled_private(self, key: PageKey):
         """Discard a cancelled tail only after all compute/DMA tickets ended."""

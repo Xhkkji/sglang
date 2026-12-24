@@ -52,6 +52,8 @@ class SparseBackground:
                     or page.valid_tokens != ledger.page_size
                 ):
                     raise RuntimeError("missing immutable warmup source")
+                if ledger.history and not ledger.history.bind(key):
+                    continue
                 ticket = ledger.begin_transfer(key, Transfer.SSD_CPU, dependency=dep)
                 tickets.append((layer, ledger, ticket))
                 reads.append(
