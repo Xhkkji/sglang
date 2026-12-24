@@ -66,6 +66,53 @@ class Revisit:
         return max((self.scores[d] for d in docs), default=0) * (1 + min(uses, 3))
 
 
+class FastRevisit(Revisit):
+    """Reuse per-key document weights across layers, never reuse a stale lease."""
+
+    def visit(self, *args):
+        super().visit(*args)
+        self.weights = {}
+        self.hints = {}
+
+    def value(self, key, uses):
+        weight = self.weights.get(key)
+        if weight is None:
+            weight = super().value(key, 0)
+            self.weights[key] = weight
+        return weight * (1 + min(uses, 3))
+
+    def probe(self, history):
+        key = history.victim()
+        if key is not None:
+            ledger = history.ledger
+            page = ledger.pages[key]
+            self.hints[history] = (key, ledger.epoch, page.epoch, page.host_slot)
+        return key
+
+    def take(self, history):
+        from .bounded_cache import safe
+
+        hint = self.hints.pop(history, None)
+        if hint is None:
+            return None
+        key, epoch, generation, slot = hint
+        ledger = history.ledger
+        page = ledger.pages.get(key)
+        if (
+            page is not None
+            and ledger.epoch == epoch
+            and page.epoch == generation
+            and page.host_slot == slot
+            and ledger.host_slots.get(slot) == key
+            and key in history.lru
+            and page.host_ready
+            and safe(page)
+        ):
+            history.stats["reused_probes"] += 1
+            return key
+        return None
+
+
 def residual_order(groups, status, cost, quota, stats):
     """Return complete affordable sets; unknown completion is never treated as ready."""
     proposals = []
@@ -184,6 +231,15 @@ class ResidualWarmup(Warmup):
         limit = min(remaining, channel.limit)
         if self.admit and self.output - self.confirmed <= 1:
             return
+        advisor = getattr(getattr(producer.manager, "history", None), "revisit", None)
+        fast = advisor if isinstance(advisor, FastRevisit) else None
+        try:
+            self._submit(producer, channel, limit, fast)
+        finally:
+            if fast is not None:
+                fast.hints.clear()
+
+    def _submit(self, producer, channel, limit, fast):
         pairs = []
         for _ in range(min(8, self.layers)):
             layer = self.queue[self.turn % self.layers]
@@ -208,7 +264,7 @@ class ResidualWarmup(Warmup):
             pressure = len(history.lru) >= history.pool.limit * 0.9
             expensive = False
             if self.admit and len(history.lru) >= history.pool.limit:
-                victim = history.victim()
+                victim = fast.probe(history) if fast else history.victim()
                 if victim is None:
                     continue
                 expensive = (

@@ -1,5 +1,6 @@
 """Continuous multi-document trajectories. Only completed history enters the predictor."""
 
+from equal_routes import RESIDUAL
 import json
 import os
 from pathlib import Path
@@ -19,12 +20,19 @@ def trace(rows, kind):
         seq = [d[i] for i in range(2) for d in by_doc]
     elif kind == "mixed":
         seq = [x for d in by_doc for x in d[:2]]
+    elif kind in ("short8", "wide16"):
+        from loogle_data import documents
+
+        lengths = documents()
+        ordered = sorted(by_doc, key=lambda d: -lengths[d[0]["document"]])
+        unique = ordered[:4] if kind == "short8" else ordered
+        seq = [d[0] for d in unique] + [d[1] for d in ordered[:4]]
     elif kind == "all":
         seq = rows
     else:
         raise ValueError(kind)
     result = make_trace(seq, 42, 1.0)
-    if kind == "return":
+    if kind in ("return", "short8", "wide16"):
         for row, prompt in zip(result["requests"], seq, strict=True):
             row["id"] = prompt["id"]
     return result, len({x["doc"] for x in seq})
@@ -90,7 +98,7 @@ def fixed(engine, control, run, traffic, tok):
         reference = None
         for route in dict.fromkeys(["ssd", *row["routes"]]):
             arm = os.environ["GKV_LIMIT_DYNAMIC"] if route in ("J", "R") else route
-            if route in ("E1", "E2", "E3"):
+            if route in RESIDUAL:
                 arm = "D4"
             if arm not in ("ssd", "LRU", "D1", "D2", "D3", "D4"):
                 raise ValueError("invalid fixed route")

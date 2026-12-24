@@ -1,5 +1,6 @@
 """Dedicated paired 128K TP2 experimental matrix, one immutable scratch prefix."""
 
+from equal_routes import RESIDUAL
 import argparse
 import hashlib
 import os
@@ -86,7 +87,7 @@ def benchmark(engine, control, ids, output, run, results, native):
         out = root / (label + ".json")
         from bounded_trial import enabled,budgets,check_metrics
         arm=os.getenv("GKV_LIMIT_DYNAMIC","D4") if name in ("J","R") else name
-        if name in ("E1", "E2", "E3"):
+        if name in RESIDUAL:
             arm = "D4"
         rank, ratio = ARMS[arm]
         write(
@@ -167,7 +168,7 @@ def benchmark(engine, control, ids, output, run, results, native):
             )
             initial = int(8155 * ratio) * 48
             bg = m["stats"].get("background_pages", 0)
-            if name.startswith(("D", "E")):
+            if name.startswith(("D", "E", "F")):
                 from sglang.srt.mem_cache.storage.granulekv.semantic_warmup import (
                     ROUTES,
                 )

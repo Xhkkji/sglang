@@ -7,7 +7,18 @@ from .semantic_demand import choose, representatives
 from .semantic_policy import graph, order, percentile, propagate
 
 
-def placement(history, seed, states, ratio, policy, cost, limit=32, *, residual=False):
+def placement(
+    history,
+    seed,
+    states,
+    ratio,
+    policy,
+    cost,
+    limit=32,
+    *,
+    residual=False,
+    common_seed=False,
+):
     if policy not in range(7) or history.shape != seed.shape:
         raise ValueError("unknown placement policy or geometry")
     layers, n = history.shape
@@ -36,7 +47,9 @@ def placement(history, seed, states, ratio, policy, cost, limit=32, *, residual=
         [len(idx)] * layers, weights if policy == 6 else np.ones(layers), ratio
     )
     rank = order(score)
-    if policy >= 4 and states:
+    if common_seed and not residual:
+        raise ValueError("common seed requires residual groups")
+    if policy >= 4 and states and not common_seed:
         for l, obs in enumerate(groups):
             picked = choose(
                 obs, score[l, idx], quotas[l], cost if policy >= 5 else None

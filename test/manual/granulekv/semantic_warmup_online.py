@@ -1,5 +1,6 @@
 """Only installed by the standalone TP experiment. No daemon or model changes."""
 
+from equal_routes import RESIDUAL, EQUAL
 import json
 import os
 from pathlib import Path
@@ -31,7 +32,7 @@ def config():
     }
 
 
-def proxy_plan(index, ratio, settings, *, residual=False):
+def proxy_plan(index, ratio, settings, *, residual=False, common_seed=False):
     order = np.load(index / "history.npy")
     seed = np.load(index / "semantic.npy")
     _layers, n = order.shape
@@ -53,6 +54,7 @@ def proxy_plan(index, ratio, settings, *, residual=False):
         settings["policy"],
         settings["cost"],
         residual=residual,
+        common_seed=common_seed,
     )
 
 
@@ -74,6 +76,9 @@ class Experiment:
         self.serial += 1
         if not retained:
             self.budgets.clear()
+        self.records = {}
+        self.live = {}
+        self.owners = {}
         self.revisit = None
         self.events.clear()
         self.active.clear()
@@ -82,7 +87,14 @@ class Experiment:
         self.rank = rank
         self.mode = state.get("mode", "32")
 
-    def attach(self, prefetch, plan, lease):
+    def retire(self, rid):
+        if rid in self.live:
+            budget = self.live.pop(rid)
+            self.records[rid]["end"] = (
+                budget.target - len(budget.reserved) - budget.submitted
+            )
+
+    def attach(self, prefetch, plan, lease, prior=0):
         name = self.state["name"]
         if name not in ("D3", "D4", "D5"):
             prefetch.partial = plan
@@ -100,7 +112,7 @@ class Experiment:
         pool = getattr(prefetch.manager, "history", None)
         if pool is not None:
             pool.revisit = None
-        if route in ("E1", "E2", "E3"):
+        if route in RESIDUAL:
             from sglang.srt.mem_cache.storage.granulekv.semantic_residual import (
                 ResidualWarmup,
                 Revisit,
@@ -108,9 +120,42 @@ class Experiment:
 
             if name != "D4" or pool is None:
                 raise ValueError("residual placement needs bounded D4")
-            if route == "E3":
+            if hasattr(prefetch, "request"):
+                rid = prefetch.request.owner.request
+                self.live[rid] = budget
+                self.owners[prefetch.rid] = rid
+                self.records[rid] = dict(
+                    prior=prior,
+                    initial=budget.initial,
+                    target=budget.target,
+                    start=budget.target - len(budget.reserved) - budget.submitted,
+                    cpu_batches=[],
+                    periods=[],
+                )
+            if route in EQUAL:
+                from sglang.srt.mem_cache.storage.granulekv.semantic_equal import (
+                    EqualWarmup,
+                )
+
+                prefetch.partial = EqualWarmup(
+                    plan,
+                    budget,
+                    self.settings["period"],
+                    self.settings["cost"],
+                    route=route,
+                    prior=prior,
+                    stats=self.stats,
+                    output=self.state.get("n", 32),
+                    record=self.records[rid],
+                )
+                return
+            if route in ("E3", "E3fast"):
                 if self.revisit is None:
-                    self.revisit = Revisit()
+                    from sglang.srt.mem_cache.storage.granulekv.semantic_residual import (
+                        FastRevisit,
+                    )
+
+                    self.revisit = FastRevisit() if route == "E3fast" else Revisit()
                 self.revisit.visit(lease, prefetch.keys, n, pool.limit)
                 pool.revisit = self.revisit
             prefetch.partial = ResidualWarmup(
@@ -118,10 +163,12 @@ class Experiment:
                 budget,
                 self.settings["period"],
                 self.settings["cost"],
-                admit=route != "E1",
+                admit=route not in ("E1", "E0"),
                 stats=self.stats,
                 output=self.state.get("n", 32),
             )
+            if route == "E0":
+                prefetch.partial.groups = [()] * layers
         else:
             prefetch.partial = Warmup(plan, name, budget, self.settings["period"])
 
@@ -144,6 +191,8 @@ class Experiment:
         return entry
 
     def status(self):
+        for rid in list(self.live):
+            self.retire(rid)
         if self.channel.current is not None or self.channel.failed:
             raise RuntimeError("unresolved speculation at idle")
         for k, v in self.channel.stats.items():
@@ -153,6 +202,8 @@ class Experiment:
             path.write_text("".join(json.dumps(r) + "\n" for r in self.events))
 
     def install(self):
+        if os.getenv("GKV_LIMIT_PROFILE"):
+            profile_cache(self)
         from sglang.srt.mem_cache.storage.granulekv.multigpu.tp import TPCoordinator
         from sglang.srt.mem_cache.storage.granulekv.sparse_mix_policy import (
             VllmMixPrefetch,
@@ -174,7 +225,22 @@ class Experiment:
                     continue
                 t = perf_counter_ns()
                 # Under overlap the host output list can lag forward by a step.
-                session.prefetch.partial.confirm(len(req.output_ids))
+                plan = session.prefetch.partial
+                previous = plan.due
+                plan.confirm(len(req.output_ids))
+                if (
+                    req.rid in experiment.records
+                    and previous != plan.due
+                    and not hasattr(plan, "trace")
+                ):
+                    b = plan.budget
+                    experiment.records[req.rid]["periods"].append(
+                        dict(
+                            step=plan.confirmed,
+                            before=b.target - len(b.reserved) - b.submitted,
+                            submitted=b.submitted,
+                        )
+                    )
                 if session.state.step <= experiment.state.get("n", 32):
                     session.prefetch.partial.pump(session.prefetch, experiment.channel)
                 experiment.stats["feedback_ns"] += perf_counter_ns() - t
@@ -196,3 +262,32 @@ class Experiment:
 
         TPCoordinator.prepare_decode = decode
         VllmMixPrefetch.observe = feedback
+
+
+def profile_cache(experiment):
+    """Diagnostic subprocess only. Inclusive CPU timers may overlap."""
+    from sglang.srt.mem_cache.storage.granulekv.bounded_cache import LayerHistory
+    from sglang.srt.mem_cache.storage.granulekv.semantic_equal import EqualWarmup
+    from sglang.srt.mem_cache.storage.granulekv.semantic_residual import ResidualWarmup
+
+    def instrument(cls, name):
+        original = getattr(cls, name)
+
+        def measured(self, *args, **kwargs):
+            start = perf_counter_ns()
+            try:
+                return original(self, *args, **kwargs)
+            finally:
+                experiment.stats["profile_" + name + "_ns"] += perf_counter_ns() - start
+                experiment.stats["profile_" + name + "_calls"] += 1
+
+        setattr(cls, name, measured)
+
+    for cls, methods in (
+        (LayerHistory, ("bind", "victim", "demand")),
+        (SparseBackground, ("submit", "progress")),
+        (ResidualWarmup, ("propose",)),
+        (EqualWarmup, ("candidates_for",)),
+    ):
+        for method in methods:
+            instrument(cls, method)

@@ -1,5 +1,6 @@
 """Experiment-only wiring for physical KV pools. Native model configuration stays intact."""
 
+from equal_routes import RESIDUAL
 import json
 import os
 from pathlib import Path
@@ -32,7 +33,7 @@ def schedule(sample, results):
     rows = json.loads(os.environ["GKV_LIMIT_SAMPLES"])
     for name, batch, n, mode in rows:
         if (
-            name not in ("full", "ssd", "D1", "D2", "D3", "D4", "E1", "E2", "E3", "J", "R", "LRU")
+            name not in ("full", "ssd", "D1", "D2", "D3", "D4", *RESIDUAL, "J", "R", "LRU")
             or batch not in (1, 2)
             or n not in (4, 16, 32, 64, 256, 512)
             or mode not in ("32", "auto")

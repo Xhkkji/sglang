@@ -1,5 +1,6 @@
 """Explicit experimental gates only. Launch one reviewed owner at a time."""
 
+from equal_routes import RESIDUAL
 import argparse
 import json
 import os
@@ -9,7 +10,18 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PAIRS = ("6/16", "6/8", "6/4", "4/4", "4/2")
-ROUTES = ("full", "ssd", "LRU", "D1", "D2", "D3", "D4", "E1", "E2", "E3", "J", "R")
+ROUTES = (
+    "full",
+    "ssd",
+    "LRU",
+    "D1",
+    "D2",
+    "D3",
+    "D4",
+    *RESIDUAL,
+    "J",
+    "R",
+)
 
 
 def launch():
@@ -22,6 +34,9 @@ def launch():
     )
     p.add_argument("--pair", choices=("0,1", "2,3"), default="0,1")
     p.add_argument("--budget", choices=PAIRS, default="6/4")
+    p.add_argument(
+        "--profile-cache", action="store_true", help="diagnostics only, exclude timing"
+    )
     p.add_argument("--snapshot", type=Path)
     p.add_argument(
         "--routes",
@@ -40,7 +55,7 @@ def launch():
     p.add_argument(
         "--traces",
         nargs="+",
-        choices=("mixed", "hot", "return", "all"),
+        choices=("mixed", "hot", "return", "all", "short8", "wide16"),
         default=["mixed"],
     )
     p.add_argument("--rate", type=float, choices=(0.025, 0.08042), default=0.08042)
@@ -63,6 +78,8 @@ def launch():
         p.error("new output directory and active Python assertions required")
     if len(a.routes) != len(set(a.routes)) or len(a.traces) != len(set(a.traces)):
         p.error("duplicate case labels")
+    if a.profile_cache:
+        env["GKV_LIMIT_PROFILE"] = "1"
     if a.match_batches:
         if not a.diagnose:
             p.error("matching requires diagnostics")
@@ -71,8 +88,15 @@ def launch():
         if a.task != "http" or a.fixed:
             p.error("rate/diagnostics require HTTP replay")
         if a.diagnose:
-            if len(a.traces) != 1 or (a.traces != ["all"] and a.diagnose != 24):
-                p.error("use one full 24-question trace or a prefix of all")
+            if (
+                len(a.traces) != 1
+                or (
+                    a.traces != ["all"]
+                    and a.diagnose != {"short8": 8}.get(a.traces[0], 24)
+                )
+                or a.traces == ["wide16"]
+            ):
+                p.error("use short8, a 24-question trace or a prefix of all")
             env["GKV_LIMIT_DIAG"] = str(a.diagnose)
         env["GKV_LIMIT_RATE"] = str(a.rate)
     if a.fixed and a.task != "http":

@@ -1,5 +1,6 @@
 """TP2 experiment hooks. Install only inside the dedicated experiment subprocess."""
 
+from equal_routes import RESIDUAL, EQUAL
 import hashlib
 import json
 import os
@@ -34,6 +35,8 @@ def install():
         def finish_request(self, req):
             value = release(self, req)
             scope.complete(req)
+            if experiment:
+                experiment.retire(req.rid)
             return value
 
         TPCoordinator.release = finish_request
@@ -95,11 +98,12 @@ def install():
             elif trial["name"] != "full":
                 name = trial["rank"]
                 if name == "demand":
-                    residual = trial.get("route") in ("E1", "E2", "E3")
-                    key = (name, trial["ratio"], residual)
+                    residual = trial.get("route") in RESIDUAL
+                    common = trial.get("route") in EQUAL
+                    key = (name, trial["ratio"], residual, common)
                     if key not in cache:
                         cache[key] = proxy_plan(
-                            index, trial["ratio"], experiment.settings, residual=residual
+                            index, trial["ratio"], experiment.settings, residual=residual, common_seed=common
                         )
                     state["plan"] = cache[key]
                     return result
@@ -118,6 +122,8 @@ def install():
                         "decisions": scope.decisions if http else {},
                         "selection": state["selection"].hexdigest(),
                         "stats": dict(stats),
+                        "periods": experiment.records if experiment else {},
+                        "profile_cache": bool(os.getenv("GKV_LIMIT_PROFILE")),
                         "demand_map": {
                             request: np.packbits(np.frombuffer(flags, dtype=np.uint8)).tobytes().hex()
                             for request, flags in state.get("demand_map", {}).values()
@@ -164,7 +170,8 @@ def install():
                 from bounded_trial import policy
                 bounded.configure(policy(state.get("route",state["name"])),state.get("max_reads"))
             if experiment:
-                experiment.attach(self.prefetch, plan, record.lease)
+                experiment.attach(self.prefetch, plan, record.lease,
+                                  prior=scope.decisions[self.resources.owner.request] if scope else 0)
                 signature.update(str(getattr(plan, "quotas", ())).encode())
             else:
                 self.prefetch.partial = plan
@@ -187,6 +194,8 @@ def install():
             if request.step > state.get("n", 32)
             else ("extend" if request.step == 1 else "decode")
         )
+        if state.get("route") in EQUAL and state["phase"] != "discarded":
+            self.prefetch.partial.before_demand(self.prefetch, layer, selection.history)
         result = prepare(self, request, layer, selection, keys, *args, **kwargs)
         stats["layers"] += 1
         stats["gpu_hits"] += result.gpu_hits
@@ -205,7 +214,10 @@ def install():
             if experiment:
                 experiment.active[:] = [v for v in experiment.active if not v.done()]
                 experiment.active.append(f)
-                stats["spec_host_pages"] += sum(r.host_page is not None for r in reads)
+                cpu_pages = sum(r.host_page is not None for r in reads)
+                stats["spec_host_pages"] += cpu_pages
+                if cpu_pages and rid in experiment.owners:
+                    experiment.records[experiment.owners[rid]]["cpu_batches"].append(cpu_pages)
             stats["prefetch_batches"] += 1
             stats["prefetch_pages"] += len(reads)
             return f

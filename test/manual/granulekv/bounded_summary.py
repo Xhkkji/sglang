@@ -40,6 +40,8 @@ def summarize(runs):
             row = load(path)
             ranks = row["ranks" if http else "rank_deltas"]
             obs = row["observations"]
+            if any(r.get("profile_cache") for r in obs):
+                raise ValueError("profiling run cannot enter performance comparison")
             if len(ranks) != 2 or len(obs) != 2 or obs[0]["plans"] != obs[1]["plans"]:
                 raise ValueError("TP2 plan disagreement")
             report = {"ranks": []}

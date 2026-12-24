@@ -249,7 +249,11 @@ class LayerHistory:
             self.stats["traffic_skips"] += 1
             return False
         if not self.free and not self.pool.grow():
-            old = self.victim()
+            # A probe is valid only inside this synchronous scheduler submission.
+            take = getattr(self.pool.revisit, "take", None)
+            old = take(self) if take else None
+            if old is None:
+                old = self.victim()
             if old is None:
                 self.stats["no_victim"] += 1
                 return False

@@ -1,5 +1,6 @@
 """Closed-loop history, open-loop arrivals. No trace labels are loaded by the server."""
 
+from equal_routes import RESIDUAL, EQUAL
 import os
 from collections import defaultdict
 from pathlib import Path
@@ -159,7 +160,8 @@ class Online:
                 t["ratio"],
                 self.settings["policy"],
                 self.settings["cost"],
-                residual=t.get("route") in ("E1", "E2", "E3"),
+                common_seed=t.get("route") in EQUAL,
+                residual=t.get("route") in RESIDUAL,
             )
         return prior_plan(h, s, query, states, t["ratio"], t["rank"])
 
@@ -243,7 +245,7 @@ def serve(engine, control, run, data):
         arm, group, rate, label, *, n=8, training=False, retain=False, cached=False, trajectory=None
     ):
         route=arm
-        if arm in ("E1", "E2", "E3"):
+        if arm in RESIDUAL:
             arm = "D4"
         if arm in ("J","R"):
             arm=os.environ["GKV_LIMIT_DYNAMIC"]
