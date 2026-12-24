@@ -67,3 +67,37 @@ HTTP 可选 `--rate 0.025`。服务延迟用每问端到端减该问排队时间
 对 HTTP 指定 `--traces all --diagnose 12 --routes ssd D4`，可将 12 改为 8、24、96。先采集原始到达时间下的批次和输出。下一轮另建结果目录，在相同诊断命令中加 `--match-batches "$F/diag/numeric-all-ssd-0.jsonl"`。请求提前入队，按参考首次参与的 Forward 序号交给原生准入。调度器仍掌握真实容量和所有权。必须用 `residual_numeric.py 参考文件 本轮文件` 在每个 rank 检查实际批次是否相同，再比较逐层选页、0/24/47 层逻辑 KV 和 Attention 摘要、Top-5。两次 SSD 对照用于检查同策略波动。记录开销和到达方式都会影响时延，诊断结果不能进入性能表。旧记录只能用 `residual_history.py` 复查两张卡输出、请求重叠和回访距离，无法恢复未记录的逐步批次。
 
 也可直接使用 `--traces mixed --diagnose 24` 对同一混合轨迹复查，hot、return 同样支持。参考文件名中的 all 相应换成轨迹名。诊断回放如遇请求晚到或调度不同，实际批次仍可能偏离参考。比较器会按问题列出首个批次、选页、抽样 KV 或 Attention、Top-5 与 Top-1 的差异位置。只有 matched_batches 为真才能将整组视为同批次对照。重复性能样本必须使用不同的结果目录；逐对输出差异和各自与 SSD 的差异分开检查。
+
+## 第五轮等量实验
+
+以下入口只用于 TP2 受限实验。使用现有 O、N、T、P 路径和新的独立结果目录 V。先在主机完成规定的硬件检查，确保没有其他门禁或外部任务占用卡对。固定 32 KiB、6/4 GiB、原生 overlap、每四个确认步调额、每批最多 128 页。未显式指定路线时保留原默认值。
+
+- E0 沿用 E1 初始 P4 排名和提交节奏，仅关闭后台整组选择。E3fast 缓存同一文档访问代次内的逐出权重，最多复用当前同步提交内试选过的一次合法候选，不改变 E3 的窗口与打分。--profile-cache 仅作诊断，计时包含嵌套项，禁止进入性能比较。
+- F0、F1、F2 共用首轮单页语义与历史频率排名、10% 初始额度、文档共享上限、每层 16 页及每批 8 层的轮转逻辑。首问从 10% 分期增加到 25%。同一文档已有正常结束的问题时才允许继续至 50%。已绑定但跳过读取的首轮额度不会再次分配。F0 后台只按单页排名，F1 以历史整组大小评分，F2 以本地实际剩余缺页数评分。两者均按支持度和标定等待收益取舍，当期无法完整提交的候选在后续周期重新评估。初始预测和前台实际选页不变。
+- short8 取最长四篇的第 1 问，再按相同顺序发第 2 问。wide16 先取按长度降序的十二篇各第 1 问，再发最长四篇第 2 问。两者都保留种子 42 对应的指数间隔和每问 32 token。正式入口不带 --diagnose，逐步数值检查可用 --traces short8 --diagnose 8。
+- 预留额度、提案和就绪页分别记账。timely_groups 表示在下一次该请求同层检查前，整组已经有就绪副本。timely_used_groups 还要求该次实际需求包含至少一个本次补齐页。两者均不代表已经消除一次真实 SSD 补读。按请求、层和步核对非空补读位图，物理字节另用独立工具检查。
+
+### 离线与计时
+
+```bash
+python "$T/equal_replay.py" "$O/trace1" "$O/index" "$N" "$P" "$V/replay.json"
+python "$T/equal_eager.py" "$O/trace1" "$O/index" "$N" "$V/eager.json"
+python "$T/cpu_revisit.py"
+python "$T/bounded_run.py" http "$O/index" "$V/screen" "$N" --data "$P" --pair 0,1 --routes ssd D4 E1 F0 F1 F2 --traces short8
+python "$T/equal_audit.py" "$V/screen"
+python "$T/residual_pairs.py" "$V/screen"
+python ../GranuleKV/tests/manual/bounded_io.py "$V/screen"
+```
+
+equal_replay 的 25% 和 50% 使用相同逐问逐层可实现的额度，已命中页面不重复填充。shared 部分按文档轮询，模拟有限容量和 LRU。eager 为首次反馈直接释放上限的单页对照。equal_eager 单独对比原 E1 和 E0 的初始 P4，使用同步完成与固定逻辑提交机会。两种离线回放都不提供硬件时间。CPU 微测仅检查同一序列的逐出选择成本，不包含推理或传输。
+
+equal_audit 对两卡分别核对每问 CPU 读量、批次数、反馈周期、策略摘要及真实补读位图。exact_schedule 为假时，即使总字节相同也不能宣称等量等节奏收益。还需独立检查两卡输出和设备竞争。完成 8 问筛选后再在空闲卡对上进行长上下文简测。示例使用 F2，其他候选只替换路线名。
+
+```bash
+python "$T/bounded_run.py" build "$O/index128" "$V/build" "$N" --pair 0,1
+python "$T/bounded_run.py" restore "$O/index128" "$V/long" "$N" --snapshot "$V/build" --pair 0,1 --batch 2 --outputs 4 64 --routes ssd D4 F2
+python "$T/bounded_summary.py" "$V/long"
+python ../GranuleKV/tests/manual/bounded_io.py "$V/long"
+```
+
+128K 同前缀 B2 使用建池代理先验，两个并发请求共享首次预算，不能解锁依赖已完成问题的回访额度。单独报告这组结果。可选 wide16 仅在剩余实盘时间足够时运行。它会使用临时写区，执行后不得假定上一次 128K 快照依然有效。

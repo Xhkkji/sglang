@@ -150,3 +150,39 @@ def test_scoring_and_stale_probe():
     assert pool.stats["reused_probes"] == 0
     read(layer, k[2], Transfer.SSD_CPU)
     assert pool.stats["reused_probes"] == 1 and layer.pages[key].host_slot is None
+
+
+def test_read_ledger():
+    from equal_audit import ledger
+
+    record = dict(
+        prior=1,
+        start=100,
+        end=68,
+        target=100,
+        counts={},
+        cpu_batches=[32],
+        periods=[dict(step=1, ceiling=32, batches=[32])],
+    )
+    obs = dict(
+        periods={"short8-F0-r": record},
+        stats=dict(background_pages=32, background_batches=1),
+        demand_map={"r": "00"},
+    )
+    schedule, _ = ledger(obs, dict(cpu_read_bytes=32 * 32768))
+    assert schedule["r"][2] == [(1, 32, [32])]
+    with pytest.raises(ValueError):
+        ledger(obs, dict(cpu_read_bytes=31 * 32768))
+    record["counts"]["timely_groups"] = 1
+    with pytest.raises(ValueError):
+        ledger(obs, dict(cpu_read_bytes=32 * 32768))
+
+
+def test_eager_counterfactual_is_causal():
+    from equal_eager import compare
+
+    plan = make_plan()
+    steps = np.zeros((32, 1, 76), bool)
+    steps[1, 0, 42] = True
+    result = compare(plan, steps, COST)
+    assert result["E0"]["issued"] == result["E1"]["issued"] == 20
