@@ -214,3 +214,19 @@ def test_changed_submissions():
         transitions({"a": "03"}, {"b": "03"})
     with pytest.raises(ValueError):
         transitions({"a": "03"}, {"a": "0003"})
+
+
+def test_pair_checks_actual_reference():
+    from residual_pairs import pair
+
+    rank = dict(
+        demand={
+            phase: dict(batches=1, wait_ns=2, pages=3, small_ns=1)
+            for phase in ("extend", "decode")
+        }
+    )
+    d = dict(
+        ranks=[rank, rank], maps=[None, None], service={"p50": 5}, outputs={"x": [1]}
+    )
+    assert pair(d, d, True)["differing_outputs"] == 0
+    assert not pair(d, dict(d, outputs={"x": [2]}), True)["eligible"]

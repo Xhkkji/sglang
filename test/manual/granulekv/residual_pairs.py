@@ -6,6 +6,7 @@ from pathlib import Path
 from statistics import median
 from bounded_summary import summarize
 from semantic_index import load
+from residual_numeric import question, records
 
 
 def phase_totals(row, rank):
@@ -46,7 +47,9 @@ def pair(base, trial, http):
         delta.append(change)
     if http:
         t0, t1 = base["service"]["p50"], trial["service"]["p50"]
-        ids = len(trial["differences"])
+        if base["outputs"].keys() != trial["outputs"].keys():
+            raise ValueError("unpaired output ids")
+        ids = sum(v != trial["outputs"][k] for k, v in base["outputs"].items())
     else:
         t0, t1 = base["service"], trial["service"]
         ids = 0
@@ -59,6 +62,8 @@ def pair(base, trial, http):
 
 
 def paired(roots):
+    if len({path.resolve() for path in roots}) != len(roots):
+        raise ValueError("duplicate repetition")
     results = {}
     signatures = {}
     for root in roots:
@@ -66,6 +71,10 @@ def paired(roots):
             raise ValueError("diagnostic runs cannot enter timing results")
         reports = summarize([root])
         groups = {}
+        events = root / "events-0.jsonl"
+        tokens = (
+            {r["rid"]: r["ids"] for r in records(events)} if events.exists() else {}
+        )
         for path, report in reports.items():
             sample = load(Path(path))
             report["maps"] = [obs.get("demand_map") for obs in sample["observations"]]
@@ -75,8 +84,16 @@ def paired(roots):
                 if http
                 else f"b{sample['batch']}/n{sample['n']}/{sample['mode']}"
             )
+            geometry = sample["observations"][0]["cache"]
+            preflight = load(root / "preflight.json")[0]
+            gpu = preflight.get("restore_gpu_tokens", 65536)
+            key += f"/host{geometry['historical_limit']}/gpu{gpu}"
             arm = sample["arm" if http else "name"]
             if http:
+                report["outputs"] = {
+                    question(r["rid"]): tokens[r["rid"]]
+                    for r in sample["requests_detail"]
+                }
                 signature = [
                     (r["rid"].split("-", 2)[-1], r["planned_s"])
                     for r in sample["requests_detail"]
@@ -94,15 +111,23 @@ def paired(roots):
                     continue
                 for baseline in ("ssd", "D4"):
                     delta = pair(rows[baseline], row, http)
-                    if http and rows[baseline]["differences"]:
-                        delta["eligible"] = False
+                    if http:
+                        delta["aligned_with_ssd"] = not (
+                            rows[baseline]["differences"] or row["differences"]
+                        )
+                        delta["eligible"] &= delta["aligned_with_ssd"]
                     label = f"{key}/{arm}-vs-{baseline}"
                     results.setdefault(label, []).append(dict(run=root.name, **delta))
     return {
         k: dict(
             pairs=v,
             eligible_pairs=sum(p["eligible"] for p in v),
-            service_change_median=median(p["service_change"] for p in v),
+            observed_change_median=median(p["service_change"] for p in v),
+            verified_change_median=(
+                median(p["service_change"] for p in v)
+                if len(v) >= 3 and all(p["eligible"] for p in v)
+                else None
+            ),
         )
         for k, v in results.items()
     }
