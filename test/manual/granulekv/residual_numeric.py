@@ -4,6 +4,7 @@ import argparse
 from collections import Counter
 import json
 import os
+from time import monotonic
 from pathlib import Path
 
 
@@ -60,10 +61,14 @@ def match_admissions(experiment):
                 batches[first[question(r.rid)]].index(question(r.rid)),
             )
         )
-        # If a referenced request arrived late, resume normal execution. The
-        # comparator rejects a divergent batch history for matched attribution.
         if not allowed and not running_batch.reqs and not self.sessions:
-            allowed = list(queue)
+            # Simultaneous HTTP clients may be delivered in a different order.
+            # With no running batch, yield until the next due prompt arrives.
+            # A genuinely incompatible schedule must not block release forever.
+            if monotonic() - state.setdefault("idle_since", monotonic()) > 15:
+                allowed = list(queue)
+        else:
+            state.pop("idle_since", None)
         visible = {r.rid for r in allowed}
         scheduler.waiting_queue = allowed
         try:
@@ -128,6 +133,39 @@ def compare(a, b):
             if (v != y[j][k] if col is None else v[col] != y[j][k][col])
         ]
         result[kind] = dict(count=len(diff), first=diff[:1])
+    per_request = {}
+    for rid in sorted({k[0] for k in x[1]}):
+        batches = [[b for b in z[0] if rid in b] for z in (x, y)]
+        changed = next((i for i, (a, b) in enumerate(zip(*batches), 1) if a != b), None)
+        if changed is None and len(batches[0]) != len(batches[1]):
+            changed = min(map(len, batches)) + 1
+
+        def first(j):
+            return next(
+                (
+                    key[1:]
+                    for key, v in x[j].items()
+                    if key[0] == rid and v != y[j][key]
+                ),
+                None,
+            )
+
+        token = next(
+            (
+                key[1]
+                for key, v in x[1].items()
+                if key[0] == rid and v[0][0] != y[1][key][0][0]
+            ),
+            None,
+        )
+        per_request[rid] = dict(
+            batch=changed,
+            mask=first(2),
+            kv_or_attention=first(3),
+            logits=first(1),
+            token=token,
+        )
+    result["requests"] = per_request
     return result
 
 

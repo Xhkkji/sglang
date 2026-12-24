@@ -230,3 +230,51 @@ def test_pair_checks_actual_reference():
     )
     assert pair(d, d, True)["differing_outputs"] == 0
     assert not pair(d, dict(d, outputs={"x": [2]}), True)["eligible"]
+
+
+def test_mixed_diagnostic_schedule(tmp_path, monkeypatch):
+    import json
+    import bounded_http
+
+    rows = [dict(doc=i, id=f"q-{i}-{j}") for i in range(12) for j in range(8)]
+    monkeypatch.setattr(bounded_http, "cohort", lambda _: rows)
+    monkeypatch.setenv("GKV_LIMIT_HTTP", json.dumps([["ssd"], ["mixed"]]))
+    monkeypatch.setenv("GKV_LIMIT_DIAG", "24")
+    monkeypatch.setenv("GKV_LIMIT_RATE", "0.025")
+    (tmp_path / "bundle.json").write_text("{}")
+    calls = []
+    bounded_http.matrix(lambda *a, **k: calls.append((a, k)), tmp_path)
+    data = json.loads((tmp_path / "all-mixed.json").read_text())
+    assert data["requests"] == bounded_http.trace(rows, "mixed")[0]["requests"]
+    assert calls[0][0][2] == 0.025 and calls[0][1]["n"] == 24
+
+
+def test_matching_excludes_batch_drift(tmp_path):
+    import json
+    from residual_numeric import compare
+
+    def capture(name, paired):
+        path = tmp_path / name
+        records = []
+        for step in range(1, 33):
+            for batch in [["a", "b"]] if paired else [["a"], ["b"]]:
+                records.append(dict(batch=[f"mixed-ssd-{rid}" for rid in batch]))
+                for rid in batch:
+                    for layer in range(48):
+                        row = dict(rid=f"mixed-ssd-{rid}", step=step, layer=layer)
+                        records.append(dict(row, mask="same"))
+                        if layer in (0, 24, 47):
+                            records.append(
+                                dict(row, kv="identical", attention="identical")
+                            )
+                records.append(
+                    dict(ids=[[42]] * len(batch), logits=[[0.5]] * len(batch))
+                )
+        path.write_text("".join(json.dumps(r) + "\n" for r in records))
+        return path
+
+    a, b = capture("a", False), capture("b", True)
+    assert compare(a, a)["matched_batches"]
+    r = compare(a, b)
+    assert not r["matched_batches"] and r["requests"]["b"]["batch"] == 1
+    assert r["requests"]["b"]["token"] is None

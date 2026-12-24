@@ -71,8 +71,8 @@ def launch():
         if a.task != "http" or a.fixed:
             p.error("rate/diagnostics require HTTP replay")
         if a.diagnose:
-            if a.traces != ["all"]:
-                p.error("use --traces all for diagnostics")
+            if len(a.traces) != 1 or (a.traces != ["all"] and a.diagnose != 24):
+                p.error("use one full 24-question trace or a prefix of all")
             env["GKV_LIMIT_DIAG"] = str(a.diagnose)
         env["GKV_LIMIT_RATE"] = str(a.rate)
     if a.fixed and a.task != "http":
