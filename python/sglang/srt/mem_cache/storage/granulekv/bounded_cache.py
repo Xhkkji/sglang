@@ -23,6 +23,7 @@ class HistoryPool:
         self.pending = None
         self.policy = "direct"
         self.max_reads = None
+        self.revisit = None
 
     def configure(self, policy, max_reads=None):
         if policy not in ("direct", "lru", "joint", "retain", "demand"):
@@ -200,6 +201,23 @@ class LayerHistory:
         return picked
 
     def victim(self):
+        advisor = self.pool.revisit
+        if advisor is not None:
+            # Preserve safety and recency constraints. No eligible page in
+            # the window falls through to the original full LRU scan.
+            eligible = (
+                k
+                for k in islice(self.lru, 32)
+                if self.ledger.pages[k].host_ready and safe(self.ledger.pages[k])
+            )
+            pick = min(
+                eligible,
+                key=lambda k: advisor.value(k, self.uses.get(k, 0)),
+                default=None,
+            )
+            if pick is not None:
+                self.stats["revisit_victims"] += 1
+                return pick
         first = None
         prefer = self.pool.policy in ("joint", "retain")
         for pos, key in enumerate(self.lru):

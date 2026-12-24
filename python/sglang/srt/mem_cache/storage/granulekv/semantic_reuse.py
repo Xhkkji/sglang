@@ -7,7 +7,7 @@ from .semantic_demand import choose, representatives
 from .semantic_policy import graph, order, percentile, propagate
 
 
-def placement(history, seed, states, ratio, policy, cost, limit=32):
+def placement(history, seed, states, ratio, policy, cost, limit=32, *, residual=False):
     if policy not in range(7) or history.shape != seed.shape:
         raise ValueError("unknown placement policy or geometry")
     layers, n = history.shape
@@ -46,4 +46,14 @@ def placement(history, seed, states, ratio, policy, cost, limit=32):
                 mask[idx[list(picked)]] = True
                 priority = mask[rank[l]]
                 rank[l] = np.r_[rank[l, priority], rank[l, ~priority]]
+    if residual:
+        from .semantic_residual import ResidualPlan
+
+        if policy != 4:
+            raise ValueError("residual experiment requires frozen P4")
+        compact = tuple(
+            tuple((idx[sorted(g.pages)].astype(np.int32), g.support) for g in layer)
+            for layer in groups
+        )
+        return ResidualPlan(ratio, rank.astype(np.int32), quotas, compact)
     return BudgetPlan(ratio, rank.astype(np.int32), quotas)
