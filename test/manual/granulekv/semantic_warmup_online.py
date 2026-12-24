@@ -31,7 +31,7 @@ def config():
     }
 
 
-def proxy_plan(index, ratio, settings):
+def proxy_plan(index, ratio, settings, *, residual=False):
     order = np.load(index / "history.npy")
     seed = np.load(index / "semantic.npy")
     _layers, n = order.shape
@@ -46,7 +46,13 @@ def proxy_plan(index, ratio, settings):
         .astype(bool)
     )
     return placement(
-        score(order), score(seed), [groups], ratio, settings["policy"], settings["cost"]
+        score(order),
+        score(seed),
+        [groups],
+        ratio,
+        settings["policy"],
+        settings["cost"],
+        residual=residual,
     )
 
 
@@ -68,6 +74,7 @@ class Experiment:
         self.serial += 1
         if not retained:
             self.budgets.clear()
+        self.revisit = None
         self.events.clear()
         self.active.clear()
         self.channel = SparseBackground(self.settings["batch"])
@@ -89,7 +96,34 @@ class Experiment:
             ),
         )
         prefetch.manager.semantic_background = self.channel
-        prefetch.partial = Warmup(plan, name, budget, self.settings["period"])
+        route = self.state.get("route")
+        pool = getattr(prefetch.manager, "history", None)
+        if pool is not None:
+            pool.revisit = None
+        if route in ("E1", "E2", "E3"):
+            from sglang.srt.mem_cache.storage.granulekv.semantic_residual import (
+                ResidualWarmup,
+                Revisit,
+            )
+
+            if name != "D4" or pool is None:
+                raise ValueError("residual placement needs bounded D4")
+            if route == "E3":
+                if self.revisit is None:
+                    self.revisit = Revisit()
+                self.revisit.visit(lease, prefetch.keys, n, pool.limit)
+                pool.revisit = self.revisit
+            prefetch.partial = ResidualWarmup(
+                plan,
+                budget,
+                self.settings["period"],
+                self.settings["cost"],
+                admit=route != "E1",
+                stats=self.stats,
+                output=self.state.get("n", 32),
+            )
+        else:
+            prefetch.partial = Warmup(plan, name, budget, self.settings["period"])
 
     def record(self, phase, reads, submit, start):
         self.active[:] = [f for f in self.active if not f.done()]
@@ -104,7 +138,7 @@ class Experiment:
             "submit_us": submit / 1e3,
             "overlap": bool(self.active),
             "start_ns": start,
-            "arm": self.state["name"],
+            "arm": self.state.get("route", self.state["name"]),
         }
         self.events.append(entry)
         return entry
@@ -126,7 +160,7 @@ class Experiment:
 
         prepare = TPCoordinator.prepare_decode
         observe = VllmMixPrefetch.observe
-        if os.environ.get("GKV_SERIAL_CHECK"):
+        if os.environ.get("GKV_SERIAL_CHECK") or os.getenv("GKV_LIMIT_DIAG"):
             import semantic_demand_numeric
 
             semantic_demand_numeric.install(self)

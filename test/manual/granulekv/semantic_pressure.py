@@ -86,6 +86,8 @@ def benchmark(engine, control, ids, output, run, results, native):
         out = root / (label + ".json")
         from bounded_trial import enabled,budgets,check_metrics
         arm=os.getenv("GKV_LIMIT_DYNAMIC","D4") if name in ("J","R") else name
+        if name in ("E1", "E2", "E3"):
+            arm = "D4"
         rank, ratio = ARMS[arm]
         write(
             run / "trial.json",
@@ -165,13 +167,13 @@ def benchmark(engine, control, ids, output, run, results, native):
             )
             initial = int(8155 * ratio) * 48
             bg = m["stats"].get("background_pages", 0)
-            if name.startswith("D"):
+            if name.startswith(("D", "E")):
                 from sglang.srt.mem_cache.storage.granulekv.semantic_warmup import (
                     ROUTES,
                 )
 
                 assert bg == m["stats"].get("background_completed", 0)
-                assert initial + bg <= 8155 * ROUTES[name][1] // 100 * 48
+                assert initial + bg <= 8155 * ROUTES[arm][1] // 100 * 48
                 assert io["cpu_read_bytes"] == m["stats"]["spec_host_pages"] * 32768
             if enabled() and name!="full":
                 check_metrics(m,io)

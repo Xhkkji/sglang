@@ -86,6 +86,8 @@ def install():
             state.clear()
             stats.clear()
             state.update(trial, digests=[], selection=hashlib.sha256())
+            if os.getenv("GKV_LIMIT_GPU"):
+                state["demand_map"] = {}
             if experiment:
                 experiment.reset(state, sparse.tp_context.rank, retained=retained)
             if scope is not None:
@@ -93,10 +95,11 @@ def install():
             elif trial["name"] != "full":
                 name = trial["rank"]
                 if name == "demand":
-                    key = (name, trial["ratio"])
+                    residual = trial.get("route") in ("E1", "E2", "E3")
+                    key = (name, trial["ratio"], residual)
                     if key not in cache:
                         cache[key] = proxy_plan(
-                            index, trial["ratio"], experiment.settings
+                            index, trial["ratio"], experiment.settings, residual=residual
                         )
                     state["plan"] = cache[key]
                     return result
@@ -110,10 +113,15 @@ def install():
                 json.dumps(
                     {
                         "name": state["name"],
+                        "route": state.get("route",state["name"]),
                         "plans": state["digests"],
                         "decisions": scope.decisions if http else {},
                         "selection": state["selection"].hexdigest(),
                         "stats": dict(stats),
+                        "demand_map": {
+                            request: np.packbits(np.frombuffer(flags, dtype=np.uint8)).tobytes().hex()
+                            for request, flags in state.get("demand_map", {}).values()
+                        },
                         "cache": (sparse.resources.history.snapshot() if audit else sparse.resources.history.counters())
                         if getattr(sparse.resources, "history", None) else None,
                     }
@@ -133,10 +141,24 @@ def install():
                 record,
                 history_tokens,
             )
+        if "demand_map" in state:
+            rid = self.resources.owner.request
+            mapping = state["demand_map"]
+            key = rid.removeprefix(state["label"] + "-") if http else str(len(mapping))
+            if rid in mapping:
+                raise ValueError("duplicate restored request")
+            mapping[rid] = (key, bytearray(self.pool.layer_num * state.get("n", 32)))
         if plan is not None:
             if plan.rankings.shape != (self.pool.layer_num, history_tokens // 16):
                 raise ValueError("plan length differs from history")
             signature = hashlib.sha256(plan.rankings.tobytes())
+            if hasattr(plan, "groups"):
+                for groups in plan.groups:
+                    signature.update(len(groups).to_bytes(4, "little"))
+                    for pages, support in groups:
+                        signature.update(len(pages).to_bytes(4, "little"))
+                        signature.update(support.to_bytes(4, "little"))
+                        signature.update(pages.tobytes())
             bounded = getattr(self.resources.manager,"history",None)
             if bounded:
                 from bounded_trial import policy
@@ -170,6 +192,9 @@ def install():
         stats["gpu_hits"] += result.gpu_hits
         stats["cpu_hits"] += result.cpu_reads
         stats["demand_layers"] += int(result.ssd_reads > 0)
+        if "demand_map" in state and state["phase"] != "discarded" and result.ssd_reads:
+            flags = state["demand_map"][request.owner.request][1]
+            flags[(request.step - 1) * self.pool.layer_num + layer] = 1
         return result
 
     def observed_read(self, rid, reads, ready, *, speculative=False):

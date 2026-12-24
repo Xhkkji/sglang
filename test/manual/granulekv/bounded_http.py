@@ -36,6 +36,12 @@ def matrix(trial, traffic):
     rows = cohort(load(bundle))
     for kind in traces:
         schedule, count = trace(rows, kind)
+        if os.getenv("GKV_LIMIT_DIAG"):
+            schedule["requests"] = schedule["requests"][
+                : int(os.environ["GKV_LIMIT_DIAG"])
+            ]
+            docs = {r["id"]: r["doc"] for r in rows}
+            count = len({docs[r["id"]] for r in schedule["requests"]})
         n = len(schedule["requests"])
         schedule.update(
             bundle="bundle.json", bundle_sha256=digest(bundle), documents=count
@@ -43,8 +49,17 @@ def matrix(trial, traffic):
         write(traffic / f"all-{kind}.json", schedule)
         for arm in routes:
             label = f"{kind}-{arm}"
+            rate = float(os.getenv("GKV_LIMIT_RATE", "0.08042"))
+            if os.getenv("GKV_LIMIT_MATCH"):
+                from residual_numeric import schedule_of
+
+                schedule_of(
+                    Path(os.environ["GKV_LIMIT_MATCH"]),
+                    {r["id"] for r in schedule["requests"]},
+                )
+                rate = 0
             print("start", label, flush=True)
-            t = trial(arm, "all", 0.08042, label, n=n, trajectory=kind)
+            t = trial(arm, "all", rate, label, n=n, trajectory=kind)
             print("complete", label, t, flush=True)
 
 
@@ -75,6 +90,8 @@ def fixed(engine, control, run, traffic, tok):
         reference = None
         for route in dict.fromkeys(["ssd", *row["routes"]]):
             arm = os.environ["GKV_LIMIT_DYNAMIC"] if route in ("J", "R") else route
+            if route in ("E1", "E2", "E3"):
+                arm = "D4"
             if arm not in ("ssd", "LRU", "D1", "D2", "D3", "D4"):
                 raise ValueError("invalid fixed route")
             rank, ratio = ARMS[arm]

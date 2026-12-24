@@ -38,3 +38,30 @@ GKV_TP1_BOUNDED=1 python scripts/bench_granulekv_mix.py --stage prefix-reuse --g
 ```
 
 确认 result.json 为 PASS，退出码为 0，dma-closed.json 为真且 driver-before.json 与 driver-after.json 一致。受限实验没有更改模型的原生上下文能力和设备授权边界。
+
+## 第四轮实验选项
+
+`--routes E1 E2 E3` 仅在该受限入口启用，默认列表保持不变。三条路线沿用 D4 的首轮 10%、累计上限 50%、每 4 个确认步反馈、至多一批 128 页在途。百分比分母为首轮 GPU 预测补集。固定 128K 用建池时的 Q 作为先验，HTTP 首次访问用语义先验，后续仅从该文档正常完成的请求生成共同访问集合。rank 0 共享排名、每层配额和代表组，各卡独立根据真实就绪状态读自己的 KV。
+
+* E1 在确认步重新计算历史集合中仍需读取的页。未知完成时间的在途页不算命中，不重复提交。整组按支持次数和标定的等待收益除以待取页数排序。用层间耗时的滑动平均与读等待中位数估计时间窗口。该估计只影响预取选择，就绪依然依赖原事件。
+* E2 在 E1 上限制单页回填。一般只接受排名前 50%，层内 CPU 槽占用达 90% 时收紧到 25%，满池且候选牺牲页已用过并且没有 GPU 副本时收紧到 12.5%。最后一个反馈周期停止单页回填，最后一步停止整个后台预热。阈值仅是首轮实验参数。
+* E3 在 E2 上按文档回访频率、不同文档累计页数与页面使用次数评估保留价值。只重排 CPU LRU 最旧 32 个槽内可安全回收的候选，窗口内无合法候选时沿用原有搜索。共用页面取相关文档的最大保留分，普通 LRU、J、R 和 GPU 逐出不变。
+
+以下命令按本页上方的硬件检查、环境和目录约定执行。F 是独立的新结果目录。示例使用已通过 UUID 检查的 2、3 卡。固定样本先建新临时快照，做完同一快照的对照再切换其他工作负载。切勿重建持久 LooGLE 池。
+
+```bash
+python "$T/residual_replay.py" "$O/trace1" "$O/index" "$N" "$F/replay.json"
+python "$T/bounded_run.py" build "$O/index128" "$F/build" "$N" --pair 2,3
+python "$T/bounded_run.py" restore "$O/index128" "$F/short" "$N" --pair 2,3 --snapshot "$F/build" --batch 2 --outputs 4 64 --routes ssd LRU D2 D4 E1 E2 E3
+python "$T/bounded_run.py" http "$O/index" "$F/stream" "$N" --pair 2,3 --data "$P" --routes ssd D4 E1 E2 E3 --traces mixed hot return --rate 0.08042
+python "$T/residual_pairs.py" "$F/stream"
+python ../GranuleKV/tests/manual/bounded_io.py "$F/stream"
+```
+
+离线排名消融假设每问清驻留、没有排队或逐出。固定首轮 10%，每四步增加额度，第 28 步达到 25%，各策略均跳过已使用页面，强制核对相同读量。Oracle 在离线使用所有首次访问，允许提前支配整个预算。它是宽松上界，不可当作实测。
+
+HTTP 可选 `--rate 0.025`。服务延迟用每问端到端减该问排队时间，仍含 HTTP 与客户端开销。每轮开始前清缓存，保留同一轮内的所有回访。配对工具按请求、步、层逐一比较非空 SSD 补读位图，分别报告消除、新增、仍保留的次数，剔除 overlap 丢弃步。总 IO 账目单列丢弃步。物理命令数、应用提交次数与 CPU 预取量分开看。两张卡等待时间不可相加。动态输出不一致的对照仅用于排查。
+
+### 数值诊断
+
+对 HTTP 指定 `--traces all --diagnose 12 --routes ssd D4`，可将 12 改为 8、24、96。先采集原始到达时间下的批次和输出。下一轮另建结果目录，在相同诊断命令中加 `--match-batches "$F/diag/numeric-all-ssd-0.jsonl"`。请求提前入队，按参考首次参与的 Forward 序号交给原生准入。调度器仍掌握真实容量和所有权。必须用 `residual_numeric.py 参考文件 本轮文件` 在每个 rank 检查实际批次是否相同，再比较逐层选页、0/24/47 层逻辑 KV 和 Attention 摘要、Top-5。两次 SSD 对照用于检查同策略波动。记录开销和到达方式都会影响时延，诊断结果不能进入性能表。旧记录只能用 `residual_history.py` 复查两张卡输出、请求重叠和回访距离，无法恢复未记录的逐步批次。

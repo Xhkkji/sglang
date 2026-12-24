@@ -106,7 +106,8 @@ class Online:
                 message = (
                     identity,
                     self.decisions[rid],
-                    (plan.rankings.astype("<u2"), getattr(plan, "quotas", None)),
+                    (plan.rankings.astype("<u2"), getattr(plan, "quotas", None),
+                     getattr(plan, "groups", None)),
                     None,
                 )
             except Exception as exc:  # noqa: BLE001 - send failure to peer before raising
@@ -115,7 +116,11 @@ class Online:
         if error or key != identity:
             raise RuntimeError(f"invalid TP2 semantic proposal: {error or key}")
         self.decisions[rid] = count
-        ranks, quotas = pages
+        ranks, quotas, groups = pages
+        if groups is not None:
+            from sglang.srt.mem_cache.storage.granulekv.semantic_residual import ResidualPlan
+
+            return ResidualPlan(self.trial["ratio"], ranks, quotas, groups)
         if quotas is not None:
             from sglang.srt.mem_cache.storage.granulekv.semantic_budget import (
                 BudgetPlan,
@@ -154,6 +159,7 @@ class Online:
                 t["ratio"],
                 self.settings["policy"],
                 self.settings["cost"],
+                residual=t.get("route") in ("E1", "E2", "E3"),
             )
         return prior_plan(h, s, query, states, t["ratio"], t["rank"])
 
@@ -237,6 +243,8 @@ def serve(engine, control, run, data):
         arm, group, rate, label, *, n=8, training=False, retain=False, cached=False, trajectory=None
     ):
         route=arm
+        if arm in ("E1", "E2", "E3"):
+            arm = "D4"
         if arm in ("J","R"):
             arm=os.environ["GKV_LIMIT_DYNAMIC"]
         rank, ratio = ARMS[arm]
@@ -249,7 +257,7 @@ def serve(engine, control, run, data):
                 "route":route,
                 "group": group,
                 "label": label,
-                "check": False,
+                "check": bool(os.getenv("GKV_LIMIT_DIAG")),
                 "retain_history": retain,
             },
         )

@@ -9,7 +9,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PAIRS = ("6/16", "6/8", "6/4", "4/4", "4/2")
-ROUTES = ("full", "ssd", "LRU", "D1", "D2", "D3", "D4", "J", "R")
+ROUTES = ("full", "ssd", "LRU", "D1", "D2", "D3", "D4", "E1", "E2", "E3", "J", "R")
 
 
 def launch():
@@ -43,6 +43,16 @@ def launch():
         choices=("mixed", "hot", "return", "all"),
         default=["mixed"],
     )
+    p.add_argument("--rate", type=float, choices=(0.025, 0.08042), default=0.08042)
+    p.add_argument(
+        "--diagnose",
+        type=int,
+        choices=(8, 12, 24, 96),
+        help="trace the first N scheduled HTTP requests (not timing data)",
+    )
+    p.add_argument(
+        "--match-batches", type=Path, help="diagnostic reference numeric JSONL"
+    )
     a = p.parse_args()
     env = {
         k: v
@@ -51,6 +61,20 @@ def launch():
     }
     if a.run.exists() or not __debug__ or os.environ.get("PYTHONOPTIMIZE"):
         p.error("new output directory and active Python assertions required")
+    if len(a.routes) != len(set(a.routes)) or len(a.traces) != len(set(a.traces)):
+        p.error("duplicate case labels")
+    if a.match_batches:
+        if not a.diagnose:
+            p.error("matching requires diagnostics")
+        env["GKV_LIMIT_MATCH"] = str(a.match_batches.resolve(strict=True))
+    if a.diagnose or a.rate != 0.08042:
+        if a.task != "http" or a.fixed:
+            p.error("rate/diagnostics require HTTP replay")
+        if a.diagnose:
+            if a.traces != ["all"]:
+                p.error("use --traces all for diagnostics")
+            env["GKV_LIMIT_DIAG"] = str(a.diagnose)
+        env["GKV_LIMIT_RATE"] = str(a.rate)
     if a.fixed and a.task != "http":
         p.error("--fixed is only for HTTP diagnostics")
     if bool(a.snapshot) != (a.task == "restore") or bool(a.data) != (a.task == "http"):
