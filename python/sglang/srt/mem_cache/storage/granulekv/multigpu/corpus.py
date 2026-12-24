@@ -84,17 +84,18 @@ def restore(catalog, rank):
 
 
 def activate(catalog, group):
-    require(group in ("A", "B", "C"), "invalid group")
+    entire = group == "all" and bool(os.getenv("GKV_LIMIT_HTTP")) and os.getenv("GKV_SEMANTIC") == "http"
+    require(entire or group in ("A", "B", "C"), "invalid group")
     rows = bank_rows(check_index("READY"))
     catalog.logical.clear()
     for row in rows:
-        if row["group"] == group:
+        if entire or row["group"] == group:
             keys = tuple(k.storage_key for k in catalog.keys(row["ids"]))
             req = SimpleNamespace(
                 origin_input_ids=row["ids"], extra_key=None, cache_salt=None
             )
             catalog.logical.publish(req, catalog.records[keys])
-    require(len(catalog.logical.records) == 4, "incomplete group")
+    require(len(catalog.logical.records) == (12 if entire else 4), "incomplete group")
 
 
 def finish_build(run):

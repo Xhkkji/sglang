@@ -5,13 +5,27 @@ def install():
     import json
     import os
     from pathlib import Path
+    bounded=os.getenv("GKV_TP1_BOUNDED")=="1"
+    if bounded:
+        import sys
+        sys.path.insert(0,str(Path(__file__).resolve().parent))
+        import bounded_single
+        bounded_single.install()
+
     def control(self,action,report_path):
         sparse=getattr(self.tree_cache,'granulekv_sparse',None)
         if sparse is None or sparse.sessions or not self.is_fully_idle():
             raise RuntimeError('persistent prefix requires an idle engine')
         sparse.runtime.drain()
         if action=='export': result=export_catalog(sparse.prefix_catalog)
+        elif bounded and action=="audit":
+            result=sparse.resources.history.snapshot()
+        elif bounded and action in ("mode-direct","mode-lru","mode-joint"):
+            sparse.resources.admission.bounded_mode=action[5:]
+            result={"mode":action[5:]}
         elif action=='import':
+            if bounded:
+                bounded_single.setup(sparse)
             result=import_catalog(sparse.prefix_catalog,self.server_args.model_path)
             if os.environ.get('GRANULEKV_PREFIX_COMPARISON') == '1':
                 assert sparse.pool.size == 131072

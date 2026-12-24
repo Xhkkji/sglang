@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 
 
 def install(experiment):
@@ -38,6 +39,7 @@ def install(experiment):
             record(
                 {
                     "step": step,
+                    "attention": hashlib.sha256(output.contiguous().view(torch.uint8).cpu().numpy().tobytes()).hexdigest() if os.getenv("GKV_FIXED_PAIR") == "1" else None,
                     "layer": l,
                     "kv": digest.hexdigest(),
                     "selection": hashlib.sha256(
@@ -63,7 +65,7 @@ def compare(directory, arms, count=2):
         rows = [json.loads(line) for line in path.read_text().splitlines()]
         kv = [r for r in rows if "kv" in r]
         top = [r for r in rows if "logits" in r]
-        if len(kv) != count * 32 * 3 or len(top) < count * 32:
+        if len(kv) != count * 32 * 3 or sum(len(r["ids"]) for r in top) < count * 32:
             raise ValueError("incomplete diagnostics")
         return kv, top
 

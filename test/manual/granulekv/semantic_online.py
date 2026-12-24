@@ -57,6 +57,17 @@ def install():
     def control(self, action, report_path=None):
         sparse = self.tree_cache.granulekv_sparse
         local = sparse.tp_context.in_control
+        if local and os.getenv("GKV_BOUNDED_BUILD") == "1" and action == "snapshot-export":
+            from bounded_prefix import export
+            sparse.runtime.drain()
+            export(sparse, root)
+            return boundary(self, "status", report_path)
+        audit = local and action=="bounded-audit" and os.getenv("GKV_LIMIT_GPU")
+        if audit:
+            action="status"
+        if local and os.getenv("GKV_LIMIT_GPU"):
+            from bounded_trial import control as bounded_control
+            action = bounded_control(sparse,root,action)
         result = boundary(self, action, report_path)
         retained = (
             experiment
@@ -103,6 +114,8 @@ def install():
                         "decisions": scope.decisions if http else {},
                         "selection": state["selection"].hexdigest(),
                         "stats": dict(stats),
+                        "cache": (sparse.resources.history.snapshot() if audit else sparse.resources.history.counters())
+                        if getattr(sparse.resources, "history", None) else None,
                     }
                 )
             )
@@ -124,6 +137,10 @@ def install():
             if plan.rankings.shape != (self.pool.layer_num, history_tokens // 16):
                 raise ValueError("plan length differs from history")
             signature = hashlib.sha256(plan.rankings.tobytes())
+            bounded = getattr(self.resources.manager,"history",None)
+            if bounded:
+                from bounded_trial import policy
+                bounded.configure(policy(state.get("route",state["name"])),state.get("max_reads"))
             if experiment:
                 experiment.attach(self.prefetch, plan, record.lease)
                 signature.update(str(getattr(plan, "quotas", ())).encode())

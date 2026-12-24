@@ -202,11 +202,20 @@ args=NS(tp_size=2,pp_size=1,page_size=16,disable_cuda_graph=True,
     hicache_size=16*1024**3/1e9 if longest>65536 else 8,chunked_prefill_size=1024)
 validate_model(args,NS(hf_config=hf,dtype='bfloat16',context_len=max(16384,longest+max(output+32,2048))))
 from granulekv.multigpu.g202 import write_range
-checks=[capacity(hf.to_dict(),input_tokens=n,output_tokens=output,batch=2,
+if os.getenv("GKV_SNAPSHOT"):
+    if os.environ.get("GKV_ARM")!="demand" or counts!=[131072] or os.getenv("GKV_BOUNDED_BUILD"):
+        raise ValueError("invalid bounded experiment")
+    import sys
+    sys.path.insert(0,os.environ["GKV_MANUAL_DIR"])
+    from bounded_trial import preflight
+    checks=preflight(hf,leases,output)
+else:
+    checks=[capacity(hf.to_dict(),input_tokens=n,output_tokens=output,batch=2,
     rank_bytes=write_range(lease)[1],host_bytes=int(args.hicache_size*1e9),
     gpu_tokens=max(65536,longest+2048)) for n in counts for lease in leases]
 Path(os.environ['GRANULEKV_TP_GATE_RUN'],'preflight.json').write_text(json.dumps(checks,indent=2)+'\\n')
 '''
+        env["GKV_MANUAL_DIR"]=str(Path(__file__).parent.resolve())
         env['GRANULEKV_TP_GATE_RUN']=str(args.run)
         subprocess.run([sys.executable,'-c',check],env=env,check=True)
     if loogle:

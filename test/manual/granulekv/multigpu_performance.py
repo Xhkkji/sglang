@@ -57,7 +57,7 @@ def delta(after, before):
     return {k: v - before.get(k, 0) for k, v in after.items()}
 
 
-def check_rank(before, after, batch, output, cache, geometry, *, ssd_only=False):
+def check_rank(before, after, batch, output, cache, geometry, *, ssd_only=False,gpu_pages=4096):
     layers, page, token_bytes = geometry
     stats = delta(after["stats"], before["stats"])
     io = delta(after["io"], before["io"])
@@ -69,7 +69,7 @@ def check_rank(before, after, batch, output, cache, geometry, *, ssd_only=False)
     assert stats[f"attention_batch_size_{batch}"] == calls
     assert calls * batch == stats["attention_batch_requests"]
     assert not any(v for k, v in stats.items() if k.startswith("oracle_"))
-    assert after["sparse_reserved_gpu_tokens"] == 4096 * page
+    assert after["sparse_reserved_gpu_tokens"] == gpu_pages * page
     assert not after["layer_completion"]["pending"] and not after["layer_completion"]["failed"]
     if cache == "cold":
         assert before["host_free"] == before["host_size"]

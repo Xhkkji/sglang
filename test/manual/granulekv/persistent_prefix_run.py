@@ -21,15 +21,18 @@ def worker(args,root,repo):
     elif record['state']!='READY': raise RuntimeError('corpus not ready')
     result=dict(status='RUNNING',stage=args.stage,tokens=len(ids),prefill_executed=build,
                 ssd_start=record['start'],ssd_end=record['end'],cases=[])
+    bounded=os.getenv("GKV_TP1_BOUNDED")=="1"
+    if bounded:
+        import bounded_single
     engine=None
     try:
         engine=sgl.Engine(model_path=str(root/'models/Qwen2.5-7B-Instruct'),dtype='float16',
             context_length=263168,json_model_override_args=json.dumps({'max_position_embeddings':263168}),
-            max_total_tokens=263200,max_running_requests=2,page_size=16,mem_fraction_static=.90,
+            max_total_tokens=bounded_single.GPU if bounded else 263200,max_running_requests=1 if bounded else 2,page_size=16,mem_fraction_static=.90,
             random_seed=42,attention_backend='flashinfer',cache_io_backend='granulekv',
             disable_cuda_graph=True,disable_overlap_schedule=False,enable_mixed_chunk=False,
             chunked_prefill_size=1024,enable_hierarchical_cache=True,
-            hicache_size=(65544*16-8)*57344/1e9,hicache_mem_layout='layer_first',
+            hicache_size=bounded_single.HOST if bounded else (65544*16-8)*57344/1e9,hicache_mem_layout='layer_first',
             hicache_io_backend='kernel',hicache_host_memory_mode='cache',hicache_write_policy='write_through')
         def control(action,persistent=False):
             path=args.run/(action+'.json');deadline=time.monotonic()+120
@@ -55,6 +58,8 @@ def worker(args,root,repo):
         assert before['gpu_free']==before['gpu_size'] and before['host_free']==before['host_size']
         assert before['catalog']['retained_kv_payload_bytes']==0
         result['cold']=before
+        if bounded:
+            return bounded_single.run(engine,control,ids,result)
         for batch in args.batches:
             before=control('cold')
             started=time.perf_counter()

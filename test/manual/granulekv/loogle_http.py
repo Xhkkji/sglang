@@ -229,7 +229,7 @@ def replay(url, run, tok, rows, rate, label, *, model=MODEL):
 
 def measure(
     url, run, data, control, tok, group, n, rate, label, *,
-    bank=None, partial=False, retained=False, trace_name=None
+    bank=None, partial=False, retained=False, trace_name=None, direct=False
 ):
     from sglang.benchmark.datasets.frozen_prefix import FrozenPrefixDataset
 
@@ -275,7 +275,7 @@ def measure(
             stats["restores"] == stats["released"] == n
             and not stats.get("rejected")
             and not stats.get("populate_requests")
-            and (retained or (io["gpu_read_bytes"] > 0 and io["cpu_read_bytes"] > 0))
+            and (retained or (io["gpu_read_bytes"] > 0 and (io["cpu_read_bytes"] == 0 if direct else io["cpu_read_bytes"] > 0)))
             and not new["layer_completion"]["pending"]
             and not new["layer_completion"]["failed"],
             f"restore or drain failed {label}",
@@ -333,7 +333,7 @@ def measure(
             )
         )
         seen.add(doc)
-    ensure(len(seen) == 4, "incomplete document group")
+    ensure(len(seen) == (load(path)["documents"] if group=="all" else 4), "incomplete document group")
     if bank:
         manifest_path = bank.manifest_path
     else:

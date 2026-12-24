@@ -62,7 +62,7 @@ class Online:
         self.decisions = {}
         self.trial = trial
         for i, doc in enumerate(self.docs):
-            if doc["group"] != trial.get("group") or i in self.loaded:
+            if trial.get("group") not in (doc["group"],"all") or i in self.loaded:
                 continue
             folder = self.index / str(i)
             info = load_index(folder)
@@ -223,6 +223,9 @@ def serve(engine, control, run, data):
 
     traffic = frozen(data, run)
     tok = AutoTokenizer.from_pretrained(MODEL, local_files_only=True)
+    if os.getenv("GKV_LIMIT_FIXED"):
+        from bounded_http import fixed
+        return fixed(engine,control,run,traffic,tok)
     if os.getenv("GKV_SERIAL_CHECK"):
         return serial(
             engine, control, run, traffic, tok, os.environ["GKV_SERIAL_CHECK"]
@@ -231,8 +234,11 @@ def serve(engine, control, run, data):
     cases = []
 
     def trial(
-        arm, group, rate, label, *, n=8, training=False, retain=False, cached=False
+        arm, group, rate, label, *, n=8, training=False, retain=False, cached=False, trajectory=None
     ):
+        route=arm
+        if arm in ("J","R"):
+            arm=os.environ["GKV_LIMIT_DYNAMIC"]
         rank, ratio = ARMS[arm]
         write(
             run / "trial.json",
@@ -240,6 +246,7 @@ def serve(engine, control, run, data):
                 "rank": rank,
                 "ratio": ratio,
                 "name": arm,
+                "route":route,
                 "group": group,
                 "label": label,
                 "check": False,
@@ -258,10 +265,15 @@ def serve(engine, control, run, data):
             label,
             partial=arm != "full",
             retained=cached,
-            trace_name="train" if training else None,
+            trace_name="train" if training else trajectory,
+            direct=route in ("LRU","ssd"),
         )
+        suffix="after"
+        if trajectory:
+            suffix="audit"
+            control("bounded-audit",label+"-audit")
         obs = [
-            load(run / f"{label}-after.json.rank-{r}.json.metrics") for r in range(2)
+            load(run / f"{label}-{suffix}.json.rank-{r}.json.metrics") for r in range(2)
         ]
         assert obs[0]["plans"] == obs[1]["plans"] and len(obs[0]["plans"]) == n
         assert obs[0]["decisions"] == obs[1]["decisions"]
@@ -272,7 +284,11 @@ def serve(engine, control, run, data):
             ensure(
                 ids == logs[1][rid]["ids"] and len(ids) == 32, "different rank outputs"
             )
-        item.update(observations=obs, arm=arm)
+        if trajectory:
+            from bounded_trial import check_metrics
+            for m,rank in zip(obs,item["ranks"],strict=True):
+                check_metrics(m,rank["io"])
+        item.update(observations=obs, arm=route)
         write(run / f"{label}.json", item)
         if not training:
             cases.append(label)
@@ -280,6 +296,9 @@ def serve(engine, control, run, data):
         return item["throughput"]
 
     with http(engine) as url:
+        if os.getenv("GKV_LIMIT_HTTP"):
+            from bounded_http import matrix
+            return matrix(trial,traffic)
         diagnostics(url, control, run, rows)
         rate = trial("full", "A", 0, "calibration")
         if os.environ.get("GKV_DEMAND_POLICY"):
@@ -318,6 +337,11 @@ def serial(engine, control, run, traffic, tok, question):
     pair = [by_id[q["id"]] for q in sequence if by_id[q["id"]]["document"] in docs]
     if len(pair) != 2 * len(docs) or not all(q in pair for q in targets):
         raise ValueError("serial diagnostics need frozen questions from one group")
+    paired = os.getenv("GKV_FIXED_PAIR") == "1"
+    if paired:
+        if len(targets) != 2 or not os.getenv("GKV_DEMAND_POLICY"):
+            raise ValueError("two frozen diagnostic questions required")
+        pair = targets
     records = {}
     from semantic_pressure import ARMS
 
@@ -340,11 +364,17 @@ def serial(engine, control, run, traffic, tok, question):
         )
         control("corpus-group-" + group, arm + "-start")
         replies = []
+        if paired:
+            inputs = [prompt_ids(tok, bundle["documents"][q["document"]], q["question"]) for q in pair]
+            assert all(token_digest(i) == q["token_sha256"] for i,q in zip(inputs,pair))
+            batch = engine.generate(
+                input_ids=inputs, rid=[arm+"-"+q["id"] for q in pair],
+                sampling_params=dict(max_new_tokens=32, temperature=0, ignore_eos=True))
         for j, q in enumerate(pair):
             ids = prompt_ids(tok, bundle["documents"][q["document"]], q["question"])
             assert token_digest(ids) == q["token_sha256"]
             rid = arm + "-" + q["id"]
-            reply = engine.generate(
+            reply = batch[j] if paired else engine.generate(
                 input_ids=ids,
                 rid=rid,
                 sampling_params={
@@ -366,7 +396,7 @@ def serial(engine, control, run, traffic, tok, question):
                 and obs[0]["selection"] == obs[1]["selection"]
             )
             if arm != "full":
-                prior = sum(prev["document"] == q["document"] for prev in pair[:j])
+                prior = 0 if paired else sum(prev["document"] == q["document"] for prev in pair[:j])
                 assert obs[0]["decisions"][rid] == obs[1]["decisions"][rid] == prior
             assert len(reply["output_ids"]) == 32
             replies.append(

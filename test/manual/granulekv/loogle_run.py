@@ -59,6 +59,12 @@ def worker(run, task, data):
             (run / "trial.json").write_text(json.dumps(dict(name="full", check=False)))
     result = dict(status="FAIL", task=task)
     start = time.perf_counter()
+    host_size=16*1024**3/1e9
+    if os.getenv("GKV_LIMIT_HTTP"):
+        from bounded_trial import budgets
+        if task!="serve" or os.getenv("GKV_SEMANTIC")!="http" or budgets()[0]!=65536:
+            raise ValueError("unexpected bounded HTTP setup")
+        host_size=budgets()[1]
     engine = sgl.Engine(
         model_path=MODEL,
         dtype="bfloat16",
@@ -76,7 +82,7 @@ def worker(run, task, data):
         enable_mixed_chunk=False,
         chunked_prefill_size=1024,
         enable_hierarchical_cache=False,
-        hicache_size=16 * 1024**3 / 1e9,
+        hicache_size=host_size,
         hicache_mem_layout="layer_first",
         hicache_io_backend="kernel",
         hicache_host_memory_mode="cache",

@@ -17,6 +17,9 @@ ARMS = {
     "semantic25": ("semantic", 0.25),
     "assoc25": ("assoc", 0.25),
     "cost25": ("cost", 0.25),
+    "LRU": ("history",0.0),
+    "J": ("demand",0.10),
+    "R": ("demand",0.10),
     "D1": ("history", 0.25),
     "D2": ("demand", 0.25),
     "D3": ("demand", 0.1),
@@ -81,13 +84,17 @@ def benchmark(engine, control, ids, output, run, results, native):
     def sample(name, batch, n, rep=0, mode="32", check=False):
         label = f"{name}-b{batch}-n{n}-r{rep}-{mode}"
         out = root / (label + ".json")
-        rank, ratio = ARMS[name]
+        from bounded_trial import enabled,budgets,check_metrics
+        arm=os.getenv("GKV_LIMIT_DYNAMIC","D4") if name in ("J","R") else name
+        rank, ratio = ARMS[arm]
         write(
             run / "trial.json",
             {
                 "rank": rank,
                 "ratio": ratio,
-                "name": name,
+                "name": arm,
+                "route": name,
+                "max_reads": (int(8155*.25)*48 if arm in ("D1","D2","D3") else int(8155*.5)*48),
                 "check": check,
                 "n": n,
                 "mode": mode,
@@ -98,7 +105,11 @@ def benchmark(engine, control, ids, output, run, results, native):
         before = control("cold")
         row = measure(engine, control, ids, batch, n)
         after = row.pop("report")
-        paths = sorted(run.glob("*-status.json.rank-0.json.metrics"))
+        kind="status"
+        if enabled() and name!="full":
+            kind="bounded-audit"
+            control(kind)
+        paths = sorted(run.glob(f"*-{kind}.json.rank-0.json.metrics"))
         path = paths[-1]
         obs = [
             load(Path(str(path).replace("rank-0", "rank-" + str(r)))) for r in range(2)
@@ -131,7 +142,7 @@ def benchmark(engine, control, ids, output, run, results, native):
             observations=obs,
             rank_deltas=[
                 check_rank(
-                    a, b, batch, n, "cold", (48, 16, 98304), ssd_only=name == "ssd"
+                    a, b, batch, n, "cold", (48, 16, 98304), ssd_only=name in ("ssd","LRU"),gpu_pages=budgets()[0]//16 if enabled() else 4096
                 )
                 for a, b in zip(before["ranks"], after["ranks"], strict=True)
             ],
@@ -162,7 +173,11 @@ def benchmark(engine, control, ids, output, run, results, native):
                 assert bg == m["stats"].get("background_completed", 0)
                 assert initial + bg <= 8155 * ROUTES[name][1] // 100 * 48
                 assert io["cpu_read_bytes"] == m["stats"]["spec_host_pages"] * 32768
-            assert io["cpu_read_bytes"] == (initial + bg) * 32768
+            if enabled() and name!="full":
+                check_metrics(m,io)
+                assert io["cpu_read_bytes"] <= (initial+bg)*32768
+            else:
+                assert io["cpu_read_bytes"] == (initial + bg) * 32768
             if mode == "32":
                 assert io["readv_commands"] * 32768 == total
             if name == "full":
@@ -191,6 +206,11 @@ def benchmark(engine, control, ids, output, run, results, native):
     (run / "read-mode").write_text("32 timed")
     control("cold")
     assert all(r["verified_pages"] == 8192 for r in control("verify")["ranks"])
+    if os.getenv("GKV_SNAPSHOT"):
+        from bounded_trial import schedule
+        control("snapshot-publish")
+        schedule(sample,results)
+        return
     if winner == "demand":
         from semantic_warmup_matrix import pressure
 

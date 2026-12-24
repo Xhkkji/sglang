@@ -1,0 +1,40 @@
+# 受限 CPU 与 GPU 的 Sparse 恢复实验
+
+仅用于已完成双仓交接、设备隔离和前缀校验的实验环境。沿用 [第二轮准备步骤](SEMANTIC_DEMAND.md) 的 O、N、T、P 与同一模型、索引、成本文件。Qwen2.5-14B-Instruct-1M 使用 TP2，首个 DCA 段内执行。W 指向独立的本地结果目录。保留原生 Attention 选页、16 token 逻辑页、每 rank 独立物理读取、原尾页写回、原 overlap。没有新增产品开关。
+
+## 生命周期
+
+* 建池进程按完整预算做原生 Prefill、写回、排空、清驻留并校验。仅在 scratch 生成一次性的 128K 快照，记录输入、权重、代次、各 rank 的 SSD 槽位、逐层摘要和内容校验值。后续进程核验身份，在受限 Host 池分段重读全部 K、V 并核对每层摘要值。双卡都通过后才向逻辑前缀树发布。换过临时负载后不得假定快照仍然可用。校验失败需重新建池。
+* 恢复时只扩大已校验前缀可用的请求长度元数据。物理池按预算向下对齐到完整页。GPU/CPU 预算单位为 GiB/rank，统计不含权重、目录、页摘要、CUDA 工作区和其他主机内存。进程仍映射整块受限 CPU 池，CPU 槽位按需绑定。一个 CPU 页槽跨所有层分配，在不同层可放不同的历史页。TP2 预留 192 个跨层槽给两条请求的私有后缀和输出。CPU 历史页只在存在可靠 SSD 副本时逐出。
+* GPU 重用现有工作集、读者和传输票据。J 在两层最老的 32 个候选内分别优先回收另一层还有副本的页。R 在单层 GPU 剩余不超过 64 页时，从重复访问的页中尝试最多 32 页异步 D2H。LRU 从实际缺页中尝试最多 128 页。全池最多一个在途备份组，仅在完成事件确认后发布。队列忙时允许暂缓或放弃可选复制，不能丢弃必要补读。
+* ssd 只直读 GPU。D1 用历史排名选 25%，D2 用冻结的需求排名选 25%，D3/D4 首轮 10% 并在 Decode 期间尝试扩到 25%/50%。百分比限制候选和读量，不保证最终驻留。J、R 默认基于 D4，可用 --base D3。full 使用原有完整 CPU 背书，单独跑 6/16。固定 32 KiB 为主，128K 可选 --mode auto。每个目录只运行一次，各硬件命令必须串行，失败后核对 DMA、MPS 和设备独占状态。
+
+## 复现
+
+在 SGLang 仓库执行。每次只用通过原有 UUID 门禁的空闲卡对，可显式指定 --pair 2,3。先做短测，再按同预算基线筛选长测。每个输出长度独立冷起。以 B2 256 token 比较动态方案与同预算最快基线，慢超过 5% 则跳过 512。固定形状出现 token 或选页不一致时停止对应路线。动态差异单列并固定形状复查。
+
+```bash
+python "$T/bounded_run.py" build "$O/index128" "$W/build" "$N"
+python "$T/bounded_run.py" restore "$O/index128" "$W/ref" "$N" --snapshot "$W/build" --budget 6/16 --routes full --outputs 4 64
+python "$T/bounded_run.py" restore "$O/index128" "$W/main" "$N" --snapshot "$W/build" --budget 6/4 --routes ssd LRU D1 D2 D3 D4 J R --outputs 4 64
+python "$T/bounded_run.py" restore "$O/index128" "$W/medium" "$N" --snapshot "$W/build" --budget 6/4 --batch 2 --routes ssd D2 D4 J --outputs 256
+python "$T/bounded_replay.py" "$O/trace1" "$P" "$W/offline.json"
+python "$T/bounded_run.py" http "$O/index" "$W/screen" "$N" --data "$P" --routes ssd D2 D4 J R LRU --traces mixed
+python "$T/bounded_run.py" http "$O/index" "$W/traffic" "$N" --data "$P" --routes ssd D4 --traces hot return all
+python "$T/bounded_summary.py" "$W/ref" "$W/main" "$W/medium" "$W/screen" "$W/traffic"
+python ../GranuleKV/tests/manual/bounded_io.py "$W/main"
+```
+
+额外预算可选 6/8、4/4、4/2。HTTP 支持 6/4、6/8。mixed 每篇两问，hot 两篇各八问加八篇各一问，return 先轮询 12 篇再按原顺序回访一次，all 每篇八问。除 return 保留指定顺序，均用 seed 42 洗牌。统一使用种子 42 的指数间隔，0.08042 请求/秒，每问 32 token。每条轨迹及策略之间清空 CPU/GPU，轨迹内不清空。--fixed 检查用 JSON 数组，每项含 questions 和 routes 两个数组，分别为 1 或 2 个冻结问题 ID、要与 ssd 比对的路线名称。此模式直接走 Engine，保持同形状，独立于打流计时。
+
+bounded_summary 比较时将参照目录及路线放在最前。bounded_io 检查已正常关闭的受限实例，全量原始对照用 semantic_io.py。逐层页和应用提交分别统计，混合原因的一次提交只算一次。first_selection 与 previously_selected 根据实际选页历史区分，host/gpu/both 表示缺失前发生过的逐出，不能混为同一个指标。离线回放假定同步按需留存、无滚动预取，用于容量分析。不能替代异步实测。
+
+## 单卡合作复查
+
+限已获批的单卡设备和原有 7B 持久池。复用 prefix-reuse 的导入、模型及完整校验，校验读回分段进行，不会重建或覆盖 256K 前缀。命令中的 262144 是前缀池长度。显式指定 GKV_TP1_BOUNDED=1 时只取前 32768 token，FP16、B1、输出 4，KV 上限约 1 GiB GPU 和 0.5 GiB CPU。依次检查 SSD 直读、部分预取加 LRU 和联合替换。使用按位置排序的固定候选做功能回归，不验证 TP2 语义预取效果。未设置变量则沿用原行为。
+
+```bash
+GKV_TP1_BOUNDED=1 python scripts/bench_granulekv_mix.py --stage prefix-reuse --gpu "$GPU_UUID" --run "$W/tp1" --tokens 262144 --output 4 --overlap --batches 1 --io-mode 32
+```
+
+确认 result.json 为 PASS，退出码为 0，dma-closed.json 为真且 driver-before.json 与 driver-after.json 一致。受限实验没有更改模型的原生上下文能力和设备授权边界。
