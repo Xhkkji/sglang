@@ -231,6 +231,8 @@ class SynchronousSparseExecutor:
                 self.host.v_buffer[layer][dst].copy_(v_pool[src], non_blocking=True)
             acknowledge(ledger, backups, self._event().synchronize if prepared.backups is None else lambda: None)
             ledger.release_working_set(prepared.reservation)
+            if ledger.history:
+                ledger.history.backup(self, layer)
             request.complete_layer(request.owner, prepared.step, layer)
             prepared.finished = True
             return LayerExecution(request.owner, prepared.step, layer, prepared.view, output,

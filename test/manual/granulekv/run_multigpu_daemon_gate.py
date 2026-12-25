@@ -15,6 +15,23 @@ SG = Path(__file__).resolve().parents[3]
 GKV = SG.parent / 'GranuleKV'
 DEPLOY = runpy.run_path(str(SG/'scripts/cache_deployment.py'))
 GPUS = DEPLOY["TP2_GPUS"]
+if os.environ.get("GKV_SEMANTIC_GPUS") == "0,1":
+    http_pair = (os.environ.get("GKV_SEMANTIC"), os.environ.get("GKV_LOOGLE_TASK")) == ("http", "serve")
+    demand_pair = (
+        os.environ.get("GKV_SEMANTIC") == "pressure"
+        and os.environ.get("GKV_ARM") == "demand"
+        and os.environ.get("GKV_DEMAND_POLICY") in {f"P{i}" for i in range(7)}
+        and not os.environ.get("GKV_LOOGLE_TASK")
+        and os.environ.get("GRANULEKV_TP_MODEL_GATE") == "1"
+        and os.environ.get("GRANULEKV_TP_PERFORMANCE") == "1"
+        and os.environ.get("GRANULEKV_TP_GATE_TOKENS") == "131072"
+    )
+    if not (http_pair or demand_pair):
+        raise ValueError("alternative pair requires semantic HTTP or the 128K demand gate")
+    GPUS = (
+        "GPU-c71993c2-1a63-2462-2d0c-33c8bf79108c",
+        "GPU-cfa93a9f-ec9d-4e1d-7130-4733ac28a5c4",
+    )
 
 
 def child(rank, deployment):
@@ -100,7 +117,7 @@ def main():
     DEPLOY["check_checkout"]()
     users=subprocess.check_output(['nvidia-smi','--query-compute-apps=gpu_uuid,pid','--format=csv,noheader'],text=True)
     if any(line.split(',')[0].strip() in GPUS for line in users.splitlines()):
-        raise RuntimeError('GPU2/3 busy')
+        raise RuntimeError('selected GPU pair busy')
     args.run.mkdir(parents=True,exist_ok=False)
     control=Path(tempfile.mkdtemp(prefix='gkv-tp2-',dir='/dev/shm'))
     deployment=control/'deployment.json'
@@ -185,11 +202,20 @@ args=NS(tp_size=2,pp_size=1,page_size=16,disable_cuda_graph=True,
     hicache_size=16*1024**3/1e9 if longest>65536 else 8,chunked_prefill_size=1024)
 validate_model(args,NS(hf_config=hf,dtype='bfloat16',context_len=max(16384,longest+max(output+32,2048))))
 from granulekv.multigpu.g202 import write_range
-checks=[capacity(hf.to_dict(),input_tokens=n,output_tokens=output,batch=2,
+if os.getenv("GKV_SNAPSHOT"):
+    if os.environ.get("GKV_ARM")!="demand" or counts!=[131072] or os.getenv("GKV_BOUNDED_BUILD"):
+        raise ValueError("invalid bounded experiment")
+    import sys
+    sys.path.insert(0,os.environ["GKV_MANUAL_DIR"])
+    from bounded_trial import preflight
+    checks=preflight(hf,leases,output)
+else:
+    checks=[capacity(hf.to_dict(),input_tokens=n,output_tokens=output,batch=2,
     rank_bytes=write_range(lease)[1],host_bytes=int(args.hicache_size*1e9),
     gpu_tokens=max(65536,longest+2048)) for n in counts for lease in leases]
 Path(os.environ['GRANULEKV_TP_GATE_RUN'],'preflight.json').write_text(json.dumps(checks,indent=2)+'\\n')
 '''
+        env["GKV_MANUAL_DIR"]=str(Path(__file__).parent.resolve())
         env['GRANULEKV_TP_GATE_RUN']=str(args.run)
         subprocess.run([sys.executable,'-c',check],env=env,check=True)
     if loogle:
@@ -204,7 +230,7 @@ Path(os.environ['GRANULEKV_TP_GATE_RUN'],'preflight.json').write_text(json.dumps
              '--gpu-uuid',env['CUDA_VISIBLE_DEVICES']]
     users = subprocess.check_output(['nvidia-smi', '--query-compute-apps=gpu_uuid,pid', '--format=csv,noheader'], text=True)
     if any(line.split(',')[0].strip() in GPUS for line in users.splitlines()):
-        raise RuntimeError('GPU2/3 became busy during preflight')
+        raise RuntimeError('selected GPU pair became busy during preflight')
     subprocess.run(mps+['start']+options,env=env,check=True)
     with (args.run/'owner.log').open('x') as log:
         owner_entry = ([str(GKV/'tests/manual/io_curve_owner.py')] if curve else
@@ -234,7 +260,7 @@ Path(os.environ['GRANULEKV_TP_GATE_RUN'],'preflight.json').write_text(json.dumps
                     '--deployment',str(deployment)],env=env,stdout=childlog,stderr=subprocess.STDOUT))
         # The paired PRP matrix has its own per-request progress watchdog.
         # Keep the DMA owner supervised through all measured requests.
-        matrix = model_gate and os.environ.get('GRANULEKV_TP_PRP_MATRIX') == '1'
+        matrix = model_gate and (os.environ.get('GRANULEKV_TP_PRP_MATRIX') == '1' or os.environ.get('GKV_SEMANTIC') == 'pressure')
         codes=[proc.wait() if curve or matrix or loogle else proc.wait(timeout=1800 if model_gate else 180) for proc in children]
         # Keep the launcher alive through owner teardown even if an engine
         # child fails. Exiting the outer command can make its supervisor reap

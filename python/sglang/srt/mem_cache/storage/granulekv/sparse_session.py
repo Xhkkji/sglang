@@ -105,11 +105,15 @@ class SparseSession:
         return tuple(p for p in predicted.history if p < immutable)
 
     def _acquire_pages(self, start, end):
+        base = (len(self.resources.keys)-len(self.resources.private_indices)//16
+                if getattr(self.resources.manager, "history", None) else 0)
+        if start < base:
+            raise RuntimeError("cannot overwrite shared history")
         for p in range(start, end):
             key = self.resources.keys[p]
             for ledger in self.resources.gpu.ledgers:
                 ledger.acquire(key, self.state.owner,
-                               int(self.resources.indices[p*16])//16, valid_tokens=0)
+                               int(self.resources.indices[(p-base)*16])//16, valid_tokens=0)
 
     def handoff(self, native_pool, native_indices):
         if self.phase is not Phase.RESERVED:

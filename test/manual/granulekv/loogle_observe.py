@@ -60,6 +60,8 @@ def install(coordinator=None, root=None):
         result = release(self, req)
         if row:
             row.update(retired=time.perf_counter(), output=len(req.output_ids))
+            if os.environ.get("GKV_SEMANTIC") == "http":
+                row["ids"] = list(req.output_ids)
             if req.rid in checks:
                 row["selection"] = checks.pop(req.rid).hexdigest()
                 row["ids"] = list(req.output_ids)

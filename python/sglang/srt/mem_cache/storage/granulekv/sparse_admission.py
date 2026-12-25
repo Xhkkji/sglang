@@ -43,10 +43,11 @@ class SparseAdmissionController:
         self.query_heads = query_heads
         self.max_query_tokens = max_query_tokens
         self.active: dict[str, SparseAdmission] = {}
+        self.bounded_tail = 0  # Enabled only by a verified SSD restore experiment.
         self.host_reserved = 0
         self.gpu_reserved = 0
 
-    def requirements(self, *, prompt_tokens: int, max_output_tokens: int):
+    def requirements(self, *, prompt_tokens: int, max_output_tokens: int, ssd_history=0):
         if min(prompt_tokens, max_output_tokens) <= 0:
             raise ValueError("Sparse request needs a nonempty prompt and output budget")
         host_pages = (prompt_tokens + max_output_tokens + self.config.page_size - 1) // self.config.page_size
@@ -55,7 +56,11 @@ class SparseAdmissionController:
         gpu_pages = self.config.working_set_bound(
             self.query_heads, self.max_query_tokens
         )
-        if host_pages > self.host_capacity or gpu_pages > self.gpu_capacity:
+        if ssd_history and (not self.bounded_tail
+                            or not 0 <= ssd_history < host_pages
+                            or ssd_history * self.config.page_size >= prompt_tokens):
+            raise RequestExceedsSparseCapacity("invalid sparse SSD history")
+        if host_pages - ssd_history > self.host_capacity or gpu_pages > self.gpu_capacity:
             raise RequestExceedsSparseCapacity(
                 f"request requires host/gpu pages {host_pages}/{gpu_pages}; "
                 f"per-request capacity is {self.host_capacity}/{self.gpu_capacity}"

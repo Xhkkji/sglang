@@ -8,6 +8,7 @@ import time
 
 SG=Path(__file__).resolve().parents[3]
 
+SEMANTIC = os.environ.get("GKV_SEMANTIC") == "pressure"
 PERFORMANCE = os.environ.get('GRANULEKV_TP_PERFORMANCE') == '1'
 OVERLAP = os.environ.get('GRANULEKV_TP_GATE_OVERLAP') == '1'
 PRP_MATRIX = os.environ.get("GRANULEKV_TP_PRP_MATRIX") == "1"
@@ -47,9 +48,15 @@ if PERFORMANCE and os.environ.get('GRANULEKV_TP_GATE_DIAGNOSTICS') == '1':
 if PERFORMANCE and __name__ == '__mp_main__':
     from multigpu_performance import install
     install()
-    if PRP_MATRIX:
+    if PRP_MATRIX or SEMANTIC:
         import prp_performance
         prp_performance.install()
+    if SEMANTIC:
+        if os.getenv("GKV_SNAPSHOT"):
+            from bounded_trial import install_lengths
+            install_lengths()
+        from semantic_online import install
+        install()
     if COLD_REPEATS:
         import cold_restore_gate
         cold_restore_gate.install()
@@ -83,17 +90,25 @@ def worker(run):
     longest=max(counts)
     results=dict(status='FAIL',model=model,dtype='bfloat16',tp_size=2,page_size=16,
                  output_tokens=output,real_ssd=True,overlap=OVERLAP,cases=[])
+    restore_only = SEMANTIC and os.getenv("GKV_SNAPSHOT")
+    if restore_only:
+        import bounded_prefix
+        from bounded_trial import budgets
+        native=bounded_prefix.check(Path(restore_only),ids[:longest],model)
+        (run/"ids.json").write_text(json.dumps(ids[:longest]))
+        (run/"trial.json").write_text(json.dumps(dict(name="full",check=False)))
+        (run/"read-mode").write_text("32 timed")
     engine=None
     try:
         # Leave room for the 128-output cancellation and >1024-token suffix
         # rejection probes; their requests must reach the Sparse admission gate.
         engine=sgl.Engine(model_path=model,dtype='bfloat16',tp_size=2,
-            context_length=max(16384,longest+max(output+32,2048)),max_total_tokens=max(65536,longest+2048),
+            context_length=max(16384,longest+max(output+32,2048)),max_total_tokens=budgets()[0] if restore_only else max(65536,longest+2048),
             max_running_requests=2,page_size=16,mem_fraction_static=.8,random_seed=42,
             attention_backend='dual_chunk_flash_attn',cache_io_backend='granulekv',
             disable_cuda_graph=True,disable_overlap_schedule=not OVERLAP,enable_mixed_chunk=False,
             chunked_prefill_size=1024,enable_hierarchical_cache=False,
-            hicache_size=(16*1024**3/1e9) if longest>65536 else 8,
+            hicache_size=budgets()[1] if restore_only else (16*1024**3/1e9) if longest>65536 else 8,
             hicache_mem_layout='layer_first',hicache_io_backend='kernel',
             hicache_host_memory_mode='cache',hicache_write_policy='write_through',
             incremental_streaming_output=False,stream_interval=1,dist_timeout=120)
@@ -119,6 +134,11 @@ def worker(run):
             results['status'] = 'PASS'
             return
         for count in counts:
+            if restore_only:
+                from semantic_pressure import benchmark
+                control("snapshot-import")
+                benchmark(engine,control,ids[:count],output,run,results,native)
+                continue
             assert engine.flush_cache()
             if TRACE:
                 io_trace.phase(run, count, 'populate')
@@ -129,6 +149,15 @@ def worker(run):
                 assert r['overlap'] == OVERLAP
                 assert r['catalog']['pages']==count//16 and r['io']['cpu_write_bytes']>0
                 assert r['sparse_reserved_gpu_tokens']==0
+            if SEMANTIC and os.getenv("GKV_BOUNDED_BUILD") == "1":
+                from bounded_prefix import seal
+                (run/"trial.json").write_text(json.dumps(dict(name="full",check=False)))
+                (run/"read-mode").write_text("32 timed")
+                control("cold")
+                assert all(r["verified_pages"]==8192 for r in control("verify")["ranks"])
+                control("snapshot-export")
+                seal(run,ids[:count],model,native)
+                continue
             if TRACE:
                 results['cases'].append(io_trace.measure(run,engine,control,ids[:count],output,populated))
                 (run/'partial.json').write_text(json.dumps(results,indent=2))
@@ -139,6 +168,8 @@ def worker(run):
                     from prp_performance import run as benchmark
                 if COLD_REPEATS:
                     from cold_restore_gate import run as benchmark
+                if SEMANTIC:
+                    from semantic_pressure import benchmark
                 benchmark(engine,control,ids[:count],output,run,results,native)
                 continue
             cold=control('cold')

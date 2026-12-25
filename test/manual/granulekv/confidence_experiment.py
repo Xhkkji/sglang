@@ -16,6 +16,7 @@ def parse(label, output):
         "solid": 0.0,
         "confidence10": 0.1,
         "confidence25": 0.25,
+        "semantic25": 0.25,
         "confidence50": 0.5,
     }.get(mode)
     if int(budget) not in (1024, 1152, 1280, 1536, 2135, 4096) or ratio is None:
@@ -23,7 +24,7 @@ def parse(label, output):
     return dict(
         label=label,
         pages=int(budget),
-        mode="confidence" if 0 < ratio < 1 else mode,
+        mode="confidence" if mode.startswith("confidence") else mode,
         ratio=ratio,
         output=output,
     )
@@ -197,7 +198,7 @@ def run(engine, control, ids, run, output, populate_s):
     reference = None
     for label in spec["trials"]:
         case = parse(label, output)
-        if case["mode"] == "confidence" and "ranking_error" in build:
+        if case["mode"] in ("confidence", "semantic25") and "ranking_error" in build:
             data["skipped"].append(label)
             save(progress, data)
             continue
