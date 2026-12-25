@@ -1,4 +1,4 @@
-**个人 fork 共享版本** · [合作者与 AI 交接](GRANULEKV_HANDOFF.md) · [GranuleKV 快速开始](GRANULEKV_QUICKSTART.md)
+**个人 fork 共享版本** · [合作者与 AI 交接](GRANULEKV_HANDOFF.md) · [受限缓存与语义预取进度](GRANULEKV_HANDOFF.md#本次同步) · [GranuleKV 快速开始](GRANULEKV_QUICKSTART.md)
 
 <div align="center" id="sglangtop">
 <img src="https://raw.githubusercontent.com/sgl-project/sglang/main/assets/logo.png" alt="logo" width="400" margin="10px"></img>
