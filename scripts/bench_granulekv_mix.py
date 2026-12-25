@@ -321,6 +321,8 @@ def main():
     parser.add_argument('--early-delivery',action='store_true',help='TP1 HTTP only: retire a final Decode before cold Extend')
     parser.add_argument('--worker', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if os.getenv("GKV_TP1_BOUNDED")=="1" and (args.stage!="prefix-reuse" or args.batches!=[1]):
+        parser.error("bounded TP1 only accepts prefix-reuse B1")
     if (os.environ.get('GRANULEKV_BOUNDED_DENSE')=='1' and args.policy!='dense-streaming'
             and not (args.worker and args.stage=='confidence' and args.batch_layout
                      and args.trials and all(x.endswith('-dense') for x in args.trials))):

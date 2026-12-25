@@ -158,6 +158,8 @@ def diagnostics(url, control, run, rows, *, ranks=2):
 
 
 def metrics(values):
+    if not len(values):
+        return None
     return dict(
         mean=float(np.mean(values)),
         p50=float(np.median(values)),
@@ -225,10 +227,13 @@ def replay(url, run, tok, rows, rate, label, *, model=MODEL):
     )
 
 
-def measure(url, run, data, control, tok, group, n, rate, label, *, bank=None):
+def measure(
+    url, run, data, control, tok, group, n, rate, label, *,
+    bank=None, partial=False, retained=False, trace_name=None, direct=False
+):
     from sglang.benchmark.datasets.frozen_prefix import FrozenPrefixDataset
 
-    path = data / f"{group}-{n}.json"
+    path = data / f"{group}-{trace_name or n}.json"
     rows = FrozenPrefixDataset(str(path), n).load(tok)
     # A negative rate is the fixed-interval correctness probe. Zero is saturation.
     if rate <= 0:
@@ -236,8 +241,14 @@ def measure(url, run, data, control, tok, group, n, rate, label, *, bank=None):
             row.timestamp = i * 250 if rate < 0 else 0
     for row in rows:
         row.extra_request_body["rid"] = label + "-" + row.extra_request_body["rid"]
-    before = control("corpus-group-" + group, label + "-before")
+    before = control("status" if retained else "corpus-group-" + group, label + "-before")
     for rank in before["ranks"]:
+        if retained:
+            ensure(
+                rank["host_free"] < rank["host_size"] and rank["gpu_size"] == 65536,
+                "expected retained corpus",
+            )
+            continue
         ensure(
             rank["host_free"] == rank["host_size"]
             and rank["gpu_free"] == rank["gpu_size"]
@@ -264,8 +275,7 @@ def measure(url, run, data, control, tok, group, n, rate, label, *, bank=None):
             stats["restores"] == stats["released"] == n
             and not stats.get("rejected")
             and not stats.get("populate_requests")
-            and io["gpu_read_bytes"] > 0
-            and io["cpu_read_bytes"] > 0
+            and (retained or (io["gpu_read_bytes"] > 0 and (io["cpu_read_bytes"] == 0 if direct else io["cpu_read_bytes"] > 0)))
             and not new["layer_completion"]["pending"]
             and not new["layer_completion"]["failed"],
             f"restore or drain failed {label}",
@@ -323,7 +333,7 @@ def measure(url, run, data, control, tok, group, n, rate, label, *, bank=None):
             )
         )
         seen.add(doc)
-    ensure(len(seen) == 4, "incomplete document group")
+    ensure(len(seen) == (load(path)["documents"] if group=="all" else 4), "incomplete document group")
     if bank:
         manifest_path = bank.manifest_path
     else:
@@ -346,9 +356,17 @@ def measure(url, run, data, control, tok, group, n, rate, label, *, bank=None):
         item["read_amplification"] = (
             io["gpu_read_bytes"] + io["cpu_read_bytes"]
         ) / item["unique_bytes"]
-        ensure(item["read_amplification"] >= 1, "incomplete cold SSD population")
+        if partial:
+            total = io["gpu_read_bytes"] + io["cpu_read_bytes"]
+            ensure(
+                total == io["readv_segments"] * 16384 == io["readv_commands"] * 32768,
+                "inconsistent partial read accounting",
+            )
+        elif not retained:
+            ensure(item["read_amplification"] >= 1, "incomplete cold SSD population")
     summary = dict(
         label=label,
+        retained=retained,
         group=group,
         requests=n,
         target_rps=rate,

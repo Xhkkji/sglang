@@ -79,6 +79,16 @@ class VllmMixPrefetch:
             ticket = page.pending
             if ticket is None:
                 continue
+            history = getattr(self.manager, "history", None)
+            if history:
+                history.stats["late_pages"] += 1
+                if ticket.dependency is history:
+                    history.progress(wait=True)
+                    continue
+            background = getattr(self.manager, "semantic_background", None)
+            if background is not None and background.join(ledger, key, self.request.owner):
+                self.stats["selected_background_joins"] += 1
+                continue
             entry = self.manager.pending_windows.get(ticket.dependency)
             if entry is None:
                 raise RuntimeError('shared page has an untracked pending transfer')
@@ -170,12 +180,17 @@ class VllmMixPrefetch:
                         window.backups.append((layer,key))
             else:
                 complement = self.partial.cpu_pages(layer, complement)
+                if ledger.history:
+                    complement = ledger.history.clip(self.partial, layer, complement)
             for p in complement:
                 key = self.keys[p]
                 page = ledger.pages[key]
                 if page.pending is None and not page.host_ready and not page.gpu_ready:
                     if not page.ssd_ready:
                         raise RuntimeError('CPU supplement has no committed SSD source')
+                    if ledger.history and not ledger.history.bind(key):
+                        # No ticket can finish during this synchronous loop.
+                        break
                     reads.append((layer,key))
                     host_only.append((layer,key))
         if reads:
@@ -227,6 +242,9 @@ class VllmMixPrefetch:
             self.backed_layers.update(range(window.plan.start,window.plan.end))
 
     def before_layer(self,layer,actual):
+        history = getattr(self.manager, "history", None)
+        if history:
+            history.progress()
         if self.step != self.request.step:
             raise RuntimeError('stale window step')
         start = layer//self.config.window_layers*self.config.window_layers
@@ -235,6 +253,8 @@ class VllmMixPrefetch:
         window = self.windows[start]
         self._complete(window, gpu_only=True)
         self._wait_pending(layer,[self.keys[p] for p in actual.history])
+        if history:
+            history.layers[layer].demand(self.keys[p] for p in actual.history)
         reservation = window.reservations.pop(layer,None)
         if reservation is not None:
             self.lease.ledgers[layer].release_working_set(reservation)
@@ -261,3 +281,11 @@ class VllmMixPrefetch:
 
     def close(self):
         self.drain()
+        history = getattr(self.manager, "history", None)
+        if history:
+            history.progress(wait=True)
+        # A sibling can hold tickets to the same leased pages. Close must
+        # reach quiescence even for cancellation of a non-producing owner.
+        background = getattr(self.manager, "semantic_background", None)
+        if background is not None:
+            background.progress(wait=True)

@@ -44,6 +44,8 @@ class SharedSparseResourceManager:
         self.catalog, self.gpu_pages = catalog, gpu_pages
         self.active, self.quarantine = {}, []
         self.host_indices = {}
+        self.tail_limit = getattr(self.admission, "bounded_tail", 0)
+        self.history = None
         from .sparse_tail import TailWriteback
         self.tail_writeback = TailWriteback(self)
         self.gpu = None
@@ -53,9 +55,14 @@ class SharedSparseResourceManager:
     def ensure_pool(self):
         if self.gpu is None:
             self.gpu = SparsePoolLease(self.allocator, self.gpu_pages, self.layers)
+            if self.tail_limit:
+                from .bounded_cache import HistoryPool
+                self.history = HistoryPool(host_resources(self.cache), self.gpu.ledgers,
+                                           self.tail_limit, self.catalog.runtime.gpu.layer_bytes[0])
 
     def try_acquire(self, owner, *, prompt_tokens, max_output_tokens, record, history_tokens):
-        pages, working = self.admission.requirements(prompt_tokens=prompt_tokens,max_output_tokens=max_output_tokens)
+        pages, working = self.admission.requirements(prompt_tokens=prompt_tokens,max_output_tokens=max_output_tokens,
+            ssd_history=history_tokens//16 if self.tail_limit else 0)
         if working * (len(self.active)+1) > self.gpu_pages:
             return None
         auxiliary = self.admission.auxiliary_bytes(pages)
@@ -70,7 +77,12 @@ class SharedSparseResourceManager:
         rid = json.dumps(['shared-sparse',owner.request,owner.generation])
         keys = dict(enumerate(shared))
         keys.update((p,PageKey(self.namespace,json.dumps([rid,p]),owner)) for p in range(n,pages))
-        missing = [key for key in shared if key not in self.host_indices]
+        if self.tail_limit:
+            if pages-n > self.tail_limit:
+                raise RequestExceedsSparseCapacity("private tail exceeds bounded reservation")
+            if pages-n + sum(len(r.private_indices)//16 for r in self.active.values()) > self.tail_limit:
+                return None
+        missing = [] if self.tail_limit else [key for key in shared if key not in self.host_indices]
         required = (len(missing)+pages-n)*16
         if required > host_resources(self.cache).available_size():
             if not self.active:
@@ -89,16 +101,24 @@ class SharedSparseResourceManager:
                 indices = host_resources(self.cache).alloc(16)
                 self.host_indices[key] = indices
             private = host_resources(self.cache).alloc((pages-n)*16)
-            indices = torch.cat([self.host_indices[k] for k in shared]+[private])
+            if private is None:
+                raise RuntimeError("private tail allocation failed after admission")
+            # In bounded mode only private pages have a cross-layer address.
+            indices = (private if self.tail_limit else
+                       torch.cat([self.host_indices[k] for k in shared]+[private]))
             for p,key in enumerate(shared):
                 for ledger in self.gpu.ledgers:
                     if key not in ledger.pages:
-                        ledger.acquire(key,owner,int(indices[p*16])//16,ssd_ready=True)
+                        ledger.acquire(key,owner,None if self.tail_limit else int(indices[p*16])//16,ssd_ready=True)
                     else:
-                        ledger.acquire(key,owner,int(indices[p*16])//16)
+                        ledger.acquire(key,owner,ledger.pages[key].host_slot if self.tail_limit else int(indices[p*16])//16)
             resource = SharedResources(self,owner,rid,self.gpu,indices,keys,
                                        prompt_tokens+max_output_tokens,private,auxiliary)
             self.admission.auxiliary_reserved += auxiliary
+            if self.history:
+                s = self.history.stats
+                s["private"] += pages-n
+                s["private_peak"] = max(s["private_peak"], s["private"])
             self.active[owner.request] = resource
             return resource
         except CapacityError:
@@ -119,6 +139,8 @@ class SharedSparseResourceManager:
             for key in own:
                 if key.private_owner == resource.owner:
                     ledger.discard_cancelled_private(key)
+        if self.history:
+            self.history.stats["private"] -= len(resource.private_indices)//16
         self.tail_writeback.retire(resource.rid)
         self.store.retire_shared(resource.rid)
         host_resources(self.cache).free(resource.private_indices)
@@ -138,9 +160,15 @@ class SharedSparseResourceManager:
                 page.gpu_slot = None
                 page.gpu_ready = False
             ledger.free = list(self.gpu.pages)
+            if ledger.history:
+                ledger.history.gpu_lru = None
+                ledger.history.hot.clear()
         if host:
             self.gpu.close(quiescent=True)
             self.gpu = None
             for indices in self.host_indices.values():
                 host_resources(self.cache).free(indices)
             self.host_indices.clear()
+            if self.history:
+                self.history.release()
+                self.history = None
