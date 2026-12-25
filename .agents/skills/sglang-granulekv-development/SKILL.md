@@ -84,7 +84,7 @@ description: 在 xhk 的 SGLang、GranuleKV 与 Strata 项目中执行计划、�
   合作交付仅从开发主线筛选本轮代码、测试、必要文档和 skill，保留合作主线已有改动。
   配对为 SGLang 个人 fork 的 `xhk/sglang-main` 与 GranuleKV 的 `main`。不得把实验记录
   或完整研发历史带入合作主线。未经授权不发布，不更新 SGLang 原 main，不推社区上游。
-  测试前核对两仓分支、提交和导入路径。复现从根目录 GRANULEKV_HANDOFF.md 开始。
+  测试前核对两仓分支、提交和导入路径。从 handoff/README.md 找到最新进度，按根目录 GRANULEKV_HANDOFF.md 复现。
   切换 GranuleKV 版本后重新构建对应的用户态扩展，核对实际动态库路径。
 - 原生 Strata 复现使用同一 sglang 目录下的 `xhk/sglang-strata-reproduction` 分支，
   使用独立用户 conda 环境 `sglang-strata-native-a40`，保持原生分支与 GranuleKV 隔离。

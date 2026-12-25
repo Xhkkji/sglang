@@ -4,48 +4,9 @@
 
 ## 本次同步
 
-**给合作者和 AI。** 先核对第 1 节的两仓版本。第一次接触项目时，读完本节后从第 3 节的只读检查开始。单卡先复现第 4～6 节，已有双卡结果的同学可以直接做下方的离线核对。无需切换到实验分支。研究选项均需显式开启，普通单卡、双卡 Mix 沿用原有行为。
+**[2026-12-26 · 受限缓存与语义预取](handoff/2026-12-26.md)** · [交接版本目录](handoff/README.md)
 
-**研究问题。** 当 GPU 与 CPU 合计也装不下全部历史 KV 时，哪些页应该提前放入 CPU，才能让下一次 Attention 省掉一次 SSD 补读？即使预测覆盖了一组里的大多数页，只剩一页也可能需要再次提交 IO 并等待。应分别统计提前读了多少、按需补了多少页、多少次仍需等待，以及整批实际用了多久。
-
-### 已交付的链路
-
-1. **数据准备与预测。** SSD 保留完整历史。对文档内的逻辑页按层建立 K 摘要、语义聚类和历史 Q 排名，索引保存在独立文件，不移动 SSD 数据。LooGLE 首问使用先验，只有正常结束的问题才更新共同访问记录。双卡由 rank 0 共享逻辑计划，两卡分别映射到本地 KV、独立提交并检查完成事件。
-2. **分层放置。** 首轮 GPU 预测集合不变。实验路线只挑部分补集页与 GPU 页混合提交，Decode 期间可以继续预热 CPU。同一前缀共享读量额度。每层可按需绑定 CPU 槽位，逐出时要有可靠 SSD 副本，读者、传输和预留中的页受到保护。GPU 与 CPU 可优先回收有另一份副本的页。CPU 只负责缓存和搬运。
-3. **实际计算。** 每层按真实 Q 重新选页。GPU 已有则复用，CPU 命中则搬到 GPU，仍缺失时复用在途读取或从 SSD 补读。实验只调整预取和替换，不能省略实际补读或完成等待。引擎管理请求、页引用和私有尾页，GranuleKV 负责异步传输与完成回执。
-
-### 如何理解当前结论
-
-以下是截至 12 月 24 日的阶段性验证，供选择基线。没有随仓发布模型、数据、索引、原始日志或运行产物。
-
-- **先看等量对照。** F0 按单页排序，F1 按原始组大小评分，F2 按本地尚缺页数动态评分。三者起始排名相同。96 问离线回放在 50% 预算上限、逐层逐期预取页数一致时，F1、F2 相对 F0 分别少 2.80%、2.67% 的非空补读。首问没有差异。回放假设同步完成，不能推断线上提速。
-- **再看实盘。** 双 A40、14B BF16、TP2，每卡 GPU/CPU KV 预算 6/4 GiB，128K 共用前缀、B2 各输出 64、固定 32 KiB、无历史驻留、整批含排空。纯 SSD、D4 渐进预热、F2 分别用时 67.19、73.01、75.10 秒。F2 比纯 SSD 少约一半补读页，但仅少 4.79% 的补读次数，额外预取和搬运仍有成本。这是一次固定输入验证，使用前缀 Q 代理，没有已完成的历史问答。不能据此分离排序贡献，也未证明稳定加速。
-- **连续请求仍需复查。** 8 问短测六路线输出一致，F2 完整提交的组中，仅约 6.3% 既按时到达又在下一次同层计算用到了补齐页。短测存在其他 GPU 进程，F0 与 F2 的提交节奏也不完全一致。更长的动态回放曾出现输出差异，匹配实际批次后抽查一致，根因尚未完全确定。输出对齐与相对全注意力的任务质量需分别验证。
-- **下一步。** 保留纯 SSD、D4 和 E1 作为线上对照，F0、F1 做等预取量消融。按问题、步和层统计消除与新增的整次补读。优先验证同文档顺序回访，检查首问过度留额、未用即逐出和 CPU 候选扫描。双卡 256K 以上仍需验证 DCA 跨段及独立临时区容量。6/4 GiB 是压力配置，扩大场景时按真实可用容量与去重工作集的比例重新设定。
-
-### 从哪里接手
-
-下列路径相对 SGLang 根目录。先按第 3 节准备 Python 依赖。下列检查不需要模型、GPU 或实盘数据。
-
-```bash
-T="$PWD/test/manual/granulekv"
-export PYTHONPATH="$PWD/python:$PWD/../GranuleKV/gids_module:$T${PYTHONPATH:+:$PYTHONPATH}"
-CUDA_VISIBLE_DEVICES='' python -m pytest -q "$T"/test_semantic*.py "$T/test_bounded_cache.py" "$T/test_residual.py" "$T/test_equal.py"
-python "$T/bounded_run.py" --help
-```
-
-- **只有单卡。** 7B FP16 先完成普通 Mix。第 6 节的显式置信度短测可加入 `1024-semantic25` 检查语义候选。已有获批 7B 持久池时，另可在单次 `--stage prefix-reuse` 命令前设置 `GKV_TP1_BOUNDED=1`，使用 `--tokens 262144 --output 4 --overlap --batches 1 --io-mode 32`，指定获批的 GPU 和新结果目录。该模式校验 256K 池，只测前 32K，比较直读、部分预取加 LRU 和联合替换。历史输出一致，固定位置候选只验证功能。不要据此推断 TP2 语义策略在单卡的性能。
-- **跟踪预测与放置。** 先看 [实验入口](test/manual/granulekv/bounded_run.py)、[在线适配](test/manual/granulekv/semantic_warmup_online.py) 和 [单卡适配](test/manual/granulekv/semantic_tp1.py)。在[引擎目录](python/sglang/srt/mem_cache/storage/granulekv/) 中，semantic_reuse.py 生成组，semantic_equal.py 管理分期额度与整组候选，bounded_cache.py 管理 CPU 槽位和逐出，sparse_background.py 管理在途读取。F 系列按 GPU 预测补集计，首轮 10%，每四个确认步调额，首问上限 25%，有已完成同文档历史后上限 50%。
-- **复核双卡。** [双卡说明](test/manual/granulekv/LOOGLE_TP2.md) 用于原有基线。受限实验另需已核准的持久前缀、匹配的 LooGLE 数据、索引、成本标定和冻结回放协议。固定 128K 用独立临时快照，HTTP 与固定输入不要交叉覆盖临时区。若已有授权共享的完整结果目录，使用下方只读工具。缺输入先运行单测，不重建他人的池。
-
-```bash
-python "$T/bounded_summary.py" "${RUN:?已关闭的受限双卡结果目录}"
-python ../GranuleKV/tests/manual/bounded_io.py "$RUN"
-# 仅用于包含 F0 和 F1 或 F2 的 HTTP 对照
-python "$T/equal_audit.py" "$RUN"
-```
-
-先检查两卡输出及选页，再核对 IO。即使预取总字节相同，若 `exact_schedule` 为假，也不能宣称排除了提交节奏的影响。数值定位见 [批次对齐工具](test/manual/granulekv/residual_numeric.py)，设备与回收见 [GranuleKV 交接](https://github.com/Xhkkji/GranuleKV/blob/main/SGLANG_HANDOFF.md)。
+进度和未决问题见日期页。下文保留现行复现步骤。
 
 ## 单机单卡复现
 
@@ -57,7 +18,7 @@ Qwen2.5-7B-Instruct · 单张 A40 · TP=1
 
 **按角色阅读**
 
-- 第一次拿到文档，先把第 9 节末尾的任务说明连同本文交给 AI。阅读第 1～3 节，先确认代码、数据和授权条件。
+- 初次使用先读第 1～3 节。仓库根目录 AGENTS.md 已为 AI 指定阅读顺序，第 9 节提供源码导航。
 - 负责运行，依次做第 4、5、6 节和第 8 节检查。已有持久池并需要打流时再做第 7 节。
 - 负责分析，直接用第 8 节离线检查结果，再按第 2、9 节追踪实现。
 
@@ -68,7 +29,7 @@ Qwen2.5-7B-Instruct · 单张 A40 · TP=1
 | SGLang，推理、选页和调度 | [xhk/sglang-main](https://github.com/Xhkkji/sglang/tree/xhk/sglang-main) |
 | GranuleKV，存储和异步 IO | [main](https://github.com/Xhkkji/GranuleKV/tree/main) |
 
-SGLang 原 `main` 保留上一版。独立实验经确认后合入两仓的 `xhk/GranuleKV-sglang-cache-linker`，再筛选本轮代码、测试和必要文档交付到上表分支。普通单卡和双卡 Mix 沿用原逻辑。仅复现单卡置信度时才需要第 6 节末尾的额外步骤。
+SGLang 原 `main` 不用于本次合作。独立实验经确认后合入两仓的 `xhk/GranuleKV-sglang-cache-linker`，再筛选本轮代码、测试和必要文档交付到上表分支。普通单卡和双卡 Mix 沿用原逻辑。单卡置信度和语义预取只在显式实验入口启用。
 
 两个仓库并排，目录名大小写必须一致。SGLang 取 Xhkkji 的 fork。以下仅适用于首次在自己的空目录准备源码。已有仓库先核对远端、分支、提交和工作区，不覆盖、不重复克隆。
 
@@ -134,7 +95,7 @@ bash scripts/run_cache_backend.sh granulekv --policy mix --task loogle --tp 1 --
 CUDA_VISIBLE_DEVICES='' PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 "$GKV_PYTHON" -m pytest -q --noconftest -p no:cacheprovider test/registered/unit/mem_cache/test_cache_launch_routes.py
 ```
 
-预览查看 `route.ready`、`missing_paths`、`model`、`gpu` 和 `command`。ready 只说明路线已实现，缺失列表为空也不能证明设备、输入哈希或授权有效。上述路由测试需要 pytest，本轮通过 32 项。两条含 Strata 的预留策略当前会拒绝运行。
+预览查看 `route.ready`、`missing_paths`、`model`、`gpu` 和 `command`。ready 只说明路线已实现，缺失列表为空也不能证明设备、输入哈希或授权有效。上述路由测试需要 pytest。两条含 Strata 的预留策略当前会拒绝运行。
 
 **环境准备顺序**
 
@@ -255,7 +216,7 @@ bash scripts/run_cache_backend.sh granulekv --policy mix --task loogle --tp 1 \
 
 这里启动的是**完整矩阵**，会做预检和标定。复用 12 篇文档的公共前缀，共 16255 个逻辑页、16233 个物理页。引擎真实计算问题后缀。用 SGLang 官方发流函数按固定轨迹请求本机流式 /generate。每组 4 篇，每篇 2 问，每问输出 32 token。组间清 GPU、CPU，组内允许复用。每档 24 个正式请求，共 48 个，速率分别为标定吞吐的 50% 和 90%。单卡正式预算为 40048 个 GPU token 槽、8 GiB CPU、最多 2 个活跃请求。
 
-查看 traffic.json 的速率、预算及分组，summary.json 的 low/high 吞吐、TTFT、ITL、排队、读放大和任务指标。吞吐按该组首个请求发出至最后响应完成计算。区分首次加载和同文档复用。12 月 16 日的 8 请求回归仅为固定速率短测，不能与完整矩阵混用。它的读放大为 1.0，但精确匹配率为 0，链路正常不代表问答质量达标。
+查看 traffic.json 的速率、预算及分组，summary.json 的 low/high 吞吐、TTFT、ITL、排队、读放大和任务指标。吞吐按该组首个请求发出至最后响应完成计算。区分首次加载和同文档复用。固定速率短测和完整矩阵分开报告。传输成功与问答质量分别验证。
 
 ## 8. 怎样判断跑通
 
@@ -320,12 +281,7 @@ PY
 
 该脚本的 LooGLE 分支专门检查正式两档，只有 high 的短测不能当正式结果提交。**实盘运行人还要确认**私有 MPS 已正常停止、libnvm 引用回到 0，driver-before.json 与 driver-after.json 一致。缺少 DMA 回执、进程异常或引用未释放时，停止后续硬件任务，保留结果目录和进程，联系设备负责人。不要强杀 daemon、清理 MPS、切换驱动或继续试跑。
 
-**1K/18 实测参照**　输入 token 摘要为 `6347d56eb946aedb5f6b9a487b8e6d5c2544a649be16ce26ab2ea95be45335e6`。Mix 冷 B2 首次读取中，SSD→CPU 为 24772608 字节、SSD→GPU 为 33030144 字节，3528 个逻辑片段合为 1764 条命令。以下为 12 月 16 日的历史参照，本轮复核了 Mix 的八份输出，便于定位版本、模型和选块差异。对照以同策略的一致性为准，跨策略输出可以不同。
-
-```text
-Mix        [8800,35,220,18,481,422,1154,6517,2954,323,6517,2954,220,18,481,422,19856,659]
-两种 Dense [8800,35,220,18,481,422,1154,6517,2954,1154,323,6517,2954,220,18,481,422,19856]
-```
+**1K/18 对齐原则**　先核对相同输入的摘要、模型、选页和冷热条件，再比较同策略的串行与合批输出。Mix 与 Dense 的结果可能不同。旧版样例输出仅供[历史排查](handoff/README.md)。
 
 ## 9. 交给 AI 的源码导航与排查顺序
 
@@ -342,11 +298,11 @@ Mix        [8800,35,220,18,481,422,1154,6517,2954,323,6517,2954,220,18,481,422,1
 | LooGLE 权重、分词或前缀不匹配 | [单卡预检](https://github.com/Xhkkji/sglang/blob/xhk/sglang-main/test/manual/granulekv/loogle_single.py) → G/loogle_tp1.py、loogle_corpus.py → [HTTP 回放](https://github.com/Xhkkji/sglang/blob/xhk/sglang-main/test/manual/granulekv/loogle_single_http.py)。检查模型路径、权重、轨迹、完整页与问题后缀 |
 | 只有部分结果、请求无进展 | 先看 exit.json、console.log、daemon.log、dma-closed.json。记录最后进展和错误，区分排队、IO、模型与退出阶段，不自行重启 |
 
-### 可以直接发给 AI 的任务说明
+### AI 复现与回报顺序
 
-> 请先读本文“本次同步”和两仓交接，说明已验证的链路、当前结论、限制和下一步，检查我的机器、账号、两个仓库的分支和提交、Python 依赖、权重、输入和缺失路径。先做只读检查、dry-run 与路由单测。请用自己的话复述从 Prefill 写回、冷热重置、混合读取、按需补取到尾页写回与释放的链路，并列出本机能完成及暂时缺条件的步骤。
+> 请先按两仓 AGENTS.md 阅读最新交接，说明已验证的链路、当前结论、限制和下一步，检查我的机器、账号、两个仓库的分支和提交、Python 依赖、权重、输入和缺失路径。先做只读检查、dry-run 与路由单测。请用自己的话复述从 Prefill 写回、冷热重置、混合读取、按需补取到尾页写回与释放的链路，并列出本机能完成及暂时缺条件的步骤。
 >
-> 在获得对应资源授权后按第 4～8 节逐项验证。先原生，再单卡 Mix 1024/18，再分层 Dense。长测与正式打流按已安排的时段执行。没有受审的 g202 部署时只做可执行的部分，给出要交给设备负责人的命令和所需材料。不要自行改代码、改分支、推送、改权限、切驱动、重建前缀或占用他人 GPU。任何一条实盘命令退出后先核对 DMA、MPS 和设备引用。
+> 仅在用户要求复现并获得对应资源授权后按第 4～8 节逐项验证。先原生，再单卡 Mix 1024/18，再分层 Dense。长测与正式打流按已安排的时段执行。没有受审的 g202 部署时只做可执行的部分，给出要交给设备负责人的命令和所需材料。不要自行改代码、改分支、推送、改权限、切驱动、重建前缀或占用他人 GPU。任何一条实盘命令退出后先核对 DMA、MPS 和设备引用。
 >
 > 最后按“已实测、仅静态检查、未验证”分别汇报，附两个 SHA、环境版本、命令、结果目录、实际输入摘要、输出一致性、冷读 CPU/GPU 字节、B2 合批证据、资源回收状态和首个失败位置。不要把历史参考值填作本机结果。
 

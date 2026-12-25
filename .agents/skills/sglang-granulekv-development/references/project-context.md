@@ -26,7 +26,7 @@
 
 ## 优先读取的状态文档（均相对 SGLang 根目录）
 
-- 先读 `GRANULEKV_HANDOFF.md`，再查 `GRANULEKV_QUICKSTART.md`。后者包含正式入口、复现配置和安全边界。
+- 先读 `handoff/README.md` 标记的最新版和 `GRANULEKV_HANDOFF.md`，再查 `GRANULEKV_QUICKSTART.md`。后者包含正式入口、复现配置和安全边界。
 - `test/manual/granulekv/TP1_REPRODUCTION.md` 与 `LOOGLE_TP2.md` 记录两种打流方案。
 - `python/sglang/srt/managers/strata_policy.py`：后端无关纯批次策略。
 - `python/sglang/srt/mem_cache/storage/granulekv/`：GranuleKV策略与引擎生命周期适配。
