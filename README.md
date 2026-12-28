@@ -1,4 +1,4 @@
-**GranuleKV 合作版** · [最新交接 2026-12-26](handoff/2026-12-26.md) · [版本目录](handoff/README.md) · [单卡复现](GRANULEKV_HANDOFF.md) · [快速开始](GRANULEKV_QUICKSTART.md)
+**GranuleKV 合作版** · [最新交接 2026-12-28](handoff/2026-12-28.md) · [版本目录](handoff/README.md) · [单卡复现](GRANULEKV_HANDOFF.md) · [快速开始](GRANULEKV_QUICKSTART.md)
 
 <div align="center" id="sglangtop">
 <img src="https://raw.githubusercontent.com/sgl-project/sglang/main/assets/logo.png" alt="logo" width="400" margin="10px"></img>
