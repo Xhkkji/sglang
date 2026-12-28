@@ -1,5 +1,7 @@
 # GranuleKV 与 SGLang 协作
 
+在 g202 为合作者准备环境、核对依赖或使用共享模型时，先读[g202 合作者环境交接](handoff/2026-12-28-g202.md)。只读复用依赖和权重，核实源码与扩展均来自当前用户的仓库。现有 SSD 设备锁绑定运行账号，不能另建锁。
+
 处理 GranuleKV 与 SGLang 集成、复现或进度同步时，先读 [handoff/README.md](handoff/README.md) 指向的**最新版**，再按需读[单卡复现手册](GRANULEKV_HANDOFF.md)和[项目 skill](.agents/skills/sglang-granulekv-development/SKILL.md)。
 
 - 两仓并排时同步读取 `../GranuleKV/handoff/README.md` 所指的最新版。旧版仅用于溯源。核对两个分支和提交，区分原 Mix、单卡功能回归和双卡语义实验。说明已有结论、未决问题与下一步，勿把离线命中率或历史实盘数据当成本机提速。

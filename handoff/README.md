@@ -1,5 +1,7 @@
 # SGLang 推理与预取交接目录
 
+**首次在 g202 接入**　[g202 合作者环境交接](2026-12-28-g202.md)（2026-12-28）。按账号隔离源码、缓存和输出，检查共享 Conda 与权重，再按需阅读复现手册。
+
 **最新版　[2026-12-28 · 新负载探索与多轮 Agent](2026-12-28.md)**
 
 合作分支固定为 SGLang `xhk/sglang-main` 和 GranuleKV `main`。先从上面的最新版了解进度和限制。要运行时再查[单卡复现手册](../GRANULEKV_HANDOFF.md)。两仓并排时，对应仓库的索引位于 `../GranuleKV/handoff/README.md`（从本仓根目录计算），也可查看[GranuleKV 在线索引](https://github.com/Xhkkji/GranuleKV/blob/main/handoff/README.md)。
