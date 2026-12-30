@@ -41,3 +41,27 @@ python "$T/capacity.py" --datasets "$D/views" --model "$GKV_MODEL_14B" --output 
 - subsets 中每组独立从空缓存开始。sensitivity 下的 pressure+small4、6、8 分别把 4 个较长会话与 small 前 4、6、8 个会话交错。long-first4 单独考察验证集的第一个四会话窗口，均使用清单顺序。每组重新按 token 和整条父前缀去重。
 - unique_gib 为本组整个过程出现过的完整页总量。预算键如 6/4 表示每 rank GPU 6 GiB 和 CPU 4 GiB。miss_fraction 的分母为重复读取次数，不含首次读取，reloaded_gib 为模拟重复读取超出两级缓存的累计流量。不能由它推出实盘流量或 SSD 分区需求。
 - 6/16、16/32 和 20/64 供跨容量推算。现有双卡受限 HTTP 入口仅允许 6/4、6/8 与 32 KiB 合并。使用 GranuleKV 的复查工具时，CPU 逐出且 GPU 仍有副本的次数、GPU 逐出后已有 CPU 就绪页的次数、两种逐出标记均出现后的缺页次数分别查看。后者只记录事件标记，不提供逐出先后或会话边界。
+
+## 2026-12-30 · 独立 TP2 Agent 回放
+
+`T` 指向本目录。先运行离线选样。按任务固定抽取两档各 64 个自然窗口。每段含历史快照与随后三次真实调用，窗口之间不做长度填充。64K 仅供容量估算。
+
+```bash
+python "$T/scale.py" --datasets "$GKV_DATASETS" --model "$GKV_MODEL_14B" --output "$D/sizing"
+```
+
+以下步骤仅供已获 g202 实盘授权的操作者使用。必须先核对两仓分支、SSD49 绑定和独占状态、可写临时区、原前缀注册、空闲 GPU UUID、原生库及 MPS。按交接文档准备环境，输出放在权限受限的独立新目录，含输入 token，禁止提交。运行会覆盖 TP2 临时区，不能与其他 SSD49 作业并行。
+
+```bash
+python "$T/../agent_run.py" --input "$GKV_DATASETS/swe-smith/subsets/smoke/frozen.jsonl" \
+  --run "$D/replay" --budget 16/32 --pair 2,3 --route LRU --sessions 2 --calls 2 --output 4 --cancel
+python "$SGLANG_GRANULEKV_ROOT/tests/manual/agent_audit.py" "$D/replay"
+```
+
+- 独立入口固定 BF16、page16、32 KiB 合并、原生 overlap、单会话在途上限 1，按轮交错串行。每 rank 的 GPU/CPU 预算以 GiB 指定。LRU 只按需备份，mix 向 CPU 预取 GPU 预测集的补集。无 Strata。所选输入和输出合计不得超过 32768，首轮必须装入原生池。预检按每会话最大历史及 192 个尾页与较小的临时区核对。
+- 原生 Prefill 首次创建 SSD 快照，清空两级缓存并逐字节复查，再以本地流式 /generate 重放。下一轮采用录制的消息，历史只复用与实际执行一致的完整页。保护上一段完整输入，允许生成部分分叉。长增量分成最多 1024 token 的独立请求，中间采样丢弃。每段都做空闲校验。时间包含额外请求、摘要复制和校验成本，不能用作线上 Agent 性能。
+- 版本在本次进程中有效。取消不推进版本，两个 rank 确认已完成后发布。最后再次清空 GPU 和 CPU，回读各会话最终版本新增页并检查原始 KV 字节。结束核对两端 DMA、控制器、MPS、引用计数与设备绑定。遇到关闭不明时保留现场，勿重启或强杀。未接入正式服务和跨进程历史目录。
+
+长输入使用 `--input "$D/sizing/32K.jsonl"`。功能组选择 `--budget 20/64 --sessions 2 --calls 3 --output 4 --route mix`。缩比压力组选择 `--budget 6/4 --sessions 7 --calls 2 --output 8 --route mix`。这两组均不传 `--cancel`。每次换用新运行目录，可通过 `--port` 指定空闲的本地 HTTP 端口。FlashInfer 仅在 Agent 子进程使用 512 MiB 工作区，计入准入预留，通用路径仍为 128 MiB。
+
+核验输出的 `traffic` 对未取消的回放按轮汇总读量，排除建池与校验。按会话扣除每个进入可读历史的页至多一次首次装入，得到全程重复流量下界。取消会引入额外访问，故取消样本不提供此项。层级缺页组按真实选页后需 SSD 的层与执行步计，包含 overlap 超前步，不等于物理命令或主机等待次数。

@@ -26,8 +26,8 @@ if os.environ.get("GKV_SEMANTIC_GPUS") == "0,1":
         and os.environ.get("GRANULEKV_TP_PERFORMANCE") == "1"
         and os.environ.get("GRANULEKV_TP_GATE_TOKENS") == "131072"
     )
-    if not (http_pair or demand_pair):
-        raise ValueError("alternative pair requires semantic HTTP or the 128K demand gate")
+    if not (http_pair or demand_pair or os.environ.get("GKV_AGENT")):
+        raise ValueError("alternative pair requires a reviewed HTTP, Agent or demand gate")
     GPUS = (
         "GPU-c71993c2-1a63-2462-2d0c-33c8bf79108c",
         "GPU-cfa93a9f-ec9d-4e1d-7130-4733ac28a5c4",
@@ -102,6 +102,13 @@ def main():
     sys.path.insert(0, str(GKV/'gids_module'))
     from granulekv.multigpu.g202 import g202_leases
     curve = args.curve_trace is not None
+    agent = os.environ.get("GKV_AGENT")
+    if agent and (curve or args.rank is not None or not args.run or not args.run.is_absolute()
+                  or any(os.getenv(k) for k in ("GKV_LOOGLE_TASK", "GKV_SEMANTIC", "GKV_SNAPSHOT",
+                      "GKV_BOUNDED_BUILD", "GKV_ARM", "GRANULEKV_TP_PRP_MATRIX"))
+                  or [os.getenv("GRANULEKV_TP_" + k) for k in
+                      ("MODEL_GATE", "GATE_TOKENS", "GATE_OUTPUT", "GATE_OVERLAP")] != ["1","32768","512","1"]):
+        p.error("Agent replay requires its dedicated TP2 model gate")
     if curve:
         if (not args.run or not args.run.is_absolute() or args.rank is not None
                 or os.environ.get('GRANULEKV_TP_MODEL_GATE') == '1'):
@@ -200,6 +207,12 @@ args=NS(tp_size=2,pp_size=1,page_size=16,disable_cuda_graph=True,
     enable_hierarchical_cache=False,enable_mixed_chunk=False,
     speculative_algorithm=None,attention_backend='dual_chunk_flash_attn',
     hicache_size=16*1024**3/1e9 if longest>65536 else 8,chunked_prefill_size=1024)
+gpu_tokens=max(65536,longest+2048)
+if os.getenv("GKV_AGENT"):
+    import sys
+    sys.path.insert(0,os.environ["GKV_MANUAL_DIR"])
+    from agent_run import budget
+    gpu_tokens,args.hicache_size=budget(json.loads(os.environ["GKV_AGENT"]))
 validate_model(args,NS(hf_config=hf,dtype='bfloat16',context_len=max(16384,longest+max(output+32,2048))))
 from granulekv.multigpu.g202 import write_range
 if os.getenv("GKV_SNAPSHOT"):
@@ -212,12 +225,15 @@ if os.getenv("GKV_SNAPSHOT"):
 else:
     checks=[capacity(hf.to_dict(),input_tokens=n,output_tokens=output,batch=2,
     rank_bytes=write_range(lease)[1],host_bytes=int(args.hicache_size*1e9),
-    gpu_tokens=max(65536,longest+2048)) for n in counts for lease in leases]
+    gpu_tokens=gpu_tokens) for n in counts for lease in leases]
 Path(os.environ['GRANULEKV_TP_GATE_RUN'],'preflight.json').write_text(json.dumps(checks,indent=2)+'\\n')
 '''
         env["GKV_MANUAL_DIR"]=str(Path(__file__).parent.resolve())
         env['GRANULEKV_TP_GATE_RUN']=str(args.run)
         subprocess.run([sys.executable,'-c',check],env=env,check=True)
+    if agent:
+        subprocess.run([sys.executable, str(Path(__file__).with_name("agent_run.py")), "check"],
+                       env=env, check=True)
     if loogle:
         subprocess.run([sys.executable, str(Path(__file__).with_name("loogle_run.py")), "check"],
                        env=env, check=True)
@@ -249,7 +265,7 @@ Path(os.environ['GRANULEKV_TP_GATE_RUN'],'preflight.json').write_text(json.dumps
         children=[]
         if model_gate:
             model_log=(args.run/'model.log').open('x')
-            command=[sys.executable,'-u',str(Path(__file__).with_name('loogle_run.py' if loogle else 'run_multigpu_model_gate.py')),
+            command=[sys.executable,'-u',str(Path(__file__).with_name('agent_run.py' if agent else 'loogle_run.py' if loogle else 'run_multigpu_model_gate.py')),
                      '--worker',str(args.run)]
             children.append(subprocess.Popen(command,env=env,stdout=model_log,stderr=subprocess.STDOUT))
         else:
@@ -261,7 +277,7 @@ Path(os.environ['GRANULEKV_TP_GATE_RUN'],'preflight.json').write_text(json.dumps
         # The paired PRP matrix has its own per-request progress watchdog.
         # Keep the DMA owner supervised through all measured requests.
         matrix = model_gate and (os.environ.get('GRANULEKV_TP_PRP_MATRIX') == '1' or os.environ.get('GKV_SEMANTIC') == 'pressure')
-        codes=[proc.wait() if curve or matrix or loogle else proc.wait(timeout=1800 if model_gate else 180) for proc in children]
+        codes=[proc.wait() if curve or matrix or loogle or agent else proc.wait(timeout=1800 if model_gate else 180) for proc in children]
         # Keep the launcher alive through owner teardown even if an engine
         # child fails. Exiting the outer command can make its supervisor reap
         # remaining descendants before the driver's close receipt is emitted.
@@ -287,7 +303,7 @@ Path(os.environ['GRANULEKV_TP_GATE_RUN'],'preflight.json').write_text(json.dumps
     for name in (('deployment.json',) if model_gate else ('result-rank-0.json','result-rank-1.json','deployment.json')):
         (args.run/name).write_bytes((control/name).read_bytes())
     (args.run/'owner-closed.json').write_bytes((control/'control'/'owner-closed.json').read_bytes())
-    if curve or loogle:
+    if curve or loogle or agent:
         for rank in (0,1):
             receipt=control/'control'/f'rank-{rank}'/'rank-closed.json'
             record=json.loads(receipt.read_text())

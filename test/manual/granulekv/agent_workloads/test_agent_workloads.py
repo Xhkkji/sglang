@@ -165,3 +165,32 @@ def test_cohorts_share_prefix_ids_and_exclude_same_task(monkeypatch):
     sets["small"][0] = rows[0]
     with pytest.raises(ValueError, match="repeated task"):
         capacity.sensitivity("offline", sets)
+
+
+def test_scale_snapshot_preserves_turns_and_task_split(tmp_path):
+    import gzip
+
+    from scale import select
+
+    path = tmp_path / "sample.jsonl.gz"
+    with gzip.open(path, "wt") as stream:
+        for i, (split_name, task, last) in enumerate(
+            [
+                ("screen", "a", 110),
+                ("screen", "a", 120),
+                ("screen", "b", 126),
+                ("validation", "c", 120),
+            ]
+        ):
+            row = dict(
+                task=task,
+                session=str(i),
+                split=split_name,
+                calls=[dict(prompt_tokens=n, output_tokens=4) for n in (16, 100, last)],
+            )
+            stream.write(json.dumps(row) + "\n")
+    rows = select(path, 100, 128, 4, 2, "screen")
+    assert len(rows) == 1
+    assert rows[0]["task"] == "a" and rows[0]["start"] == 1
+    assert rows[0]["calls"][0]["prompt_tokens"] == 100
+    assert select(path, 100, 128, 4, 2, "validation")[0]["task"] == "c"
