@@ -118,7 +118,11 @@ class GranuleKVRuntime:
             excluded = excluded_slots(self.config, self.gpu.page_bytes, self.store.capacity, registry())
             if hasattr(io, "corpus_build"):
                 from granulekv.multigpu.g202 import PAGE_BYTES, POOL_END
-                if self.gpu.page_bytes != PAGE_BYTES or self.store.capacity != POOL_END:
+                expected = POOL_END
+                if getattr(io, "mapped_scratch", False):
+                    from granulekv.multigpu.g202_extents import RANK_SIZE
+                    expected = RANK_SIZE // PAGE_BYTES
+                if self.gpu.page_bytes != PAGE_BYTES or self.store.capacity != expected:
                     raise ValueError("unexpected TP2 corpus geometry")
             if hasattr(io, "write_range"):
                 excluded.update(outside_writable_slots(self.config, self.gpu.page_bytes,

@@ -25,10 +25,10 @@ class AttentionResult:
 
 
 class CompactAttention:
-    def __init__(self, device):
+    def __init__(self, device, *, workspace_bytes=128 * 1024**2):
         from flashinfer import BatchPrefillWithPagedKVCacheWrapper
 
-        self.workspace = torch.empty(128 * 1024 * 1024, dtype=torch.uint8, device=device)
+        self.workspace = torch.empty(workspace_bytes, dtype=torch.uint8, device=device)
         self.wrapper = BatchPrefillWithPagedKVCacheWrapper(
             self.workspace, kv_layout="NHD", backend="fa2"
         )

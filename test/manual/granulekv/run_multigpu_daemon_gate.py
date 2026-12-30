@@ -26,8 +26,8 @@ if os.environ.get("GKV_SEMANTIC_GPUS") == "0,1":
         and os.environ.get("GRANULEKV_TP_PERFORMANCE") == "1"
         and os.environ.get("GRANULEKV_TP_GATE_TOKENS") == "131072"
     )
-    if not (http_pair or demand_pair):
-        raise ValueError("alternative pair requires semantic HTTP or the 128K demand gate")
+    if not (http_pair or demand_pair or os.environ.get("GKV_AGENT") or "--check-ssd49-489" in sys.argv):
+        raise ValueError("alternative pair requires a reviewed HTTP, Agent or demand gate")
     GPUS = (
         "GPU-c71993c2-1a63-2462-2d0c-33c8bf79108c",
         "GPU-cfa93a9f-ec9d-4e1d-7130-4733ac28a5c4",
@@ -46,12 +46,21 @@ def child(rank, deployment):
     gr, go = c.region(c.gpu_tensors[0].data_ptr(), c.gpu_tensors[0].nbytes)
     base, count = c.write_range
     raw = host.view(torch.uint8)
-    raw[:1200*4096].copy_((torch.arange(1200*4096,dtype=torch.int64)*17+rank*83).to(torch.uint8))
-    expected = raw[:1200*4096].clone()
+    if c.mapped_scratch:
+        from granulekv.multigpu.g202_extents import COUNT, EXTENT
+        offsets = [i * EXTENT + d for i in range(COUNT) for d in (0, EXTENT-4096)]
+        # A distinct int32 marker for each rank/extent/edge detects aliasing.
+        raw[:len(offsets)*4096].view(torch.int32).view(-1,1024).copy_(
+            (torch.arange(len(offsets), dtype=torch.int32) + 1000*(rank+1))[:,None])
+    else:
+        offsets = [i*4096 for i in range(1200)]
+        raw[:1200*4096].copy_((torch.arange(1200*4096,dtype=torch.int64)*17+rank*83).to(torch.uint8))
+    n = len(offsets)
+    expected = raw[:n*4096].clone()
     observations=[]
     def submit(op, entries):
         return c.submit(dict(operations=[op]*len(entries),
-            ssd_byte_offsets=[base+i*4096 for i,_,_ in entries],
+            ssd_byte_offsets=[base+offsets[i] for i,_,_ in entries],
             region_ids=[r for _,r,_ in entries],region_offsets=[o for _,_,o in entries],
             lengths=[4096]*len(entries)))
     def wait(handle):
@@ -61,17 +70,17 @@ def child(rank, deployment):
             if status.ready:
                 c.client.complete(handle); return
             time.sleep(.001)
-    wait(submit(1, [(i,hr,ho+i*4096) for i in range(1200)]))
-    raw[:1200*4096].fill_(0)
+    wait(submit(1, [(i,hr,ho+i*4096) for i in range(n)]))
+    raw[:n*4096].fill_(0)
     c.gpu_tensors[0].view(torch.uint8).fill_(0)
     torch.cuda.synchronize()
     wait(submit(0, [(i,gr,go+i*4096) if i%2==0 else (i,hr,ho+i*4096)
-                    for i in range(1200)]))
+                    for i in range(n)]))
     gpu = c.gpu_tensors[0].view(torch.uint8).cpu()
-    for i in range(1200):
+    for i in range(n):
         actual = gpu if i%2==0 else raw
         assert torch.equal(actual[i*4096:(i+1)*4096],expected[i*4096:(i+1)*4096])
-    handles=[submit(0,[(i,hr,ho+i*4096) for i in range(a,b)]) for a,b in ((0,600),(600,1200))]
+    handles=[submit(0,[(i,hr,ho+i*4096) for i in range(a,b)]) for a,b in ((0,n//2),(n//2,n))]
     for h in handles: wait(h)
     assert torch.equal(raw[:len(expected)],expected)
     # Reject sibling/protected writes before native submission.
@@ -86,13 +95,15 @@ def child(rank, deployment):
         else: raise AssertionError('unsafe descriptor accepted')
     c.close()
     (Path(deployment).parent/f'result-rank-{rank}.json').write_text(json.dumps(dict(
-        status='PASS',rank=rank,datatype='bfloat16_bits',bytes=1200*4096,
+        status='PASS',rank=rank,datatype='bfloat16_bits',bytes=n*4096,
         mixed=True,concurrent_requests=2,partial_gpu_seen=(True,False) in observations,
         dma_closed=True),indent=2)+'\n')
 
 
 def main():
     p=argparse.ArgumentParser()
+    p.add_argument('--check-ssd49-489', action='store_true',
+                   help='Overwrite the first and last 4 KiB of each mapped TP2 scratch extent')
     p.add_argument('--rank',type=int)
     p.add_argument('--deployment',type=Path)
     p.add_argument('--run',type=Path)
@@ -102,6 +113,16 @@ def main():
     sys.path.insert(0, str(GKV/'gids_module'))
     from granulekv.multigpu.g202 import g202_leases
     curve = args.curve_trace is not None
+    agent = os.environ.get("GKV_AGENT")
+    if args.check_ssd49_489 and (agent or curve or os.environ.get('GRANULEKV_TP_MODEL_GATE')
+                               or os.environ.get("GKV_LOOGLE_TASK")):
+        p.error("extent check requires a dedicated IO gate")
+    if agent and (curve or args.rank is not None or not args.run or not args.run.is_absolute()
+                  or any(os.getenv(k) for k in ("GKV_LOOGLE_TASK", "GKV_SEMANTIC", "GKV_SNAPSHOT",
+                      "GKV_BOUNDED_BUILD", "GKV_ARM", "GRANULEKV_TP_PRP_MATRIX"))
+                  or [os.getenv("GRANULEKV_TP_" + k) for k in
+                      ("MODEL_GATE", "GATE_TOKENS", "GATE_OUTPUT", "GATE_OVERLAP")] != ["1","32768","512","1"]):
+        p.error("Agent replay requires its dedicated TP2 model gate")
     if curve:
         if (not args.run or not args.run.is_absolute() or args.rank is not None
                 or os.environ.get('GRANULEKV_TP_MODEL_GATE') == '1'):
@@ -123,6 +144,12 @@ def main():
     deployment=control/'deployment.json'
     data=dict(version=1,bdf='0000:49:00.0',serial='PHAO235601Q31P9EGN',tp_size=2,
         deployment_id=uuid.uuid4().hex,ranks=[asdict(x) for x in g202_leases(GPUS)])
+    if args.check_ssd49_489 or (agent and json.loads(agent).get("ssd_pool", "legacy") != "legacy"):
+        from granulekv.multigpu.g202_extents import DIGEST, POOL, mapped_leases
+        if agent and json.loads(agent)["ssd_pool"] != POOL:
+            p.error("unknown Agent SSD pool")
+        data.update(version=2, ssd_pool=POOL, map_sha256=DIGEST,
+                    ranks=[asdict(x) for x in mapped_leases(GPUS)])
     loogle = os.environ.get("GKV_LOOGLE_TASK")
     if loogle:
         if loogle not in ("build", "verify", "serve") or curve or os.environ.get("GRANULEKV_TP_MODEL_GATE") != "1":
@@ -150,6 +177,9 @@ for key, path in paths.items():
         raise RuntimeError(f'wrong {key} checkout: {path}')
 if not (g/'gids_module/granulekv/multigpu').is_dir() or not hasattr(native, 'SharedController'):
     raise RuntimeError('Rebuild the GranuleKV multi-GPU extension before running TP2')
+if sys.argv[2] == "2":
+    if not hasattr(granulekv_native.GranuleKVIO, "set_extent_map"):
+        raise RuntimeError("rebuild GranuleKV with SSD extent support")
 def revision(repo):
     def git(*args):
         return subprocess.check_output(['git', '-C', str(repo), *args], text=True).strip()
@@ -163,7 +193,7 @@ output.with_name('sglang-version.json').write_text(json.dumps(engine, indent=2))
 output.with_name('granulekv-version.json').write_text(json.dumps(version, indent=2))
 Path(sys.argv[1]).write_text(json.dumps(paths, default=str, indent=2))
 """
-    subprocess.run([sys.executable,'-c',check_paths,str(args.run/'paths.json')],env=env,check=True)
+    subprocess.run([sys.executable,'-c',check_paths,str(args.run/'paths.json'),str(data['version'])],env=env,check=True)
     model_gate=os.environ.get('GRANULEKV_TP_MODEL_GATE')=='1'
     if model_gate:
         runpy.run_path(str(SG/'scripts/dependencies/flashinfer-4401/runtime.py'))['configure'](env)
@@ -200,6 +230,12 @@ args=NS(tp_size=2,pp_size=1,page_size=16,disable_cuda_graph=True,
     enable_hierarchical_cache=False,enable_mixed_chunk=False,
     speculative_algorithm=None,attention_backend='dual_chunk_flash_attn',
     hicache_size=16*1024**3/1e9 if longest>65536 else 8,chunked_prefill_size=1024)
+gpu_tokens=max(65536,longest+2048)
+if os.getenv("GKV_AGENT"):
+    import sys
+    sys.path.insert(0,os.environ["GKV_MANUAL_DIR"])
+    from agent_run import budget
+    gpu_tokens,args.hicache_size=budget(json.loads(os.environ["GKV_AGENT"]))
 validate_model(args,NS(hf_config=hf,dtype='bfloat16',context_len=max(16384,longest+max(output+32,2048))))
 from granulekv.multigpu.g202 import write_range
 if os.getenv("GKV_SNAPSHOT"):
@@ -212,12 +248,15 @@ if os.getenv("GKV_SNAPSHOT"):
 else:
     checks=[capacity(hf.to_dict(),input_tokens=n,output_tokens=output,batch=2,
     rank_bytes=write_range(lease)[1],host_bytes=int(args.hicache_size*1e9),
-    gpu_tokens=max(65536,longest+2048)) for n in counts for lease in leases]
+    gpu_tokens=gpu_tokens) for n in counts for lease in leases]
 Path(os.environ['GRANULEKV_TP_GATE_RUN'],'preflight.json').write_text(json.dumps(checks,indent=2)+'\\n')
 '''
         env["GKV_MANUAL_DIR"]=str(Path(__file__).parent.resolve())
         env['GRANULEKV_TP_GATE_RUN']=str(args.run)
         subprocess.run([sys.executable,'-c',check],env=env,check=True)
+    if agent:
+        subprocess.run([sys.executable, str(Path(__file__).with_name("agent_run.py")), "check"],
+                       env=env, check=True)
     if loogle:
         subprocess.run([sys.executable, str(Path(__file__).with_name("loogle_run.py")), "check"],
                        env=env, check=True)
@@ -249,19 +288,20 @@ Path(os.environ['GRANULEKV_TP_GATE_RUN'],'preflight.json').write_text(json.dumps
         children=[]
         if model_gate:
             model_log=(args.run/'model.log').open('x')
-            command=[sys.executable,'-u',str(Path(__file__).with_name('loogle_run.py' if loogle else 'run_multigpu_model_gate.py')),
+            command=[sys.executable,'-u',str(Path(__file__).with_name('agent_run.py' if agent else 'loogle_run.py' if loogle else 'run_multigpu_model_gate.py')),
                      '--worker',str(args.run)]
             children.append(subprocess.Popen(command,env=env,stdout=model_log,stderr=subprocess.STDOUT))
         else:
             entry = str(GKV/'tests/manual/io_curve.py') if curve else __file__
             for rank in range(2):
+                flags = ['--check-ssd49-489'] if args.check_ssd49_489 else []
                 childlog=(args.run/f'client-{rank}.log').open('x')
-                children.append(subprocess.Popen([sys.executable,'-u',entry,'--rank',str(rank),
+                children.append(subprocess.Popen([sys.executable,'-u',entry,*flags,'--rank',str(rank),
                     '--deployment',str(deployment)],env=env,stdout=childlog,stderr=subprocess.STDOUT))
         # The paired PRP matrix has its own per-request progress watchdog.
         # Keep the DMA owner supervised through all measured requests.
         matrix = model_gate and (os.environ.get('GRANULEKV_TP_PRP_MATRIX') == '1' or os.environ.get('GKV_SEMANTIC') == 'pressure')
-        codes=[proc.wait() if curve or matrix or loogle else proc.wait(timeout=1800 if model_gate else 180) for proc in children]
+        codes=[proc.wait() if curve or matrix or loogle or agent else proc.wait(timeout=1800 if model_gate else 180) for proc in children]
         # Keep the launcher alive through owner teardown even if an engine
         # child fails. Exiting the outer command can make its supervisor reap
         # remaining descendants before the driver's close receipt is emitted.
@@ -287,7 +327,7 @@ Path(os.environ['GRANULEKV_TP_GATE_RUN'],'preflight.json').write_text(json.dumps
     for name in (('deployment.json',) if model_gate else ('result-rank-0.json','result-rank-1.json','deployment.json')):
         (args.run/name).write_bytes((control/name).read_bytes())
     (args.run/'owner-closed.json').write_bytes((control/'control'/'owner-closed.json').read_bytes())
-    if curve or loogle:
+    if curve or loogle or agent or args.check_ssd49_489:
         for rank in (0,1):
             receipt=control/'control'/f'rank-{rank}'/'rank-closed.json'
             record=json.loads(receipt.read_text())
