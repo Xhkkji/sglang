@@ -116,3 +116,16 @@ python "$T/../agent_replay.py" "$RUN"
 ```bash
 python "$SGLANG_GRANULEKV_ROOT/tests/manual/agent_signal_audit.py" "$RUN" --against "$REFERENCE"
 ```
+
+核验后用 `python "$T/../agent_screen.py" "$RUN"` 回放本组固定 W3 输入。
+保留原始历史 Q 25% 作为 P0。split 单独扣留可用预取额度的 10% 给 Decode，
+P1 加入前一段尾部查询投票，P2 加入同层上一 token 各头 33～64 名，
+P3 结合边界变化和当前步窗口前一层分数，P4 基于已完成轮次的共同访问组优先补齐。
+P3-K 与 P3-text 仅分别评估增加 K 聚类和 BM25 特征的边际贡献。
+各层当前真实 Q 只作标签。固定快照以 split 驻留为准，动态回放逐方案更新 CPU LRU，
+GPU 需求固定，滚动候选保守排除本段已观察到的 GPU 驻留和访问。候选假设立即完成。
+
+前 16 个会话选方案及两层或四层窗口，后 8 个会话独立验证。比较实际预取字节差在
+2% 内的路线，按净减少补读组、补读页、总可变读量依次筛选。两组净减少均为正才实测。
+oracle 只估计缺页集合已知时的聚合机会。projected_submissions 计入新增滚动提交，
+不含不变的首次预取。以上均为离线估计，不能据此推断硬件延迟。
