@@ -35,6 +35,7 @@ class MultiGPUConnector(DaemonConnector):
         lease = leases[rank]
         from granulekv.multigpu.g202 import write_range
         self.corpus_build = data.get("loogle") == "build"
+        self.mapped_scratch = data["version"] == 2
         self.write_range = write_range(lease, building=self.corpus_build)
         self.identity = identity(data, lease)
         self.device, self.dtype = torch.device(device), dtype
