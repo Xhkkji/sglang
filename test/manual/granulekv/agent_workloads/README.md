@@ -65,3 +65,16 @@ python "$SGLANG_GRANULEKV_ROOT/tests/manual/agent_audit.py" "$D/replay"
 长输入使用 `--input "$D/sizing/32K.jsonl"`。功能组选择 `--budget 20/64 --sessions 2 --calls 3 --output 4 --route mix`。缩比压力组选择 `--budget 6/4 --sessions 7 --calls 2 --output 8 --route mix`。这两组均不传 `--cancel`。每次换用新运行目录，可通过 `--port` 指定空闲的本地 HTTP 端口。FlashInfer 仅在 Agent 子进程使用 512 MiB 工作区，计入准入预留，通用路径仍为 128 MiB。
 
 核验输出的 `traffic` 对未取消的回放按轮汇总读量，排除建池与校验。按会话扣除每个进入可读历史的页至多一次首次装入，得到全程重复流量下界。取消会引入额外访问，故取消样本不提供此项。层级缺页组按真实选页后需 SSD 的层与执行步计，包含 overlap 超前步，不等于物理命令或主机等待次数。
+
+### 2026-12-30 · SSD49 分段临时池
+
+g202 上获授权的双卡 Agent 回放可给 `agent_run.py` 增加 `--ssd-pool ssd49-489`。
+默认 `legacy` 继续使用原临时区。两个池二选一，不能拼接、自动降级、并行运行或用新池建 LooGLE 库。
+新池每 rank 163 段，每段 1.5 GiB，合计每 rank 244.5 GiB（166,912 个 16-token 完整页）。
+这只增加 SSD 容量，输入长度、DCA、CPU、GPU 和并发门限保持原值。
+
+先重编当前 GranuleKV 的 granulekv_native。设备所有者维护的本地清单在两仓外，
+文件名为 `granulekv-ssd49-489.json`。缺失或摘要不符时停止，禁止根据全零扫描重新推导。
+部署版本 2 的 offset 为逻辑地址，不能传给裸盘工具。核对 deployment.json、两端
+rank-*-closed.json 的 map_sha256 以及 agent-check.json 中的两份 scratch，再运行上述审计。
+新池已包含实测 KV，分段边界检查会覆盖每段首尾，不是日常启动步骤。

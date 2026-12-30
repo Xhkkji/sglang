@@ -79,7 +79,9 @@ def check(run, opts):
                 previous = ids + answer
             require(len(prompts) == opts["calls"], "missing call")
             traces.append(prompts)
-    _, leases = read_deployment(os.environ["SGLANG_GRANULEKV_TP_DEPLOYMENT"])
+    deployment, leases = read_deployment(os.environ["SGLANG_GRANULEKV_TP_DEPLOYMENT"])
+    require(deployment.get("ssd_pool", "legacy") == opts.get("ssd_pool", "legacy"),
+            "unexpected Agent SSD pool")
     space = [write_range(lease)[1] for lease in leases]
     pages = bound(traces, opts["output"], min(space))
     encoded = json.dumps(traces).encode()
@@ -300,6 +302,8 @@ def main():
     p.add_argument("--output", type=int, default=4)
     p.add_argument("--route", choices=("LRU", "mix"), default="mix")
     p.add_argument("--cancel", action="store_true")
+    p.add_argument("--ssd-pool", choices=("legacy", "ssd49-489"), default="legacy",
+                   help="Choose the original scratch or the independent mapped TP2 pool")
     opts = vars(p.parse_args())
     run = opts.pop("run").resolve()
     opts["input"] = str(Path(opts["input"]).resolve(strict=True))
