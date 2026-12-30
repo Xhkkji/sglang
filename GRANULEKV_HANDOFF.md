@@ -1,10 +1,10 @@
 # GranuleKV × SGLang 合作交接
 
-2026-12-28 · SGLang `xhk/sglang-main` 配对 GranuleKV `main` · 单机单卡复现与双卡研究进度
+2026-12-30 · SGLang `xhk/sglang-main` 配对 GranuleKV `main` · 单机单卡复现与双卡研究进度
 
 ## 本次同步
 
-**[2026-12-28 · 新负载探索与多轮 Agent](handoff/2026-12-28.md)** · [交接版本目录](handoff/README.md)
+**[2026-12-30 · W3 多轮 Agent 回放与三级缓存](handoff/2026-12-30.md)** · [交接版本目录](handoff/README.md)
 
 进度和未决问题见日期页。下文保留现行复现步骤。
 
