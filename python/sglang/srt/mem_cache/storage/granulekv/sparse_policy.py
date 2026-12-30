@@ -146,6 +146,9 @@ class SparseSelector:
                 scores = maximum if scores is None else torch.maximum(scores, maximum)
             scores = scores.reshape(heads, -1)
             ranked = torch.argsort(scores, dim=-1, descending=True, stable=True)
+            observer = getattr(self, "rank_observer", None)
+            if observer is not None:
+                observer(scores, ranked, initial_end)
             indices = ranked[:, : min(cfg.budget, candidates.shape[0])].reshape(-1)
             selected[indices + initial_end] = True
         complete_selection = self._selected_pages(selected)

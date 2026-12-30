@@ -100,3 +100,19 @@ python "$T/../agent_replay.py" "$RUN"
 正式计时关闭详细采集，所有路线用 `--measure-access`。B0、B1 沿用 `--route mix` 和 `--route LRU`。其余路线使用 `--route historical|previous|fusion` 三者之一，配 `--cpu-ratio 0.25` 或 `0.5`。previous 先按上一轮频次与最近访问选择，再按语义补齐。fusion 对两份归一化排名等权求和。首轮均使用相同历史 Q 排名。每层按原补集计预算，跳过已驻留和在途页，未能补足时单列缺口。
 
 使用 `agent_access_audit.py "$RUN" --against "$REFERENCE"` 逐一比对版本、输入、配置、输出和有效步选页。任一 rank 实际 SSD→CPU 预取量相差超过 2% 时不作等量结论。跨段 TTFT 为前置段 HTTP 时长之和加最终段 TTFT，Decode 为最终段首 token 之后的时间，不含控制 RPC、建池与最终核验。等待为主机在传输完成接口内的耗时，含状态发布。混合等待不能全归因于 SSD。两卡并行，不累加为请求时长。轨迹、排序、输出和原始数据只存于私有实验目录。
+
+### 2026-12-31 · W3 语义轨迹
+
+用现有获准的 32K W3 双卡命令，固定 24 个会话、两轮、输出 4、16/32 和
+`--ssd-pool ssd49-489 --route mix --trace-access --trace-semantic`。
+仅在独立诊断进程启用，不能同时指定取消或正式计时。新增两卡分头 Top-64
+页号和相关性上界、单调时钟采样、建池时按 16 token 和本地 KV 头求均值的 K
+特征。它们与已有输入、排序、逐页记录同等敏感，只保留在私有实验目录。
+
+正常关闭后，先用 GranuleKV 的审计工具检查 DMA、MPS、逐出、读量、输入输出
+以及两卡各头 Top-32 并集与正式选择的一致性。REFERENCE 为同输入已验收的原
+`--trace-access` 全补集诊断目录。这里的跨版本检查只用于数值一致性。
+
+```bash
+python "$SGLANG_GRANULEKV_ROOT/tests/manual/agent_signal_audit.py" "$RUN" --against "$REFERENCE"
+```

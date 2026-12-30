@@ -30,6 +30,14 @@ def require(ok, msg):
 
 def budget(opts):
     validate(opts["route"], opts.get("cpu_ratio"))
+    if opts.get("trace_semantic"):
+        require(
+            opts.get("trace_access")
+            and not opts.get("measure_access")
+            and not opts.get("cancel")
+            and opts["route"] == "mix",
+            "semantic diagnostics require uncancelled --route mix --trace-access",
+        )
     if opts["budget"] not in BUDGETS:
         raise ValueError("unexpected Agent configuration")
     return limits(*map(int, opts["budget"].split("/")))
@@ -311,6 +319,7 @@ def main():
     p.add_argument("--route", choices=ROUTES, default="mix")
     p.add_argument("--cpu-ratio", type=float, choices=(0.25, 0.5))
     p.add_argument("--trace-access", action="store_true")
+    p.add_argument("--trace-semantic", action="store_true")
     p.add_argument("--measure-access", action="store_true")
     p.add_argument("--cancel", action="store_true")
     p.add_argument(

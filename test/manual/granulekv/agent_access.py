@@ -23,6 +23,10 @@ class Admission:
         self.feedback = study.feedback[self.sid]
         self.final = prompt == study.lengths[self.sid][self.feedback.turn]
         self.detail = study.detail
+        if getattr(study, "signals", False):
+            from agent_signal import Capture
+
+            self.capture = Capture()
         self.initial = {}
         self.rows = {}
         self.tails = {}
@@ -163,6 +167,10 @@ class Admission:
             stats=self.stats,
             phases=phases,
         )
+        if getattr(self.study, "signals", False):
+            self.capture.save(
+                self.study.root / f"{self.rid}-signals-{ctx.rank}.npz", self.rows
+            )
         if self.detail:
             meta.update(
                 initial=self.initial,
@@ -217,6 +225,8 @@ class Study:
         self.route = opts["route"]
         self.ratio = opts.get("cpu_ratio")
         self.detail = opts.get("trace_access", False)
+        self.signals = opts.get("trace_semantic", False)
+        self.means = {}
         self.score = self.detail or self.route in RANKED
         self.current = None
         self.semantic, self.feedback, self.identities, self.queries = {}, {}, {}, {}
@@ -231,6 +241,15 @@ class Study:
         import torch
 
         def local():
+            if self.signals:
+                from agent_signal import save_means
+
+                save_means(
+                    self.root / f"means-{sid}-{ctx.rank}.npy",
+                    self.means,
+                    len(version.summaries),
+                    len(version.keys),
+                )
             q = self.queries.pop(req.rid)
             queries = torch.stack([q[i] for i in range(len(version.summaries))]).cpu()
             end = sample_start(len(req.origin_input_ids)) // 16
@@ -284,6 +303,10 @@ class Study:
             if fb.rids and fb.rids[0].startswith("ag-") and fb.rids[0].endswith("-0-0"):
                 (rid,) = fb.rids
                 (first,) = fb.extend_prefix_lens_cpu
+                if self.signals:
+                    from agent_signal import collect_means
+
+                    collect_means(self.means, layer.layer_id, first, k, backend)
                 start = sample_start(self.lengths[int(rid.split("-")[1])][0]) - first
                 if 0 <= start and start + 16 <= len(q):
                     self.queries.setdefault(rid, {})[layer.layer_id] = (
@@ -396,6 +419,13 @@ class Study:
         if self.detail:
             bounded_cache.LayerHistory.victim = evict
             bounded_cache.LayerHistory.gpu_evicted = gpu_event
+        if self.signals:
+            plan = session.plan_layer
+
+            def recorded(s, layer, query):
+                return self.current.capture.plan(plan, s, layer, query)
+
+            session.plan_layer = recorded
         session.prepare_layer = observe
         transport.submit, transport.progress = submitted, waited
         prefetch._complete = completed
