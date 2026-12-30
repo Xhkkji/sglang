@@ -29,6 +29,7 @@ class Admission:
             self.capture = Capture()
         self.initial = {}
         self.rows = {}
+        self.read_clocks = []
         self.tails = {}
         self.evictions = []
         self.gpu_evictions = []
@@ -47,6 +48,11 @@ class Admission:
                     ranking(study.route, scores, self.feedback.previous[layer], base)
                 )
         self.stats["rank_ns"] = clock() - start
+        self.rolling = None
+        if self.final and getattr(study, "rolling", None):
+            from agent_rolling import Rolling
+
+            self.rolling = Rolling(self)
 
     def cpu_pages(self, layer, complement):
         start = clock()
@@ -74,7 +80,10 @@ class Admission:
                 eligible.append(p)
         quota = int(len(complement) * self.study.ratio)
         limit = min(quota, ledger.history.pool.limit)
-        chosen = choose(self.rankings[layer], eligible, limit)
+        quota_now = (
+            self.rolling.initial(layer, len(eligible), limit) if self.rolling else limit
+        )
+        chosen = choose(self.rankings[layer], eligible, quota_now)
         self.stats.update(
             quota=quota,
             capacity_clip=quota - limit,
@@ -154,6 +163,16 @@ class Admission:
                 self.stats["extra_layer_steps"] += 1
         if not n or any(len(x) != n for x in selected):
             raise RuntimeError("incomplete confirmed Agent selection")
+        # Lifecycle times can overlap. Retain one aggregate per service class.
+        for kind, begin, timer in getattr(self, "read_clocks", ()):
+            if timer.sent is None or timer.complete is None:
+                raise RuntimeError("unretired Agent sparse read")
+            self.stats[kind + "_batches"] += 1
+            self.stats[kind + "_build_ns"] += round((timer.enqueued - begin) * 1e9)
+            self.stats[kind + "_queue_ns"] += round((timer.sent - timer.enqueued) * 1e9)
+            self.stats[kind + "_service_ns"] += round(
+                (timer.complete - timer.sent) * 1e9
+            )
         meta = dict(
             rid=self.rid,
             session=self.sid,
@@ -194,6 +213,14 @@ class Admission:
         (self.study.root / f"{self.rid}-access-{ctx.rank}.json").write_text(
             json.dumps(meta, separators=(",", ":"))
         )
+        if getattr(self, "rolling", None):
+            self.rolling.finish()
+        if getattr(self.study, "rolling", None):
+            for layer, steps in enumerate(selected):
+                key = (self.sid, layer)
+                self.study.staged.setdefault(key, []).extend(steps)
+                if self.final:
+                    self.study.past[key] = self.study.staged.pop(key)
         self.feedback.publish(self.base, selected, self.final)
         return h.hexdigest()
 
@@ -227,6 +254,10 @@ class Study:
         self.detail = opts.get("trace_access", False)
         self.signals = opts.get("trace_semantic", False)
         self.means = {}
+        self.time_reads = opts.get("time_reads", False)
+        self.rolling = opts.get("residual")
+        self.output = opts.get("output")
+        self.cost, self.past, self.staged = {}, {}, {}
         self.score = self.detail or self.route in RANKED
         self.current = None
         self.semantic, self.feedback, self.identities, self.queries = {}, {}, {}, {}
@@ -321,12 +352,16 @@ class Study:
             state = s.prefetch.partial
             if state is not self.current or state.rid != request.owner.request:
                 raise RuntimeError("Agent capture requires one live request")
+            if state.rolling:
+                state.rolling.consume(s, layer, selection)
             state.observe(s, request, layer, selection, query)
             row = state.rows[request.step, layer]
             result = prepare(
                 s, request, layer, selection, keys, query, new_k, new_v, rid=rid
             )
             row.update(ssd_n=result.ssd_reads, cpu_n=result.cpu_reads)
+            if state.rolling:
+                state.rolling.prepared(s, layer, row)
             if self.detail:
                 start = (
                     layer
@@ -342,6 +377,14 @@ class Study:
         def submitted(
             t, pages, rid, *, speculative=False, host_only=(), dependency=None
         ):
+            if self.time_reads:
+                from time import monotonic
+                from sglang.srt.mem_cache.storage.granulekv.multigpu.read_clock import (
+                    ReadClock,
+                )
+
+                t.runtime.read_clock_factory = ReadClock
+                begin = monotonic()
             group = submit(
                 t,
                 pages,
@@ -351,8 +394,18 @@ class Study:
                 dependency=dependency,
             )
             state = self.current
+            if self.time_reads and group.future is not None:
+                kind = (
+                    ("rolling" if t.request.step > 1 else "window")
+                    if speculative
+                    else "demand"
+                )
+                state.read_clocks.append((kind, begin, group.future.read_clock))
             if speculative:
                 state.stats["sent"] += len(group.host_only)
+                state.stats["gpu_prefetch"] += len(group.io_tickets) - len(
+                    group.host_only
+                )
                 if self.detail:
                     for layer, key in group.host_only:
                         state.initial[layer]["sent"].append(state.index[key])
@@ -426,6 +479,18 @@ class Study:
                 return self.current.capture.plan(plan, s, layer, query)
 
             session.plan_layer = recorded
+        if self.rolling:
+            plan = session.plan_layer
+
+            def forecast(s, layer, query):
+                active = self.current.rolling
+                return (
+                    active.record(plan, s, layer, query)
+                    if active
+                    else plan(s, layer, query)
+                )
+
+            session.plan_layer = forecast
         session.prepare_layer = observe
         transport.submit, transport.progress = submitted, waited
         prefetch._complete = completed

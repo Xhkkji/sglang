@@ -38,6 +38,24 @@ def budget(opts):
             and opts["route"] == "mix",
             "semantic diagnostics require uncancelled --route mix --trace-access",
         )
+    if opts.get("time_reads"):
+        require(
+            opts.get("measure_access") and not opts.get("trace_access"),
+            "read clocks require measured Agent replay",
+        )
+    if opts.get("residual"):
+        require(
+            opts["residual"] in ("serial", "pair", "deadline")
+            and opts["route"] == "historical"
+            and opts.get("cpu_ratio") == 0.25
+            and opts.get("measure_access")
+            and not opts.get("trace_access")
+            and opts.get("output") == 4
+            and opts.get("calls") == 2
+            and opts.get("ssd_pool") == "ssd49-489"
+            and opts["budget"] == "16/32",
+            "rolling P4 requires W3 16/32 2x4 measured historical 25%",
+        )
     if opts["budget"] not in BUDGETS:
         raise ValueError("unexpected Agent configuration")
     return limits(*map(int, opts["budget"].split("/")))
@@ -319,6 +337,8 @@ def main():
     p.add_argument("--route", choices=ROUTES, default="mix")
     p.add_argument("--cpu-ratio", type=float, choices=(0.25, 0.5))
     p.add_argument("--trace-access", action="store_true")
+    p.add_argument("--time-reads", action="store_true")
+    p.add_argument("--residual", choices=("serial", "pair", "deadline"))
     p.add_argument("--trace-semantic", action="store_true")
     p.add_argument("--measure-access", action="store_true")
     p.add_argument("--cancel", action="store_true")
