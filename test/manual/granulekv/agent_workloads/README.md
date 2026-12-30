@@ -78,3 +78,25 @@ g202 上获授权的双卡 Agent 回放可给 `agent_run.py` 增加 `--ssd-pool 
 部署版本 2 的 offset 为逻辑地址，不能传给裸盘工具。核对 deployment.json、两端
 rank-*-closed.json 的 map_sha256 以及 agent-check.json 中的两份 scratch，再运行上述审计。
 新池已包含实测 KV，分段边界检查会覆盖每段首尾，不是日常启动步骤。
+
+### 2026-12-31 · W3 跨轮访问与 CPU 准入
+
+仅适用于上述独立双卡实验。保留设备门禁、工作区和回放参数，每次使用新的独立运行目录。两仓核对版本后，先做 CPU 检查。
+
+```bash
+python -m pytest --noconftest -q "$T/../test_agent_policy.py"
+python -m pytest --noconftest -q "$SGLANG_GRANULEKV_ROOT/tests/manual/test_agent_access_audit.py"
+```
+
+- 采集时在原 Agent 命令中使用 `--route mix --trace-access`。按两卡分别记录初始驻留、在途、候选与提交、实际选页、来源和逐出。有效步以每段确认的输出长度为界。中间段保留一次真实 Extend，丢弃其采样。超前步只进入物理流量和缓存状态。取消不发布预测历史。
+- 仅在本次进程内使用原生 Prefill 的末尾完整历史查询页，和两个 rank 的 K 摘要做倒数排名投票。建池后只保留排序。新增页按最近性补齐。每轮最终段提交后才能使用该轮的选页频率和最近访问。当前版本只对 CPU 补集排名，保留原 GPU 预测和真实 Q 纠错，不启用滚动 SSD 预取。
+- 依次运行下列只读命令。RUN 指向已通过 DMA、MPS 和数据完整性检查的回放目录。离线工具使用 rank 0 的实测 GPU 需求，逐层维护独立 CPU LRU，检查 B0 回放误差。B1 假设备份可立即进行，每层步最多 128 页。滚动 H2D 非零或 B0 有偏差时需复核模型假设。snapshot 比较相同初始驻留下各组首次访问，dynamic 允许不同 CPU 内容影响下一轮。两者都不能直接预测等待时间。
+
+```bash
+python "$SGLANG_GRANULEKV_ROOT/tests/manual/agent_access_audit.py" "$RUN"
+python "$T/../agent_replay.py" "$RUN"
+```
+
+正式计时关闭详细采集，所有路线用 `--measure-access`。B0、B1 沿用 `--route mix` 和 `--route LRU`。其余路线使用 `--route historical|previous|fusion` 三者之一，配 `--cpu-ratio 0.25` 或 `0.5`。previous 先按上一轮频次与最近访问选择，再按语义补齐。fusion 对两份归一化排名等权求和。首轮均使用相同历史 Q 排名。每层按原补集计预算，跳过已驻留和在途页，未能补足时单列缺口。
+
+使用 `agent_access_audit.py "$RUN" --against "$REFERENCE"` 逐一比对版本、输入、配置、输出和有效步选页。任一 rank 实际 SSD→CPU 预取量相差超过 2% 时不作等量结论。跨段 TTFT 为前置段 HTTP 时长之和加最终段 TTFT，Decode 为最终段首 token 之后的时间，不含控制 RPC、建池与最终核验。等待为主机在传输完成接口内的耗时，含状态发布。混合等待不能全归因于 SSD。两卡并行，不累加为请求时长。轨迹、排序、输出和原始数据只存于私有实验目录。

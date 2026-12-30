@@ -232,7 +232,7 @@ class Placement:
         return False
 
 
-def install(route):
+def install(route, opts=None):
     """Opt in only in the dedicated spawned Agent experiment process."""
     import json
     from pathlib import Path
@@ -251,7 +251,35 @@ def install(route):
         sparse_execution.CompactAttention, workspace_bytes=workspace
     )
 
+    from agent_policy import RANKED
+
+    study = None
+    if route in RANKED or (
+        opts and (opts.get("trace_access") or opts.get("measure_access"))
+    ):
+        from agent_access import Admission, Study
+
+        study = Study(opts)
+
     class AgentResources(tp.TPSharedResources):
+        def try_acquire(self, owner, **kwargs):
+            lease = super().try_acquire(owner, **kwargs)
+            if lease is not None and study is not None:
+
+                def setup():
+                    if study.current is not None:
+                        raise RuntimeError("overlapping Agent requests")
+                    study.current = Admission(
+                        study,
+                        lease,
+                        kwargs["history_tokens"] // 16,
+                        kwargs["prompt_tokens"],
+                    )
+                    self.partial_backing = study.current
+
+                self.tp_context.stage("agent-admission", setup)
+            return lease
+
         def ensure_pool(self):
             # The scheduler also polls with an empty waiting queue after reset.
             if self.gpu is None:
@@ -293,6 +321,10 @@ def install(route):
                     self.versions.seed(req, record)
 
                 self.tp_context.stage("agent-seed", seed)
+                if study is not None:
+                    study.seed(
+                        req, self.versions.heads[req.cache_salt], self.tp_context
+                    )
 
         def match_request(self, req):
             return self.versions.match(req)
@@ -307,7 +339,10 @@ def install(route):
             ctx = self.tp_context
             ctx.agree("agent-finish", (req.rid, success))
             if not success:
-                return release(self, req)
+                released = release(self, req)
+                if study is not None and session is not None:
+                    study.current = None
+                return released
             pending = ctx.stage(
                 "agent-stage", lambda: self.versions.stage(req, session)
             )
@@ -325,6 +360,13 @@ def install(route):
                 self.runtime.store.release(pending.lease)
                 raise
             ctx.stage("agent-publish", lambda: self.versions.publish(req, pending))
+            if study is not None:
+                digest = ctx.stage(
+                    "agent-feedback", lambda: study.current.finish(req, ctx)
+                )
+                ctx.agree("agent-selected-pages", digest)
+                study.current = None
+                self.resources.partial_backing = Placement(route)
             return released
 
     original = Scheduler.granulekv_experiment

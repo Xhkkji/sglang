@@ -10,6 +10,7 @@ import sys
 import time
 
 from bounded_trial import limits
+from agent_policy import ROUTES, validate
 
 HERE = Path(__file__).resolve().parent
 MODEL = os.getenv("GKV_MODEL_14B", "/data/xhk/models/Qwen2.5-14B-Instruct-1M")
@@ -18,7 +19,8 @@ BUDGETS = ("6/4", "6/8", "16/32", "20/64")
 if __name__ == "__mp_main__" and os.environ.get("GKV_AGENT"):
     from agent_growth import install
 
-    install(json.loads(os.environ["GKV_AGENT"])["route"])
+    opts = json.loads(os.environ["GKV_AGENT"])
+    install(opts["route"], opts)
 
 
 def require(ok, msg):
@@ -27,7 +29,8 @@ def require(ok, msg):
 
 
 def budget(opts):
-    if opts["budget"] not in BUDGETS or opts["route"] not in ("mix", "LRU"):
+    validate(opts["route"], opts.get("cpu_ratio"))
+    if opts["budget"] not in BUDGETS:
         raise ValueError("unexpected Agent configuration")
     return limits(*map(int, opts["budget"].split("/")))
 
@@ -80,12 +83,17 @@ def check(run, opts):
             require(len(prompts) == opts["calls"], "missing call")
             traces.append(prompts)
     deployment, leases = read_deployment(os.environ["SGLANG_GRANULEKV_TP_DEPLOYMENT"])
-    require(deployment.get("ssd_pool", "legacy") == opts.get("ssd_pool", "legacy"),
-            "unexpected Agent SSD pool")
+    require(
+        deployment.get("ssd_pool", "legacy") == opts.get("ssd_pool", "legacy"),
+        "unexpected Agent SSD pool",
+    )
     space = [write_range(lease)[1] for lease in leases]
     pages = bound(traces, opts["output"], min(space))
     encoded = json.dumps(traces).encode()
     (run / "agent-input.json").write_bytes(encoded)
+    (run / "agent-lengths.json").write_text(
+        json.dumps([[len(p) for p in seq] for seq in traces])
+    )
     (run / "agent-check.json").write_text(
         json.dumps(
             dict(
@@ -300,11 +308,19 @@ def main():
     p.add_argument("--sessions", type=int, default=2)
     p.add_argument("--calls", type=int, default=2)
     p.add_argument("--output", type=int, default=4)
-    p.add_argument("--route", choices=("LRU", "mix"), default="mix")
+    p.add_argument("--route", choices=ROUTES, default="mix")
+    p.add_argument("--cpu-ratio", type=float, choices=(0.25, 0.5))
+    p.add_argument("--trace-access", action="store_true")
+    p.add_argument("--measure-access", action="store_true")
     p.add_argument("--cancel", action="store_true")
-    p.add_argument("--ssd-pool", choices=("legacy", "ssd49-489"), default="legacy",
-                   help="Choose the original scratch or the independent mapped TP2 pool")
+    p.add_argument(
+        "--ssd-pool",
+        choices=("legacy", "ssd49-489"),
+        default="legacy",
+        help="Choose the original scratch or the independent mapped TP2 pool",
+    )
     opts = vars(p.parse_args())
+    budget(opts)
     run = opts.pop("run").resolve()
     opts["input"] = str(Path(opts["input"]).resolve(strict=True))
     env = dict(
