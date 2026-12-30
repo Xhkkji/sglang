@@ -12,10 +12,13 @@ DEV = "xhk/GranuleKV-sglang-cache-linker"
 MULTI = "xhk/GranuleKV-sglang-multigpu"
 CONFIDENCE = "xhk/GranuleKV-sglang-confidence-prefetch"
 SEMANTIC = "xhk/GranuleKV-sglang-semantic-prefetch"
+AGENT_WORKLOADS = "xhk/GranuleKV-sglang-agent-workloads"
 COLLAB = "xhk/sglang-main"
 # Confidence is an explicit TP1 study. Older releases only support normal runs.
 CONFIDENCE_PAIRS = {(SEMANTIC, SEMANTIC), (CONFIDENCE, CONFIDENCE), (DEV, DEV), (COLLAB, "main")}
-PAIRS = CONFIDENCE_PAIRS | {(MULTI, MULTI), (DEV, "main"), ("main", "main")}
+PAIRS = CONFIDENCE_PAIRS | {
+    (MULTI, MULTI), (DEV, "main"), ("main", "main"), (AGENT_WORKLOADS, AGENT_WORKLOADS)
+}
 TP2_GPUS = (
     "GPU-0529adb3-1539-ef40-052c-5f4e3ed26832",
     "GPU-b5512704-0747-e21a-204b-11eee2cae440",

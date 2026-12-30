@@ -29,6 +29,24 @@ def test_semantic_pair_is_explicit():
             m["check_pair"](m["SEMANTIC"], "main", confidence=flag)
 
 
+def test_agent_pair_is_exact_and_does_not_enable_confidence():
+    deployment = runpy.run_path(
+        str(Path(__file__).resolve().parents[3] / "scripts/cache_deployment.py")
+    )
+    check = deployment["check_pair"]
+    branch = "xhk/GranuleKV-sglang-agent-workloads"
+    check(branch, branch)
+    with pytest.raises(RuntimeError):
+        check(branch, branch, confidence=True)
+    for other in ("main", deployment["DEV"], deployment["SEMANTIC"], branch + "-test"):
+        for pair in ((other, branch), (branch, other)):
+            with pytest.raises(RuntimeError):
+                check(*pair)
+    for flag in (True, False):
+        check(deployment["DEV"], deployment["DEV"], confidence=flag)
+        check(deployment["COLLAB"], "main", confidence=flag)
+
+
 def test_logical_clusters():
     x = np.random.default_rng(2).normal(size=(51, 64))
     a, c, rev, b = cluster(x, 16)
